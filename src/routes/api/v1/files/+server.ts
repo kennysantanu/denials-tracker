@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { getFilesByDate, getFileDateStatusesInMonth, type DateStatus } from '$lib/server/db/files';
 import { requirePermission } from '$lib/server/authz';
+import { logAudit, resolveClientIp } from '$lib/server/audit';
 
 export async function GET(event: RequestEvent) {
 	const { locals, url } = event;
@@ -33,8 +34,20 @@ export async function GET(event: RequestEvent) {
 		dateStatuses[entry.date] = entry.status;
 	}
 
+	const files = filesResult.data ?? [];
+	logAudit(
+		locals.supabase,
+		user.id,
+		'view',
+		'file',
+		null,
+		{ requestId: locals.requestId, endpoint: '/api/v1/files', resultCount: files.length },
+		undefined,
+		resolveClientIp(event.request, event.getClientAddress)
+	);
+
 	return json({
-		files: filesResult.data ?? [],
+		files,
 		dateStatuses
 	});
 }
