@@ -8,6 +8,7 @@
 	import DenialCopyModal from './DenialCopyModal.svelte';
 	import DenialNoteList from './DenialNoteList.svelte';
 	import { InsuranceNoteModal } from '$lib/components/modals';
+	import CircleDollarSign from '@lucide/svelte/icons/circle-dollar-sign';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 
 	type DenialRow = Database['public']['Tables']['denials']['Row'];
@@ -18,14 +19,20 @@
 		created_by_user?: { username: string | null } | null;
 		notes_files?: { file_name: string; files: FileRow | null }[];
 	};
+	type DenialWithRelations = DenialRow & {
+		insurances?: InsuranceRow[];
+		labels?: LabelRow[];
+		notes?: NoteRow[];
+	};
 
 	interface Props {
-		denial: DenialRow & { insurances?: InsuranceRow[]; labels?: LabelRow[]; notes?: NoteRow[] };
+		denial: DenialWithRelations;
 		effectivePermissions: Record<string, boolean>;
 		patientId: number;
 		insurances: InsuranceRow[];
 		labels: LabelRow[];
 		searchQuery?: string;
+		onCloseAsPaid?: (denial: DenialRow, trigger?: HTMLElement | null) => void;
 	}
 
 	let {
@@ -34,15 +41,19 @@
 		patientId,
 		insurances,
 		labels,
-		searchQuery = ''
+		searchQuery = '',
+		onCloseAsPaid
 	}: Props = $props();
 
 	let editing = $state(false);
 	let copying = $state(false);
 	let selectedInsurance = $state<InsuranceRow | null>(null);
 	let menuOpen = $state(false);
+	let kebabButton = $state<HTMLButtonElement | null>(null);
+	let canCloseAsPaid = $derived(!denial.is_closed && !!effectivePermissions['denial.close']);
 	let canShowMenu = $derived(
-		effectivePermissions['denial.update'] ||
+		canCloseAsPaid ||
+			effectivePermissions['denial.update'] ||
 			effectivePermissions['denial.delete'] ||
 			effectivePermissions['denial.create']
 	);
@@ -55,7 +66,11 @@
 	);
 </script>
 
-<div class="s card border border-surface-200 p-4">
+<div
+	class="s card border border-surface-200 p-4 focus:ring-2 focus:ring-primary-500 focus:outline-none"
+	data-denial-id={denial.id}
+	tabindex="-1"
+>
 	{#if editing}
 		<DenialEditForm {denial} {insurances} {labels} {patientId} oncancel={() => (editing = false)} />
 	{:else}
@@ -159,79 +174,112 @@
 				{/if}
 			</div>
 
-			{#if canShowMenu}
-				<div class="relative shrink-0">
-					<button
-						type="button"
-						class="btn hover:bg-surface-200-800"
-						title="Actions"
-						onclick={() => (menuOpen = !menuOpen)}
-					>
-						⋮
-					</button>
-					{#if menuOpen}
-						<!-- svelte-ignore a11y_no_static_element_interactions -->
-						<div
-							class="absolute right-0 z-10 mt-1 min-w-32 border border-surface-200 bg-white py-1 shadow-lg"
-							onmouseleave={() => (menuOpen = false)}
+			{#if canCloseAsPaid || canShowMenu}
+				<div class="flex shrink-0 items-center gap-1">
+					{#if canCloseAsPaid}
+						<button
+							type="button"
+							class="inline-flex h-8 w-8 items-center justify-center rounded-md text-surface-600 transition-colors hover:bg-success-100 hover:text-success-700"
+							aria-label="Close as paid"
+							title="Close as paid"
+							onclick={(e) => {
+								menuOpen = false;
+								onCloseAsPaid?.(denial, e.currentTarget);
+							}}
 						>
-							{#if effectivePermissions['denial.update']}
-								<button
-									type="button"
-									class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
-									onclick={() => {
-										editing = true;
-										menuOpen = false;
-									}}
+							<CircleDollarSign class="h-4 w-4" />
+						</button>
+					{/if}
+
+					{#if canShowMenu}
+						<div class="relative shrink-0">
+							<button
+								bind:this={kebabButton}
+								type="button"
+								class="btn hover:bg-surface-200-800"
+								title="Actions"
+								onclick={() => (menuOpen = !menuOpen)}
+							>
+								⋮
+							</button>
+							{#if menuOpen}
+								<!-- svelte-ignore a11y_no_static_element_interactions -->
+								<div
+									class="absolute right-0 z-10 mt-1 min-w-40 border border-surface-200 bg-white py-1 shadow-lg"
+									onmouseleave={() => (menuOpen = false)}
 								>
-									Edit
-								</button>
-							{/if}
-							{#if effectivePermissions['denial.create']}
-								<button
-									type="button"
-									class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
-									onclick={() => {
-										copying = true;
-										menuOpen = false;
-									}}
-								>
-									Copy
-								</button>
-							{/if}
-							{#if effectivePermissions['denial.delete']}
-								<form
-									method="POST"
-									action="?/deleteDenial"
-									use:enhance={() => {
-										menuOpen = false;
-										return async ({ result }) => {
-											if (result.type === 'success') {
-												toastSuccess('Denial deleted');
-												await invalidateAll();
-											} else if (result.type === 'failure') {
-												toastError(
-													(result.data as Record<string, string>)?.error || 'Delete failed'
-												);
-											} else if (result.type === 'error') {
-												toastError('Something went wrong');
-											}
-										};
-									}}
-								>
-									<input type="hidden" name="id" value={denial.id} />
-									<input type="hidden" name="patientId" value={patientId} />
-									<button
-										type="submit"
-										class="w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-surface-100"
-										onclick={(e) => {
-											if (!confirm('Delete this denial? This cannot be undone.'))
-												e.preventDefault();
-										}}
-									>
-										Delete
-									</button>
-								</form>
+									{#if canCloseAsPaid}
+										<button
+											type="button"
+											class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
+											onclick={() => {
+												menuOpen = false;
+												onCloseAsPaid?.(denial, kebabButton);
+											}}
+										>
+											<CircleDollarSign class="h-4 w-4 shrink-0 text-success-600" />
+											<span>Close as paid</span>
+										</button>
+									{/if}
+									{#if effectivePermissions['denial.update']}
+										<button
+											type="button"
+											class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+											onclick={() => {
+												editing = true;
+												menuOpen = false;
+											}}
+										>
+											Edit
+										</button>
+									{/if}
+									{#if effectivePermissions['denial.create']}
+										<button
+											type="button"
+											class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+											onclick={() => {
+												copying = true;
+												menuOpen = false;
+											}}
+										>
+											Copy
+										</button>
+									{/if}
+									{#if effectivePermissions['denial.delete']}
+										<form
+											method="POST"
+											action="?/deleteDenial"
+											use:enhance={() => {
+												menuOpen = false;
+												return async ({ result }) => {
+													if (result.type === 'success') {
+														toastSuccess('Denial deleted');
+														await invalidateAll();
+													} else if (result.type === 'failure') {
+														toastError(
+															(result.data as Record<string, string>)?.error || 'Delete failed'
+														);
+													} else if (result.type === 'error') {
+														toastError('Something went wrong');
+													}
+												};
+											}}
+										>
+											<input type="hidden" name="id" value={denial.id} />
+											<input type="hidden" name="patientId" value={patientId} />
+											<button
+												type="submit"
+												class="w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-surface-100"
+												onclick={(e) => {
+													if (!confirm('Delete this denial? This cannot be undone.'))
+														e.preventDefault();
+												}}
+											>
+												Delete
+											</button>
+										</form>
+									{/if}
+								</div>
 							{/if}
 						</div>
 					{/if}

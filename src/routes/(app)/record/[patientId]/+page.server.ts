@@ -7,7 +7,8 @@ import {
 	findExactDenialByServiceDates,
 	createDenial,
 	updateDenial,
-	deleteDenial
+	deleteDenial,
+	closeDenialAsPaid
 } from '$lib/server/db/denials';
 import { createNote, deleteNote, updateNote } from '$lib/server/db/notes';
 import { getInsurances, updateInsurance } from '$lib/server/db/insurances';
@@ -18,9 +19,49 @@ import {
 	uploadFile,
 	getVersionedPath
 } from '$lib/server/db/files';
-import { logAudit } from '$lib/server/audit';
+import { logAudit, resolveClientIp } from '$lib/server/audit';
 import { requirePermission } from '$lib/server/authz';
 import { logAppEvent } from '$lib/server/appEvents';
+
+const MAX_PAID_AMOUNT = 999_999_999_999.99;
+
+function parsePositiveInt(raw: FormDataEntryValue | string | null | undefined): number | null {
+	if (typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	if (!/^[1-9]\d*$/.test(trimmed)) return null;
+	const value = Number(trimmed);
+	return Number.isSafeInteger(value) ? value : null;
+}
+
+function parseStrictPaidAmount(
+	raw: FormDataEntryValue | null
+): { ok: true; value: number } | { ok: false; error: string } {
+	if (typeof raw !== 'string') {
+		return { ok: false, error: 'Enter a valid paid amount.' };
+	}
+	const trimmed = raw.trim();
+	if (!trimmed) {
+		return { ok: false, error: 'Paid amount is required.' };
+	}
+	if (/^-(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) {
+		return { ok: false, error: 'Enter a paid amount greater than zero.' };
+	}
+	if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) {
+		return { ok: false, error: 'Enter a valid paid amount.' };
+	}
+	const dotIndex = trimmed.indexOf('.');
+	if (dotIndex !== -1 && trimmed.length - dotIndex - 1 > 2) {
+		return { ok: false, error: 'Paid amount cannot have more than two decimal places.' };
+	}
+	const value = Number(trimmed);
+	if (!Number.isFinite(value) || value > MAX_PAID_AMOUNT) {
+		return { ok: false, error: 'Enter a valid paid amount.' };
+	}
+	if (value <= 0) {
+		return { ok: false, error: 'Enter a paid amount greater than zero.' };
+	}
+	return { ok: true, value };
+}
 
 export const load: PageServerLoad = async (event) => {
 	const { locals, params, request } = event;
@@ -456,6 +497,132 @@ export const actions: Actions = {
 		});
 
 		return { success: true };
+	},
+
+	closeDenialAsPaid: async (event) => {
+		const { locals, params, request } = event;
+		const user = await locals.getUser();
+		if (!user) redirect(303, '/signin');
+
+		const patientId = parsePositiveInt(params.patientId);
+		if (!patientId) {
+			return fail(400, { code: 'invalid_patient_id', error: 'Invalid patient ID.' });
+		}
+
+		const formData = await request.formData();
+		const denialId = parsePositiveInt(formData.get('id'));
+
+		const authzContext = {
+			resourceType: 'denial',
+			resourceId: denialId ? String(denialId) : undefined,
+			subjectPatientId: patientId,
+			subjectDenialId: denialId ?? undefined
+		};
+
+		const authzResult = await requirePermission(event, 'denial.close', authzContext);
+		await requirePermission(event, 'denial.read', authzContext);
+
+		if (!denialId) {
+			return fail(400, { code: 'invalid_denial_id', error: 'Invalid denial ID.' });
+		}
+
+		const parsedAmount = parseStrictPaidAmount(formData.get('paid_amount'));
+		if (!parsedAmount.ok) {
+			return fail(400, { code: 'invalid_paid_amount', error: parsedAmount.error });
+		}
+
+		const rawNote = formData.get('note');
+		if (rawNote !== null && typeof rawNote !== 'string') {
+			return fail(400, { code: 'invalid_note', error: 'Invalid note.' });
+		}
+		const note = typeof rawNote === 'string' ? rawNote.trim() : '';
+
+		const ipAddress = resolveClientIp(request, event.getClientAddress);
+		const userAgent = request.headers.get('user-agent');
+
+		const { data: rpcResult, error: rpcError } = await closeDenialAsPaid(locals.supabase, {
+			patientId,
+			denialId,
+			paidAmount: parsedAmount.value,
+			note: note || null,
+			ipAddress,
+			userAgent
+		});
+
+		if (rpcError) {
+			if (rpcError.code === '42501') {
+				return fail(403, {
+					code: 'forbidden',
+					error: 'You do not have permission to close this denial.'
+				});
+			}
+			console.error('[denial] close_denial_as_paid failed:', rpcError.code ?? 'unknown');
+			return fail(500, {
+				code: 'close_failed',
+				error: 'Could not close denial. Please try again.'
+			});
+		}
+
+		if (!rpcResult) {
+			return fail(500, {
+				code: 'close_failed',
+				error: 'Could not close denial. Please try again.'
+			});
+		}
+
+		if (!rpcResult.ok) {
+			switch (rpcResult.code) {
+				case 'already_closed':
+					return fail(409, {
+						code: 'already_closed',
+						error: 'This denial is already closed'
+					});
+				case 'paid_label_missing':
+					return fail(422, {
+						code: 'paid_label_missing',
+						error: 'The Paid label is missing. Ask an administrator to restore it.'
+					});
+				case 'paid_label_ambiguous':
+					return fail(422, {
+						code: 'paid_label_ambiguous',
+						error:
+							'Multiple Paid labels exist. Ask an administrator to resolve duplicate Paid labels.'
+					});
+				case 'denial_not_found':
+					return fail(404, {
+						code: 'denial_not_found',
+						error: 'Denial not found for this patient.'
+					});
+				default:
+					return fail(500, {
+						code: 'close_failed',
+						error: 'Could not close denial. Please try again.'
+					});
+			}
+		}
+
+		logAppEvent(locals.supabase, {
+			eventName: 'denial.closed',
+			featureArea: 'denial',
+			outcome: 'success',
+			actorUserId: user.id,
+			actorRoleIds: authzResult?.roleIds,
+			permissionKey: 'denial.close',
+			permissionSource: authzResult?.permissionSource,
+			resourceType: 'denial',
+			resourceId: String(denialId),
+			subjectPatientId: patientId,
+			subjectDenialId: denialId,
+			requestId: rpcResult.request_id,
+			metadata: {
+				is_closed: true,
+				via: 'close_as_paid',
+				request_id: rpcResult.request_id,
+				page_request_id: locals.requestId ?? null
+			}
+		});
+
+		return { success: true, denialId };
 	},
 
 	createNote: async (event) => {

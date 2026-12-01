@@ -198,4 +198,103 @@ describe('DenialCard.svelte', () => {
 
 		await expect.element(page.getByText('Notes (1)')).toBeInTheDocument();
 	});
+
+	it('renders the Close as paid icon button before the kebab menu for open denials with denial.close', async () => {
+		const onCloseAsPaid = vi.fn();
+		const { container } = render(DenialCard, {
+			denial: baseDenial as any,
+			effectivePermissions: { 'denial.close': true },
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any,
+			onCloseAsPaid
+		});
+
+		const quickButton = page.getByRole('button', { name: 'Close as paid' });
+		await expect.element(quickButton).toBeInTheDocument();
+		await expect.element(quickButton).toHaveAttribute('title', 'Close as paid');
+		await expect.element(quickButton).toHaveAttribute('aria-label', 'Close as paid');
+
+		const quickEl = container.querySelector('button[aria-label="Close as paid"]');
+		const kebabEl = container.querySelector('button[title="Actions"]');
+		expect(quickEl).not.toBeNull();
+		expect(kebabEl).not.toBeNull();
+		expect(
+			Boolean(quickEl!.compareDocumentPosition(kebabEl!) & Node.DOCUMENT_POSITION_FOLLOWING)
+		).toBe(true);
+
+		await quickButton.click();
+		expect(onCloseAsPaid).toHaveBeenCalledTimes(1);
+		expect(onCloseAsPaid).toHaveBeenCalledWith(baseDenial, quickEl);
+	});
+
+	it('places Close as paid first in the kebab menu before Edit, Copy, and Delete and invokes the shared handler', async () => {
+		const onCloseAsPaid = vi.fn();
+		const { container } = render(DenialCard, {
+			denial: baseDenial as any,
+			effectivePermissions: {
+				'denial.close': true,
+				'denial.update': true,
+				'denial.create': true,
+				'denial.delete': true
+			},
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any,
+			onCloseAsPaid
+		});
+
+		await page.getByTitle('Actions').click();
+
+		const menu = container.querySelector('div.absolute');
+		expect(menu).not.toBeNull();
+		const menuLabels = Array.from(menu!.querySelectorAll('button')).map((btn) =>
+			btn.textContent?.trim()
+		);
+		expect(menuLabels).toEqual(['Close as paid', 'Edit', 'Copy', 'Delete']);
+
+		const menuCloseButton = menu!.querySelector('button') as HTMLButtonElement;
+		menuCloseButton.click();
+		expect(onCloseAsPaid).toHaveBeenCalledTimes(1);
+		expect(onCloseAsPaid).toHaveBeenCalledWith(baseDenial, expect.any(HTMLButtonElement));
+		await expect.element(page.getByText('Edit')).not.toBeInTheDocument();
+	});
+
+	it('hides both Close as paid triggers for closed denials even with denial.close', async () => {
+		render(DenialCard, {
+			denial: { ...baseDenial, is_closed: true } as any,
+			effectivePermissions: { 'denial.close': true, 'denial.update': true },
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any
+		});
+
+		await expect
+			.element(page.getByRole('button', { name: 'Close as paid' }))
+			.not.toBeInTheDocument();
+		await page.getByTitle('Actions').click();
+		await expect.element(page.getByText('Edit')).toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Close as paid' }))
+			.not.toBeInTheDocument();
+	});
+
+	it('hides both Close as paid triggers when denial.close is missing even if denial.update is granted', async () => {
+		render(DenialCard, {
+			denial: baseDenial as any,
+			effectivePermissions: { 'denial.update': true },
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any
+		});
+
+		await expect
+			.element(page.getByRole('button', { name: 'Close as paid' }))
+			.not.toBeInTheDocument();
+		await page.getByTitle('Actions').click();
+		await expect.element(page.getByText('Edit')).toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Close as paid' }))
+			.not.toBeInTheDocument();
+	});
 });

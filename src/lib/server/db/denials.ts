@@ -158,3 +158,53 @@ export async function deleteDenial(
 
 	return supabase.from('denials').delete().eq('id', id);
 }
+
+export type CloseDenialAsPaidFailureCode =
+	| 'already_closed'
+	| 'paid_label_missing'
+	| 'paid_label_ambiguous'
+	| 'denial_not_found';
+
+export type CloseDenialAsPaidRpcResult =
+	| {
+			ok: true;
+			denial_id: number;
+			note_id: number;
+			paid_label_id: number;
+			paid_amount: number;
+			request_id: string;
+	  }
+	| {
+			ok: false;
+			code: CloseDenialAsPaidFailureCode;
+	  };
+
+export async function closeDenialAsPaid(
+	supabase: SupabaseClient<Database>,
+	params: {
+		patientId: number;
+		denialId: number;
+		paidAmount: number;
+		note?: string | null;
+		ipAddress?: string | null;
+		userAgent?: string | null;
+	}
+): Promise<{ data: CloseDenialAsPaidRpcResult | null; error: PostgrestError | null }> {
+	const { data, error } = await supabase.rpc('close_denial_as_paid', {
+		p_patient_id: params.patientId,
+		p_denial_id: params.denialId,
+		p_paid_amount: params.paidAmount,
+		p_note: params.note ?? undefined,
+		p_ip_address: params.ipAddress === null ? '' : params.ipAddress,
+		p_user_agent: params.userAgent === null ? '' : params.userAgent
+	});
+
+	if (error) {
+		return { data: null, error };
+	}
+
+	return {
+		data: (data as CloseDenialAsPaidRpcResult | null) ?? null,
+		error: null
+	};
+}

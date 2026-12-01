@@ -4,7 +4,8 @@ import {
 	findExactDenialByServiceDates,
 	createDenial,
 	updateDenial,
-	deleteDenial
+	deleteDenial,
+	closeDenialAsPaid
 } from './denials';
 
 const mockDenial = {
@@ -244,5 +245,72 @@ describe('deleteDenial', () => {
 
 		const result = await deleteDenial(sb as any, 1);
 		expect(result.error).toEqual(mockError);
+	});
+});
+
+describe('closeDenialAsPaid', () => {
+	it('sends explicit empty strings for null ipAddress/userAgent so Postgres does not fall back to Node headers', async () => {
+		const rpc = vi.fn().mockResolvedValue({
+			data: {
+				ok: true,
+				denial_id: 42,
+				note_id: 99,
+				paid_label_id: 5,
+				paid_amount: 125.5,
+				request_id: '99999999-8888-4777-8666-555555555555'
+			},
+			error: null
+		});
+
+		const result = await closeDenialAsPaid({ rpc } as any, {
+			patientId: 17,
+			denialId: 42,
+			paidAmount: 125.5,
+			note: null,
+			ipAddress: '198.51.100.25',
+			userAgent: null
+		});
+
+		expect(result.error).toBeNull();
+		expect(rpc).toHaveBeenCalledWith('close_denial_as_paid', {
+			p_patient_id: 17,
+			p_denial_id: 42,
+			p_paid_amount: 125.5,
+			p_note: undefined,
+			p_ip_address: '198.51.100.25',
+			p_user_agent: ''
+		});
+
+		rpc.mockClear();
+		await closeDenialAsPaid({ rpc } as any, {
+			patientId: 17,
+			denialId: 42,
+			paidAmount: 125.5,
+			ipAddress: null,
+			userAgent: null
+		});
+		expect(rpc).toHaveBeenCalledWith('close_denial_as_paid', {
+			p_patient_id: 17,
+			p_denial_id: 42,
+			p_paid_amount: 125.5,
+			p_note: undefined,
+			p_ip_address: '',
+			p_user_agent: ''
+		});
+
+		rpc.mockClear();
+		await closeDenialAsPaid({ rpc } as any, {
+			patientId: 17,
+			denialId: 42,
+			paidAmount: 125.5
+		});
+		expect(rpc).toHaveBeenCalledWith('close_denial_as_paid', {
+			p_patient_id: 17,
+			p_denial_id: 42,
+			p_paid_amount: 125.5,
+			p_note: undefined,
+			p_ip_address: undefined,
+			p_user_agent: undefined
+		});
 	});
 });

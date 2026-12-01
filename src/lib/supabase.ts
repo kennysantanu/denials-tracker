@@ -1093,6 +1093,17 @@ export type Database = {
 			};
 		};
 		Functions: {
+			close_denial_as_paid: {
+				Args: {
+					p_denial_id: number;
+					p_ip_address?: string;
+					p_note?: string;
+					p_paid_amount: number;
+					p_patient_id: number;
+					p_user_agent?: string;
+				};
+				Returns: Json;
+			};
 			current_user_has_permission: {
 				Args: { perm_key: string };
 				Returns: boolean;

@@ -1,9 +1,13 @@
 <script lang="ts">
+	import type { Database } from '$lib/supabase';
+	import { tick } from 'svelte';
 	import { enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import { toastSuccess, toastError } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
 	import { marked } from 'marked';
 	import DenialCard from '$lib/components/denial/DenialCard.svelte';
+	import CloseDenialAsPaidModal from '$lib/components/denial/CloseDenialAsPaidModal.svelte';
 	import {
 		InsuranceCombobox,
 		LabelPillSelect,
@@ -26,6 +30,34 @@
 	let showClosed = $state(false);
 	let showNewDenialForm = $state(false);
 	let newDenialFollowUpDate = $state('');
+
+	type DenialRow = Database['public']['Tables']['denials']['Row'];
+	let closingDenial = $state<DenialRow | null>(null);
+	let closeTriggerEl = $state<HTMLElement | null>(null);
+
+	function openCloseAsPaidModal(denial: DenialRow, trigger?: HTMLElement | null) {
+		closingDenial = denial;
+		closeTriggerEl = trigger ?? null;
+	}
+
+	function dismissCloseAsPaidModal() {
+		const trigger = closeTriggerEl;
+		closingDenial = null;
+		closeTriggerEl = null;
+		if (trigger?.isConnected) {
+			trigger.focus();
+		}
+	}
+
+	async function handleCloseAsPaidSuccess(denialId: number) {
+		closingDenial = null;
+		closeTriggerEl = null;
+		showClosed = true;
+		await invalidateAll();
+		await tick();
+		const closedElement = document.querySelector<HTMLElement>(`[data-denial-id="${denialId}"]`);
+		closedElement?.focus();
+	}
 
 	function dateFromToday(days: number): string {
 		const d = new Date();
@@ -584,6 +616,7 @@
 						labels={data.allLabels}
 						effectivePermissions={data.effectivePermissions}
 						{searchQuery}
+						onCloseAsPaid={openCloseAsPaidModal}
 					/>
 				{/each}
 			</div>
@@ -630,3 +663,11 @@
 		{/if}
 	</section>
 </div>
+
+{#if closingDenial}
+	<CloseDenialAsPaidModal
+		denial={closingDenial}
+		onclose={dismissCloseAsPaidModal}
+		onsuccess={handleCloseAsPaidSuccess}
+	/>
+{/if}
