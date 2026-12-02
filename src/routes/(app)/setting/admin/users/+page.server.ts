@@ -7,6 +7,7 @@ import { env } from '$env/dynamic/private';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import { logAudit } from '$lib/server/audit';
 import { logAppEvent } from '$lib/server/appEvents';
+import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 import { getUsers, createUser, updateUser, deleteUser } from '$lib/server/db/users';
 import { getRoles } from '$lib/server/db/roles';
@@ -143,25 +144,19 @@ export const actions: Actions = {
 			if (assignError) return fail(500, { createForm: form, error: assignError.message });
 		}
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'create',
-			'user',
-			authData.user.id,
-			{ email: form.data.email, role_id: form.data.role_id ?? null },
-			request
-		);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'create', 'user', authData.user.id, {
+			email: form.data.email,
+			role_id: form.data.role_id ?? null
+		});
+		logAppEvent(eventContext, {
 			eventName: 'user.create',
 			featureArea: 'admin.users',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'user.create',
 			permissionSource: 'new',
 			resourceType: 'user',
 			resourceId: authData.user.id,
-			requestId: locals.requestId,
 			metadata: { email: form.data.email, role_id: form.data.role_id ?? null }
 		});
 
@@ -190,6 +185,8 @@ export const actions: Actions = {
 			.maybeSingle();
 		const prevRole = (prevAssignment as any)?.role_id ?? null;
 
+		const eventContext = buildEventContext(locals, user.id);
+
 		// Update canonical assignment when the role actually changed.
 		if (newRole !== prevRole) {
 			const adminClient = createClient(getServerSupabaseUrl(), env.SUPABASE_SERVICE_ROLE_KEY);
@@ -202,21 +199,19 @@ export const actions: Actions = {
 			);
 			if (assignError) return fail(500, { updateForm: form, error: assignError.message });
 
-			logAppEvent(locals.supabase, {
+			logAppEvent(eventContext, {
 				eventName: 'user.role_changed',
 				featureArea: 'admin.users',
 				outcome: 'success',
-				actorUserId: user.id,
 				permissionKey: 'user.update',
 				permissionSource: 'new',
 				resourceType: 'user',
 				resourceId: id,
-				requestId: locals.requestId,
 				metadata: { from_role: prevRole, to_role: newRole }
 			});
 		}
 
-		logAudit(locals.supabase, user.id, 'update', 'user', id, { role_id: newRole }, request);
+		logAudit(eventContext, 'update', 'user', id, { role_id: newRole });
 
 		return message(form, 'User updated successfully');
 	},
@@ -248,17 +243,16 @@ export const actions: Actions = {
 		const { error: dbError } = await deleteUser(locals.supabase, id);
 		if (dbError) return fail(500, { error: dbError.message });
 
-		logAudit(locals.supabase, user.id, 'delete', 'user', id, undefined, request);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'delete', 'user', id);
+		logAppEvent(eventContext, {
 			eventName: 'user.delete',
 			featureArea: 'admin.users',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'user.delete',
 			permissionSource: 'new',
 			resourceType: 'user',
-			resourceId: id,
-			requestId: locals.requestId
+			resourceId: id
 		});
 
 		return { success: true };
@@ -280,17 +274,16 @@ export const actions: Actions = {
 		const { error: authError } = await adminClient.auth.admin.updateUserById(id, { password });
 		if (authError) return fail(500, { form, error: authError.message });
 
-		logAudit(locals.supabase, user.id, 'update', 'user', id, { password_reset: true }, request);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'update', 'user', id, { password_reset: true });
+		logAppEvent(eventContext, {
 			eventName: 'user.password_reset',
 			featureArea: 'admin.users',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'user.update',
 			permissionSource: 'new',
 			resourceType: 'user',
-			resourceId: id,
-			requestId: locals.requestId
+			resourceId: id
 		});
 
 		return message(form, 'Password reset successfully');
@@ -315,17 +308,16 @@ export const actions: Actions = {
 		});
 		if (authError) return fail(500, { form, error: authError.message });
 
-		logAudit(locals.supabase, user.id, 'update', 'user', id, { email }, request);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'update', 'user', id, { email });
+		logAppEvent(eventContext, {
 			eventName: 'user.email_changed',
 			featureArea: 'admin.users',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'user.update',
 			permissionSource: 'new',
 			resourceType: 'user',
 			resourceId: id,
-			requestId: locals.requestId,
 			metadata: { email }
 		});
 
@@ -347,17 +339,16 @@ export const actions: Actions = {
 		const { error: dbError } = await updateUser(locals.supabase, id, { username });
 		if (dbError) return fail(500, { form, error: dbError.message });
 
-		logAudit(locals.supabase, user.id, 'update', 'user', id, { username }, request);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'update', 'user', id, { username });
+		logAppEvent(eventContext, {
 			eventName: 'user.username_changed',
 			featureArea: 'admin.users',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'user.update',
 			permissionSource: 'new',
 			resourceType: 'user',
 			resourceId: id,
-			requestId: locals.requestId,
 			metadata: { username }
 		});
 

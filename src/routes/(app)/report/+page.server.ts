@@ -4,10 +4,11 @@ import { getReportData } from '$lib/server/db/reports';
 import { getOpenFollowUps, getNoFollowUpDenials, groupFollowUps } from '$lib/server/db/followups';
 import type { FollowUpDenial } from '$lib/server/db/followups';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 
 export const load: PageServerLoad = async (event) => {
-	const { locals, url, request } = event;
+	const { locals, url } = event;
 	const user = await locals.getUser();
 	if (!user) redirect(303, '/signin');
 
@@ -38,15 +39,12 @@ export const load: PageServerLoad = async (event) => {
 	const grouped = groupFollowUps((followUpsResult.data ?? []) as unknown as FollowUpDenial[]);
 	grouped.noDate = (noDateResult.data ?? []) as unknown as FollowUpDenial[];
 
-	logAudit(
-		locals.supabase,
-		user.id,
-		'view',
-		'report',
-		null,
-		{ startDate, endDate, includeClosed, dateMode },
-		request
-	);
+	logAudit(buildEventContext(locals, user.id), 'view', 'report', null, {
+		startDate,
+		endDate,
+		includeClosed,
+		dateMode
+	});
 
 	return {
 		reportData: reportResult.data ?? [],

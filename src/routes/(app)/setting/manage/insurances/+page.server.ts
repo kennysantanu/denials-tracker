@@ -3,6 +3,7 @@ import { superValidate, message } from 'sveltekit-superforms';
 import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { z } from 'zod';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import {
 	getInsurances,
 	createInsurance,
@@ -53,13 +54,11 @@ export const actions: Actions = {
 		if (error) return fail(500, { createForm: form, error: error.message });
 
 		logAudit(
-			locals.supabase,
-			user.id,
+			buildEventContext(locals, user.id),
 			'create',
 			'insurance',
 			String(insurance?.id),
-			form.data,
-			request
+			form.data
 		);
 
 		return message(form, 'Insurance created successfully');
@@ -79,7 +78,7 @@ export const actions: Actions = {
 		const { error } = await updateInsurance(locals.supabase, id, rest);
 		if (error) return fail(500, { updateForm: form, error: error.message });
 
-		logAudit(locals.supabase, user.id, 'update', 'insurance', String(id), rest, request);
+		logAudit(buildEventContext(locals, user.id), 'update', 'insurance', String(id), rest);
 
 		return message(form, 'Insurance updated successfully');
 	},
@@ -98,7 +97,7 @@ export const actions: Actions = {
 		const { error } = await deleteInsurance(locals.supabase, id);
 		if (error) return fail(500, { error: error.message });
 
-		logAudit(locals.supabase, user.id, 'delete', 'insurance', String(id), undefined, request);
+		logAudit(buildEventContext(locals, user.id), 'delete', 'insurance', String(id));
 
 		return { success: true };
 	}

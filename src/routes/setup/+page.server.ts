@@ -8,6 +8,7 @@ import { passwordSchema } from '$lib/schemas/auth';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import { isSystemInitialized } from '$lib/server/setupState';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { setUserActiveRole } from '$lib/server/db/userRoleAssignments';
 import type { Database } from '$lib/supabase';
 import type { Actions, PageServerLoad } from './$types';
@@ -38,7 +39,8 @@ export const load: PageServerLoad = async () => {
 };
 
 export const actions: Actions = {
-	default: async ({ request, locals: { supabase } }) => {
+	default: async ({ request, locals }) => {
+		const { supabase } = locals;
 		// Re-check guard inside the action so a race between two concurrent
 		// /setup posts cannot create a second "first" admin.
 		if (await isSystemInitialized()) {
@@ -117,15 +119,10 @@ export const actions: Actions = {
 		// dashboard already authenticated.
 		const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
 
-		logAudit(
-			supabase,
-			newUserId,
-			'admin_setup',
-			'user',
-			newUserId,
-			{ email, role_id: adminRole.id },
-			request
-		);
+		logAudit(buildEventContext(locals, newUserId), 'admin_setup', 'user', newUserId, {
+			email,
+			role_id: adminRole.id
+		});
 
 		if (signInError) {
 			// Account exists and is usable — just couldn't auto-login.

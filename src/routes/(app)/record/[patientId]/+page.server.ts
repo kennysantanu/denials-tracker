@@ -19,7 +19,8 @@ import {
 	uploadFile,
 	getVersionedPath
 } from '$lib/server/db/files';
-import { logAudit, resolveClientIp } from '$lib/server/audit';
+import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 import { logAppEvent } from '$lib/server/appEvents';
 
@@ -64,7 +65,7 @@ function parseStrictPaidAmount(
 }
 
 export const load: PageServerLoad = async (event) => {
-	const { locals, params, request } = event;
+	const { locals, params } = event;
 	const user = await locals.getUser();
 	if (!user) {
 		redirect(303, '/signin');
@@ -183,7 +184,7 @@ export const load: PageServerLoad = async (event) => {
 		};
 	});
 
-	logAudit(supabase, user.id, 'view', 'patient', String(patientId), undefined, request);
+	logAudit(buildEventContext(locals, user.id), 'view', 'patient', String(patientId));
 
 	return {
 		patient,
@@ -365,12 +366,12 @@ export const actions: Actions = {
 			return fail(400, { error: message });
 		}
 
-		logAudit(locals.supabase, user.id, 'create', 'denial', String(denial.id), undefined, request);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'create', 'denial', String(denial.id));
+		logAppEvent(eventContext, {
 			eventName: 'denial.created',
 			featureArea: 'denial',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'denial.create',
 			resourceType: 'denial',
 			resourceId: String(denial.id),
@@ -439,12 +440,12 @@ export const actions: Actions = {
 			return fail(400, { error: updateError.message });
 		}
 
-		logAudit(locals.supabase, user.id, 'update', 'denial', String(denialId), undefined, request);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'update', 'denial', String(denialId));
+		logAppEvent(eventContext, {
 			eventName: isClosed ? 'denial.closed' : 'denial.updated',
 			featureArea: 'denial',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'denial.update',
 			resourceType: 'denial',
 			resourceId: String(denialId),
@@ -482,12 +483,12 @@ export const actions: Actions = {
 			return fail(400, { error: deleteError.message });
 		}
 
-		logAudit(locals.supabase, user.id, 'delete', 'denial', String(denialId), undefined, request);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'delete', 'denial', String(denialId));
+		logAppEvent(eventContext, {
 			eventName: 'denial.deleted',
 			featureArea: 'denial',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'denial.delete',
 			resourceType: 'denial',
 			resourceId: String(denialId),
@@ -537,7 +538,8 @@ export const actions: Actions = {
 		}
 		const note = typeof rawNote === 'string' ? rawNote.trim() : '';
 
-		const ipAddress = resolveClientIp(request, event.getClientAddress);
+		const eventContext = buildEventContext(locals, user.id);
+		const ipAddress = eventContext.ipAddress;
 		const userAgent = request.headers.get('user-agent');
 
 		const { data: rpcResult, error: rpcError } = await closeDenialAsPaid(locals.supabase, {
@@ -601,26 +603,30 @@ export const actions: Actions = {
 			}
 		}
 
-		logAppEvent(locals.supabase, {
-			eventName: 'denial.closed',
-			featureArea: 'denial',
-			outcome: 'success',
-			actorUserId: user.id,
-			actorRoleIds: authzResult?.roleIds,
-			permissionKey: 'denial.close',
-			permissionSource: authzResult?.permissionSource,
-			resourceType: 'denial',
-			resourceId: String(denialId),
-			subjectPatientId: patientId,
-			subjectDenialId: denialId,
-			requestId: rpcResult.request_id,
-			metadata: {
-				is_closed: true,
-				via: 'close_as_paid',
-				request_id: rpcResult.request_id,
-				page_request_id: locals.requestId ?? null
+		logAppEvent(
+			{
+				...eventContext,
+				requestId: rpcResult.request_id ?? eventContext.requestId
+			},
+			{
+				eventName: 'denial.closed',
+				featureArea: 'denial',
+				outcome: 'success',
+				actorRoleIds: authzResult?.roleIds,
+				permissionKey: 'denial.close',
+				permissionSource: authzResult?.permissionSource,
+				resourceType: 'denial',
+				resourceId: String(denialId),
+				subjectPatientId: patientId,
+				subjectDenialId: denialId,
+				metadata: {
+					is_closed: true,
+					via: 'close_as_paid',
+					request_id: rpcResult.request_id,
+					page_request_id: locals.requestId ?? null
+				}
 			}
-		});
+		);
 
 		return { success: true, denialId };
 	},
@@ -744,12 +750,12 @@ export const actions: Actions = {
 				}
 			}
 
-			logAudit(supabase, user.id, 'create', 'note', String(note.id), { denialId }, request);
-			logAppEvent(supabase, {
+			const eventContext = buildEventContext(locals, user.id);
+			logAudit(eventContext, 'create', 'note', String(note.id), { denialId });
+			logAppEvent(eventContext, {
 				eventName: 'note.created',
 				featureArea: 'note',
 				outcome: 'success',
-				actorUserId: user.id,
 				permissionKey: 'note.create',
 				resourceType: 'note',
 				resourceId: String(note.id),
@@ -792,12 +798,12 @@ export const actions: Actions = {
 			return fail(400, { error: deleteError.message });
 		}
 
-		logAudit(locals.supabase, user.id, 'delete', 'note', String(noteId), undefined, request);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'delete', 'note', String(noteId));
+		logAppEvent(eventContext, {
 			eventName: 'note.deleted',
 			featureArea: 'note',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'note.delete',
 			resourceType: 'note',
 			resourceId: String(noteId)
@@ -917,12 +923,12 @@ export const actions: Actions = {
 				await supabase.from('notes_files').upsert(rows, { onConflict: 'note_id,file_name' });
 			}
 
-			logAudit(locals.supabase, user.id, 'update', 'note', String(noteId), undefined, request);
-			logAppEvent(locals.supabase, {
+			const eventContext = buildEventContext(locals, user.id);
+			logAudit(eventContext, 'update', 'note', String(noteId));
+			logAppEvent(eventContext, {
 				eventName: 'note.updated',
 				featureArea: 'note',
 				outcome: 'success',
-				actorUserId: user.id,
 				permissionKey: 'note.update',
 				resourceType: 'note',
 				resourceId: String(noteId),
@@ -968,15 +974,7 @@ export const actions: Actions = {
 			return fail(400, { error: updateError.message });
 		}
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'update',
-			'insurance',
-			String(insuranceId),
-			undefined,
-			request
-		);
+		logAudit(buildEventContext(locals, user.id), 'update', 'insurance', String(insuranceId));
 
 		return { success: true };
 	},
@@ -1037,20 +1035,14 @@ export const actions: Actions = {
 				});
 			}
 
-			logAudit(
-				supabase,
-				user.id,
-				'upload',
-				'patient_file',
-				String(patientId),
-				{ fileCount: uploadedFilePaths.length },
-				request
-			);
-			logAppEvent(supabase, {
+			const eventContext = buildEventContext(locals, user.id);
+			logAudit(eventContext, 'upload', 'patient_file', String(patientId), {
+				fileCount: uploadedFilePaths.length
+			});
+			logAppEvent(eventContext, {
 				eventName: 'file.uploaded',
 				featureArea: 'file',
 				outcome: 'success',
-				actorUserId: user.id,
 				permissionKey: 'file.upload',
 				resourceType: 'patient_file',
 				resourceId: String(patientId),
@@ -1129,12 +1121,12 @@ export const actions: Actions = {
 			return fail(400, { error: fileDeleteError.message });
 		}
 
-		logAudit(supabase, user.id, 'delete', 'patient_file', String(patientId), { fileName }, request);
-		logAppEvent(supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'delete', 'patient_file', String(patientId), { fileName });
+		logAppEvent(eventContext, {
 			eventName: 'file.deleted',
 			featureArea: 'file',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'file.delete',
 			resourceType: 'patient_file',
 			resourceId: String(patientId),
@@ -1224,20 +1216,12 @@ export const actions: Actions = {
 			return fail(400, { error: message });
 		}
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'update',
-			'patient',
-			String(patientId),
-			{ field: 'note' },
-			request
-		);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'update', 'patient', String(patientId), { field: 'note' });
+		logAppEvent(eventContext, {
 			eventName: 'patient.updated',
 			featureArea: 'patient',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'patient.update',
 			resourceType: 'patient',
 			resourceId: String(patientId),
@@ -1341,20 +1325,14 @@ export const actions: Actions = {
 			}
 		}
 
-		logAudit(
-			supabase,
-			user.id,
-			'create',
-			'denial',
-			String(newDenial.id),
-			{ copied_from: sourceDenialId },
-			request
-		);
-		logAppEvent(supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'create', 'denial', String(newDenial.id), {
+			copied_from: sourceDenialId
+		});
+		logAppEvent(eventContext, {
 			eventName: 'denial.created',
 			featureArea: 'denial',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'denial.create',
 			resourceType: 'denial',
 			resourceId: String(newDenial.id),

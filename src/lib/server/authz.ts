@@ -1,5 +1,6 @@
 import { error, type RequestEvent } from '@sveltejs/kit';
 import { logAppEvent } from './appEvents';
+import { buildEventContext } from './auditContext';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -74,7 +75,8 @@ export async function authorize(
 
 		const keys = new Set((rps ?? []).map((rp) => rp.permission_key));
 		allowed = keys.has(permissionKey);
-		viaBreakGlass = !allowed && permissionKey !== 'break_glass.admin' && keys.has('break_glass.admin');
+		viaBreakGlass =
+			!allowed && permissionKey !== 'break_glass.admin' && keys.has('break_glass.admin');
 		allowed = allowed || viaBreakGlass;
 	}
 
@@ -112,11 +114,10 @@ export async function requirePermission(
 
 	if (!result.allowed) {
 		const user = await event.locals.getUser();
-		logAppEvent(event.locals.supabase, {
+		logAppEvent(buildEventContext(event.locals, user?.id ?? null), {
 			eventName: 'authorization.denied',
 			featureArea: 'authz',
 			outcome: 'denied',
-			actorUserId: user?.id ?? null,
 			actorRoleIds: result.roleIds,
 			permissionKey,
 			permissionSource: 'none',
@@ -124,7 +125,6 @@ export async function requirePermission(
 			resourceId: context?.resourceId ?? null,
 			subjectPatientId: context?.subjectPatientId ?? null,
 			subjectDenialId: context?.subjectDenialId ?? null,
-			requestId: event.locals.requestId,
 			metadata: { reason: result.reason ?? null }
 		});
 
@@ -133,11 +133,10 @@ export async function requirePermission(
 
 	if (result.viaBreakGlass) {
 		const user = await event.locals.getUser();
-		logAppEvent(event.locals.supabase, {
+		logAppEvent(buildEventContext(event.locals, user?.id ?? null), {
 			eventName: 'authorization.break_glass',
 			featureArea: 'authz',
 			outcome: 'success',
-			actorUserId: user?.id ?? null,
 			actorRoleIds: result.roleIds,
 			permissionKey,
 			permissionSource: result.permissionSource,
@@ -145,7 +144,6 @@ export async function requirePermission(
 			resourceId: context?.resourceId ?? null,
 			subjectPatientId: context?.subjectPatientId ?? null,
 			subjectDenialId: context?.subjectDenialId ?? null,
-			requestId: event.locals.requestId,
 			metadata: { reason: result.reason ?? null, override: 'break_glass.admin' }
 		});
 	}

@@ -5,6 +5,7 @@ import { env } from '$env/dynamic/private';
 import { env as publicEnv } from '$env/dynamic/public';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import { isSystemInitialized } from '$lib/server/setupState';
+import { normalizeClientIp } from '$lib/server/auditContext';
 import type { Database } from '$lib/supabase';
 
 /**
@@ -30,6 +31,14 @@ const supabaseHandle: Handle = async ({ event, resolve }) => {
 	// Per-request correlation id, surfaced through event.locals so audit_log
 	// and app_events rows for the same request can be joined later.
 	event.locals.requestId = crypto.randomUUID();
+
+	let rawClientIp: string | null = null;
+	try {
+		rawClientIp = event.getClientAddress();
+	} catch {
+		rawClientIp = null;
+	}
+	event.locals.clientIp = normalizeClientIp(rawClientIp);
 
 	event.locals.supabase = createServerClient<Database>(
 		getServerSupabaseUrl(),

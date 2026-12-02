@@ -2,7 +2,8 @@ import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requirePermission } from '$lib/server/authz';
 import { getPatientsPaginated } from '$lib/server/db/patients';
-import { logAudit, resolveClientIp } from '$lib/server/audit';
+import { logAudit } from '$lib/server/audit';
+import { buildEventContext, type EventContext } from '$lib/server/auditContext';
 
 export const GET: RequestHandler = async (event) => {
 	const { locals, url } = event;
@@ -23,7 +24,7 @@ export const GET: RequestHandler = async (event) => {
 		if (dbError) error(500, 'Search failed');
 
 		const patients = data?.patients ?? [];
-		logPatientSearch(event, user.id, patients.length);
+		logPatientSearch(buildEventContext(locals, user.id), patients.length);
 		return json({ patients });
 	}
 
@@ -51,23 +52,14 @@ export const GET: RequestHandler = async (event) => {
 	if (dbError) error(500, 'Search failed');
 
 	const patients = data ?? [];
-	logPatientSearch(event, user.id, patients.length);
+	logPatientSearch(buildEventContext(locals, user.id), patients.length);
 	return json({ patients });
 };
 
-function logPatientSearch(
-	event: Parameters<RequestHandler>[0],
-	userId: string,
-	resultCount: number
-) {
-	logAudit(
-		event.locals.supabase,
-		userId,
-		'view',
-		'patients',
-		null,
-		{ requestId: event.locals.requestId, endpoint: '/api/v1/patients', resultCount },
-		undefined,
-		resolveClientIp(event.request, event.getClientAddress)
-	);
+function logPatientSearch(eventContext: EventContext, resultCount: number) {
+	logAudit(eventContext, 'view', 'patients', null, {
+		requestId: eventContext.requestId,
+		endpoint: '/api/v1/patients',
+		resultCount
+	});
 }

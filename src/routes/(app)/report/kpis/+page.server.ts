@@ -2,6 +2,7 @@ import { error, redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 import { requirePermission, loadEffectivePermissions } from '$lib/server/authz';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 
 type Scope = 'self' | 'team' | 'all';
 
@@ -63,7 +64,7 @@ type DenialRow = {
 };
 
 export const load: PageServerLoad = async (event) => {
-	const { locals, url, request } = event;
+	const { locals, url } = event;
 	const user = await locals.getUser();
 	if (!user) redirect(303, '/signin');
 
@@ -165,7 +166,7 @@ export const load: PageServerLoad = async (event) => {
 		authDenials = (ad ?? []) as unknown as DenialRow[];
 	}
 
-	logAudit(supabase, user.id, 'view', 'kpi_report', null, { scope, days }, request);
+	logAudit(buildEventContext(locals, user.id), 'view', 'kpi_report', null, { scope, days });
 
 	return {
 		scope,

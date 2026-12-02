@@ -3,6 +3,7 @@ import { superValidate, message } from 'sveltekit-superforms';
 import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { z } from 'zod';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { getPatients, createPatient, updatePatient } from '$lib/server/db/patients';
 import { archivePatient } from '$lib/server/retention';
 import { requirePermission } from '$lib/server/authz';
@@ -32,7 +33,7 @@ export const load: PageServerLoad = async (event) => {
 
 	const { data: patients, error } = await getPatients(locals.supabase);
 
-	logAudit(locals.supabase, user!.id, 'view', 'patients', null, undefined, undefined);
+	logAudit(buildEventContext(locals, user.id), 'view', 'patients');
 
 	const createForm = await superValidate(zod(createPatientSchema));
 	const updateForm = await superValidate(zod(updatePatientSchema));
@@ -55,13 +56,11 @@ export const actions: Actions = {
 		if (error) return fail(500, { createForm: form, error: error.message });
 
 		logAudit(
-			locals.supabase,
-			user.id,
+			buildEventContext(locals, user.id),
 			'create',
 			'patient',
 			String(patient?.id),
-			form.data,
-			request
+			form.data
 		);
 
 		return message(form, 'Patient created successfully');
@@ -81,7 +80,7 @@ export const actions: Actions = {
 		const { error } = await updatePatient(locals.supabase, id, rest);
 		if (error) return fail(500, { updateForm: form, error: error.message });
 
-		logAudit(locals.supabase, user.id, 'update', 'patient', String(id), rest, request);
+		logAudit(buildEventContext(locals, user.id), 'update', 'patient', String(id), rest);
 
 		return message(form, 'Patient updated successfully');
 	},
@@ -100,7 +99,7 @@ export const actions: Actions = {
 		const { error } = await archivePatient(locals.supabase, id);
 		if (error) return fail(500, { error: error.message });
 
-		logAudit(locals.supabase, user.id, 'archive', 'patient', String(id), undefined, request);
+		logAudit(buildEventContext(locals, user.id), 'archive', 'patient', String(id));
 
 		return { success: true };
 	}

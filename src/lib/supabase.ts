@@ -108,6 +108,7 @@ export type Database = {
 			};
 			app_events: {
 				Row: {
+					actor_ref: string | null;
 					actor_role_ids: number[];
 					actor_user_id: string | null;
 					count: number | null;
@@ -116,6 +117,7 @@ export type Database = {
 					event_name: string;
 					feature_area: string;
 					id: number;
+					ip_address: unknown | null;
 					metadata: Json;
 					outcome: string;
 					permission_key: string | null;
@@ -128,6 +130,7 @@ export type Database = {
 					subject_patient_id: number | null;
 				};
 				Insert: {
+					actor_ref?: string | null;
 					actor_role_ids?: number[];
 					actor_user_id?: string | null;
 					count?: number | null;
@@ -136,6 +139,7 @@ export type Database = {
 					event_name: string;
 					feature_area: string;
 					id?: number;
+					ip_address?: unknown | null;
 					metadata?: Json;
 					outcome: string;
 					permission_key?: string | null;
@@ -148,6 +152,7 @@ export type Database = {
 					subject_patient_id?: number | null;
 				};
 				Update: {
+					actor_ref?: string | null;
 					actor_role_ids?: number[];
 					actor_user_id?: string | null;
 					count?: number | null;
@@ -156,6 +161,7 @@ export type Database = {
 					event_name?: string;
 					feature_area?: string;
 					id?: number;
+					ip_address?: unknown | null;
 					metadata?: Json;
 					outcome?: string;
 					permission_key?: string | null;
@@ -197,10 +203,12 @@ export type Database = {
 			audit_log: {
 				Row: {
 					action: string;
+					actor_ref: string | null;
 					created_at: string;
 					details: Json | null;
 					id: number;
 					ip_address: unknown | null;
+					request_id: string | null;
 					resource_id: string | null;
 					resource_type: string;
 					user_agent: string | null;
@@ -208,10 +216,12 @@ export type Database = {
 				};
 				Insert: {
 					action: string;
+					actor_ref?: string | null;
 					created_at?: string;
 					details?: Json | null;
 					id?: number;
 					ip_address?: unknown | null;
+					request_id?: string | null;
 					resource_id?: string | null;
 					resource_type: string;
 					user_agent?: string | null;
@@ -219,10 +229,12 @@ export type Database = {
 				};
 				Update: {
 					action?: string;
+					actor_ref?: string | null;
 					created_at?: string;
 					details?: Json | null;
 					id?: number;
 					ip_address?: unknown | null;
+					request_id?: string | null;
 					resource_id?: string | null;
 					resource_type?: string;
 					user_agent?: string | null;
@@ -1150,6 +1162,17 @@ export type Database = {
 					p_operation?: string;
 				};
 				Returns: number;
+			};
+			write_event: {
+				Args: {
+					p_stream: string;
+					p_actor_ref: string | null;
+					p_request_id: string | null;
+					p_ip: string | null;
+					p_user_agent: string | null;
+					p_payload: Json;
+				};
+				Returns: undefined;
 			};
 		};
 		Enums: {

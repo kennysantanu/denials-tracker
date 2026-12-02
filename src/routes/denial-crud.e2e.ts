@@ -27,11 +27,52 @@ test('editor creates, updates, closes and deletes a denial with persisted notes 
 	expect(notes.data).toEqual([{ note: 'Synthetic denial reason for automated testing' }]);
 	await page.getByTitle('Actions', { exact: true }).click();
 	await page.getByRole('button', { name: 'Edit', exact: true }).click();
+	await page.locator('input[name="paid_amount"]').fill('50');
+	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Save', exact: true })).not.toBeVisible();
+	await expect.poll(async () => (await readDenials()).data?.[0]?.paid_amount).toBe(50);
+	expect((await readDenials()).data?.[0]?.is_closed).toBe(false);
+	await expect
+		.poll(async () => {
+			const result = await dbAdmin
+				.from('app_events')
+				.select('event_name, subject_denial_id, metadata')
+				.eq('event_name', 'denial.updated')
+				.eq('resource_id', String(denial.id));
+			if (result.error) throw result.error;
+			return result.data;
+		})
+		.toEqual([
+			{
+				event_name: 'denial.updated',
+				subject_denial_id: denial.id,
+				metadata: { is_closed: false }
+			}
+		]);
+	await page.getByTitle('Actions', { exact: true }).click();
+	await page.getByRole('button', { name: 'Edit', exact: true }).click();
 	await page.locator('input[name="paid_amount"]').fill('100');
 	await page.locator('input[name="is_closed"]').check();
 	await page.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect.poll(async () => (await readDenials()).data?.[0]?.is_closed).toBe(true);
 	expect((await readDenials()).data?.[0]?.paid_amount).toBe(100);
+	await expect
+		.poll(async () => {
+			const result = await dbAdmin
+				.from('app_events')
+				.select('event_name, subject_denial_id, metadata')
+				.eq('event_name', 'denial.closed')
+				.eq('resource_id', String(denial.id));
+			if (result.error) throw result.error;
+			return result.data;
+		})
+		.toEqual([
+			{
+				event_name: 'denial.closed',
+				subject_denial_id: denial.id,
+				metadata: { is_closed: true }
+			}
+		]);
 	await page.getByRole('button', { name: /Closed Claims/ }).click();
 	await page.getByTitle('Actions', { exact: true }).click();
 	page.once('dialog', (dialog) => dialog.accept());

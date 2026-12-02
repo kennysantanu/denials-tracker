@@ -42,7 +42,8 @@ function makeEvent(
 		locals: {
 			supabase,
 			getUser: async () => user,
-			requestId
+			requestId,
+			clientIp: clientAddress ?? null
 		},
 		params: { patientId },
 		getClientAddress: clientAddress ? () => clientAddress : undefined,
@@ -232,19 +233,21 @@ describe('record/[patientId] ?/closeDenialAsPaid action', () => {
 
 		expect(logAppEvent).toHaveBeenCalledTimes(1);
 		expect(logAppEvent).toHaveBeenCalledWith(
-			event.locals.supabase,
+			{
+				actorRef: USER_ID,
+				requestId: RPC_REQUEST_ID,
+				ipAddress: '198.51.100.25'
+			},
 			expect.objectContaining({
 				eventName: 'denial.closed',
 				featureArea: 'denial',
 				outcome: 'success',
-				actorUserId: USER_ID,
 				actorRoleIds: [3],
 				permissionKey: 'denial.close',
 				resourceType: 'denial',
 				resourceId: '42',
 				subjectPatientId: 17,
 				subjectDenialId: 42,
-				requestId: RPC_REQUEST_ID,
 				metadata: {
 					is_closed: true,
 					via: 'close_as_paid',

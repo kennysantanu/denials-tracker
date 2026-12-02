@@ -2,7 +2,8 @@ import { fail, redirect } from '@sveltejs/kit';
 import { superValidate } from 'sveltekit-superforms';
 import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { z } from 'zod';
-import { getAuditSupabaseClient, logAudit, resolveClientIp } from '$lib/server/audit';
+import { getAuditSupabaseClient, logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { env } from '$env/dynamic/private';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -44,7 +45,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 };
 
 export const actions: Actions = {
-	default: async ({ request, locals: { supabase }, getClientAddress, url }) => {
+	default: async ({ request, locals, url }) => {
+		const { supabase } = locals;
 		const form = await superValidate(request, zod(signInSchema));
 		const redirectTo = safeRedirectPath(url);
 
@@ -58,7 +60,7 @@ export const actions: Actions = {
 
 		// Rate limiting: check recent failed login attempts when a client address is available.
 		const maxAttempts = parseMaxAttempts(env.MAX_LOGIN_ATTEMPTS);
-		const ipAddress = resolveClientIp(request, getClientAddress);
+		const ipAddress = locals.clientIp;
 
 		const windowStart = new Date(Date.now() - RATE_LIMIT_WINDOW_MS).toISOString();
 
@@ -91,7 +93,7 @@ export const actions: Actions = {
 
 		if (error) {
 			// Log failed attempt
-			logAudit(supabase, null, 'login_failed', 'session', null, { email }, request, ipAddress);
+			logAudit(buildEventContext(locals, null), 'login_failed', 'session', null, { email });
 
 			form.data.password = '';
 			return fail(400, {
@@ -101,16 +103,9 @@ export const actions: Actions = {
 		}
 
 		// Log successful login (signInWithPassword already returns the user).
-		logAudit(
-			supabase,
-			signInData.user?.id ?? null,
-			'login',
-			'session',
-			null,
-			{ email },
-			request,
-			ipAddress
-		);
+		logAudit(buildEventContext(locals, signInData.user?.id ?? null), 'login', 'session', null, {
+			email
+		});
 
 		redirect(303, redirectTo);
 	}

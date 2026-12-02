@@ -139,7 +139,11 @@ function makeCtx(sb: MockSupabase): ToolContext {
 	return {
 		supabase: sb as unknown as ToolContext['supabase'],
 		userId: 'user-1',
-		requestId: 'req-1'
+		eventContext: {
+			actorRef: 'user-1',
+			requestId: 'req-1',
+			ipAddress: null
+		}
 	};
 }
 

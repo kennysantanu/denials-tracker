@@ -8,6 +8,7 @@ import {
 	type ToolContext
 } from '$lib/server/ai/tools';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext, type EventContext } from '$lib/server/auditContext';
 import { getSystemPreference } from '$lib/server/db/preferences';
 import { requirePermission, loadEffectivePermissions } from '$lib/server/authz';
 import {
@@ -83,12 +84,14 @@ function isContextLengthError(err: unknown): boolean {
 	return /context|token|maximum|too large|too long|length/i.test(message);
 }
 
+const ALLOWED_CONTEXT_KEYS = ['patientId', 'pageData'] as const;
+
 async function logStreamingInteraction(input: {
 	locals: App.Locals;
 	userId: string;
-	request: Request;
+	eventContext: EventContext;
 	messages: ChatCompletionMessageParam[];
-	contextData: { patientId?: number; pageData?: Record<string, unknown> };
+	contextData: unknown;
 	finalContent: string;
 	finalToolCalls: ToolCallLog[] | undefined;
 	finalDurationMs: number;
@@ -98,7 +101,7 @@ async function logStreamingInteraction(input: {
 	const {
 		locals,
 		userId,
-		request,
+		eventContext,
 		messages,
 		contextData,
 		finalContent,
@@ -108,20 +111,29 @@ async function logStreamingInteraction(input: {
 		contextMeta
 	} = input;
 
-	logAudit(
-		locals.supabase,
-		userId,
-		'ai_chat',
-		'ai_interaction',
-		null,
-		{
-			messageCount: messages.length,
-			toolCalls: finalToolCalls?.map((t) => t.name) ?? [],
-			context: contextData,
-			contextMeta
-		},
-		request
+	const contextRecord =
+		contextData !== null && typeof contextData === 'object' && !Array.isArray(contextData)
+			? (contextData as Record<string, unknown>)
+			: null;
+	const contextKeys = ALLOWED_CONTEXT_KEYS.filter(
+		(key) => contextRecord !== null && Object.hasOwn(contextRecord, key)
 	);
+	const contextBytes = new TextEncoder().encode(JSON.stringify(contextData ?? {}) ?? '').length;
+	const contextPatientId =
+		contextRecord !== null &&
+		typeof contextRecord.patientId === 'number' &&
+		Number.isFinite(contextRecord.patientId)
+			? contextRecord.patientId
+			: undefined;
+
+	logAudit(eventContext, 'ai_chat', 'ai_interaction', null, {
+		messageCount: messages.length,
+		toolCalls: finalToolCalls?.map((t) => t.name) ?? [],
+		contextKeys,
+		contextBytes,
+		...(contextPatientId !== undefined ? { contextPatientId } : {}),
+		contextMeta
+	});
 
 	const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user');
 	try {
@@ -185,19 +197,33 @@ export const POST: RequestHandler = async (event) => {
 
 	const body = await request.json();
 	const messages: ChatCompletionMessageParam[] = body.messages;
-	const contextData: { patientId?: number; pageData?: Record<string, unknown> } =
-		body.context ?? {};
+	const contextData: unknown = body.context ?? {};
+	const contextRecord =
+		contextData !== null && typeof contextData === 'object' && !Array.isArray(contextData)
+			? (contextData as { patientId?: unknown; pageData?: unknown })
+			: null;
+	const contextPatientId =
+		typeof contextRecord?.patientId === 'number' && Number.isFinite(contextRecord.patientId)
+			? contextRecord.patientId
+			: undefined;
+	const contextPageData =
+		contextRecord?.pageData !== null &&
+		typeof contextRecord?.pageData === 'object' &&
+		!Array.isArray(contextRecord?.pageData)
+			? (contextRecord.pageData as Record<string, unknown>)
+			: undefined;
 
 	if (!Array.isArray(messages) || messages.length === 0) {
 		error(400, 'Messages array is required');
 	}
 
 	const effective = await loadEffectivePermissions(event);
+	const eventContext = buildEventContext(locals, user.id);
 	const toolContext: ToolContext = {
 		supabase: locals.supabase,
 		userId: user.id,
-		patientId: contextData.patientId,
-		requestId: locals.requestId
+		patientId: contextPatientId,
+		eventContext
 	};
 	// Expose only tools whose composite permission requirements and feature
 	// gates (e.g. wiki_enabled) are satisfied right now. The executor re-checks
@@ -213,7 +239,7 @@ export const POST: RequestHandler = async (event) => {
 	const basePrompt = promptResult.data?.value?.trim() || DEFAULT_SYSTEM_PROMPT;
 	const modelName = modelResult.data?.value?.trim() || 'configured';
 	const modelContextWindow = inferContextWindow(modelName);
-	const pageContext = buildPageContextSnippet(contextData.pageData);
+	const pageContext = buildPageContextSnippet(contextPageData);
 
 	const initialPrompt = buildSystemPrompt({
 		base: basePrompt,
@@ -310,7 +336,7 @@ export const POST: RequestHandler = async (event) => {
 				await logStreamingInteraction({
 					locals,
 					userId: user.id,
-					request,
+					eventContext,
 					messages,
 					contextData,
 					finalContent,

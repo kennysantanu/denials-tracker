@@ -3,6 +3,7 @@ import { env } from '$env/dynamic/private';
 import { createClient } from '@supabase/supabase-js';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { AI_REASONING_EFFORT_OPTIONS, normalizeAIReasoningEffort } from '$lib/server/ai/reasoning';
 import {
 	getSystemPreferences,
@@ -94,15 +95,10 @@ export const actions: Actions = {
 		);
 		if (error) return fail(500, { error: error.message });
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'update',
-			'preference',
-			'idle_timeout_minutes',
-			{ value: rawValue, maxAllowed: envMax },
-			request
-		);
+		logAudit(buildEventContext(locals, user.id), 'update', 'preference', 'idle_timeout_minutes', {
+			value: rawValue,
+			maxAllowed: envMax
+		});
 
 		return { success: true };
 	},
@@ -149,15 +145,10 @@ export const actions: Actions = {
 		const aiEnabled = !!(aiBaseUrl && aiModelName);
 		await setSystemPreference(adminClient, 'ai_enabled', aiEnabled ? 'true' : 'false');
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'update',
-			'preference',
-			'ai_config',
-			{ aiBaseUrl: !!aiBaseUrl, aiModelName: !!aiModelName },
-			request
-		);
+		logAudit(buildEventContext(locals, user.id), 'update', 'preference', 'ai_config', {
+			aiBaseUrl: !!aiBaseUrl,
+			aiModelName: !!aiModelName
+		});
 
 		return { success: true };
 	},
@@ -195,41 +186,27 @@ export const actions: Actions = {
 		);
 		if (error) return fail(500, { error: error.message });
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'update',
-			'preference',
-			'wiki_enabled',
-			{ enabled: enable },
-			request
-		);
+		logAudit(buildEventContext(locals, user.id), 'update', 'preference', 'wiki_enabled', {
+			enabled: enable
+		});
 
 		return { success: true };
 	},
 
 	testWiki: async (event) => {
-		const { request, locals } = event;
+		const { locals } = event;
 		const user = await locals.getUser();
 		if (!user) redirect(303, '/signin');
 
 		await requirePermission(event, 'system_preferences.read', { resourceType: 'preference' });
 
 		const status = await getWikiStatus(locals.supabase);
-		logAudit(
-			locals.supabase,
-			user.id,
-			'view',
-			'preference',
-			'wiki_status',
-			{
-				supported: status.supported,
-				configured: status.configured,
-				readable: status.readable,
-				pageCount: status.pageCount
-			},
-			request
-		);
+		logAudit(buildEventContext(locals, user.id), 'view', 'preference', 'wiki_status', {
+			supported: status.supported,
+			configured: status.configured,
+			readable: status.readable,
+			pageCount: status.pageCount
+		});
 
 		if (!status.supported || !status.configured || !status.readable) {
 			return fail(400, {
@@ -261,15 +238,9 @@ export const actions: Actions = {
 		);
 		if (error) return fail(500, { error: error.message });
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'update',
-			'preference',
-			'ai_reasoning_effort',
-			{ value },
-			request
-		);
+		logAudit(buildEventContext(locals, user.id), 'update', 'preference', 'ai_reasoning_effort', {
+			value
+		});
 
 		return { success: true };
 	},
@@ -292,15 +263,9 @@ export const actions: Actions = {
 		);
 		if (error) return fail(500, { error: error.message });
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'update',
-			'preference',
-			'ai_chat_system_prompt',
-			{ cleared: !value },
-			request
-		);
+		logAudit(buildEventContext(locals, user.id), 'update', 'preference', 'ai_chat_system_prompt', {
+			cleared: !value
+		});
 
 		return { success: true };
 	},
@@ -337,15 +302,10 @@ export const actions: Actions = {
 		const { error } = await setSystemPreference(getAdminClient(), name, value, existing.data_type);
 		if (error) return fail(500, { error: error.message });
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'update',
-			'preference',
-			name,
-			{ value, dataType: existing.data_type },
-			request
-		);
+		logAudit(buildEventContext(locals, user.id), 'update', 'preference', name, {
+			value,
+			dataType: existing.data_type
+		});
 
 		return { success: true };
 	}

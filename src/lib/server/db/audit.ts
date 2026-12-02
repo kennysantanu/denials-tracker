@@ -1,9 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { Database, Json } from '$lib/supabase';
+import type { Database } from '$lib/supabase';
 
-type AuditLogInsert = Database['public']['Tables']['audit_log']['Insert'];
-
-interface AuditLogFilters {
+export interface AuditLogFilters {
 	userId?: string;
 	action?: string;
 	resourceType?: string;
@@ -11,11 +9,14 @@ interface AuditLogFilters {
 	endDate?: string;
 }
 
-interface GetAuditLogsParams {
+export interface GetAuditLogsParams {
 	page?: number;
 	pageSize?: number;
 	filters?: AuditLogFilters;
 }
+
+const AUDIT_LOG_COLUMNS =
+	'id, created_at, user_id, actor_ref, request_id, action, resource_type, resource_id, ip_address, user_agent, details';
 
 export async function getAuditLogs(
 	supabase: SupabaseClient<Database>,
@@ -27,7 +28,7 @@ export async function getAuditLogs(
 
 	let query = supabase
 		.from('audit_log')
-		.select('*', { count: 'exact' })
+		.select(AUDIT_LOG_COLUMNS, { count: 'exact' })
 		.order('created_at', { ascending: false })
 		.range(from, to);
 
@@ -49,31 +50,4 @@ export async function getAuditLogs(
 
 	const { data, count, error } = await query;
 	return { data, count, error };
-}
-
-export function insertAuditLog(
-	supabase: SupabaseClient<Database>,
-	entry: {
-		user_id: string | null;
-		action: string;
-		resource_type: string;
-		resource_id?: string | null;
-		ip_address?: string | null;
-		user_agent?: string | null;
-		details?: Record<string, unknown> | null;
-	}
-) {
-	return supabase
-		.from('audit_log')
-		.insert({
-			user_id: entry.user_id,
-			action: entry.action,
-			resource_type: entry.resource_type,
-			resource_id: entry.resource_id ?? null,
-			ip_address: entry.ip_address ?? null,
-			user_agent: entry.user_agent ?? null,
-			details: (entry.details as Json) ?? null
-		})
-		.select()
-		.single();
 }
