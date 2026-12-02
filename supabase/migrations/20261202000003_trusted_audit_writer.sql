@@ -1,11 +1,13 @@
 -- Trusted audit & app_events writer foundation (PR 2a).
 --
--- 1. Add additive correlation/actor/IP columns and request_id indexes:
+-- 1. Add additive correlation/actor/IP columns and audit_log request_id index:
 --    - public.audit_log:  actor_ref uuid, request_id uuid
 --    - public.app_events: actor_ref uuid, ip_address inet
--- 2. Create public.write_event(...) SECURITY DEFINER writer restricted to
+-- 2. Tighten authenticated INSERT policies on audit_log and app_events so
+--    direct client inserts cannot forge actor_ref, request_id, or ip_address.
+-- 3. Create public.write_event(...) SECURITY DEFINER writer restricted to
 --    service_role with DB-level shape validation before any insert.
--- 3. Table INSERT grants are intentionally unchanged in PR 2a (revoked in PR 2c).
+-- 4. Table INSERT grants are intentionally unchanged in PR 2a (revoked in PR 2c).
 
 ALTER TABLE public.audit_log
   ADD COLUMN IF NOT EXISTS actor_ref uuid,
@@ -19,9 +21,27 @@ ALTER TABLE public.app_events
   ADD COLUMN IF NOT EXISTS actor_ref uuid,
   ADD COLUMN IF NOT EXISTS ip_address inet;
 
-CREATE INDEX IF NOT EXISTS idx_app_events_request_id
-  ON public.app_events (request_id)
-  WHERE request_id IS NOT NULL;
+DROP POLICY IF EXISTS "Enable insert for authenticated users" ON public.audit_log;
+CREATE POLICY "Enable insert for authenticated users"
+  ON public.audit_log
+  AS PERMISSIVE FOR INSERT TO authenticated
+  WITH CHECK (
+    (auth.uid() = user_id OR user_id IS NULL)
+    AND actor_ref IS NULL
+    AND request_id IS NULL
+    AND ip_address IS NULL
+  );
+
+DROP POLICY IF EXISTS "app_events_insert_self" ON public.app_events;
+CREATE POLICY "app_events_insert_self"
+  ON public.app_events
+  AS PERMISSIVE FOR INSERT TO authenticated
+  WITH CHECK (
+    (actor_user_id = auth.uid() OR actor_user_id IS NULL)
+    AND actor_ref IS NULL
+    AND request_id IS NULL
+    AND ip_address IS NULL
+  );
 
 CREATE OR REPLACE FUNCTION public.write_event(
   p_stream     text,
@@ -48,7 +68,7 @@ DECLARE
   v_feature_area       text;
   v_outcome            text;
   v_permission_key     text;
-  v_permission_source  text := 'system';
+  v_permission_source  text := 'none';
   v_actor_role_ids     bigint[] := '{}'::bigint[];
   v_subject_patient_id bigint;
   v_subject_denial_id  bigint;
@@ -189,7 +209,7 @@ BEGIN
         USING ERRCODE = '22023';
     END IF;
 
-    -- permission_source: optional (defaults to 'system'), in allowed set.
+    -- permission_source: optional (defaults to 'none'), in allowed set.
     IF p_payload ? 'permission_source' AND jsonb_typeof(p_payload->'permission_source') <> 'null' THEN
       IF jsonb_typeof(p_payload->'permission_source') <> 'string' THEN
         RAISE EXCEPTION 'App permission_source must be a string'

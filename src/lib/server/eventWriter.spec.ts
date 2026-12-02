@@ -211,7 +211,7 @@ describe('writeAppEvent', () => {
 		});
 	});
 
-	it('defaults omitted optional app fields and permission_source to system', async () => {
+	it('defaults omitted optional app fields and permission_source to none', async () => {
 		const rpc = vi.fn().mockResolvedValue({ error: null });
 
 		await writeAppEvent(
@@ -236,7 +236,7 @@ describe('writeAppEvent', () => {
 				outcome: 'denied',
 				actor_role_ids: [],
 				permission_key: null,
-				permission_source: 'system',
+				permission_source: 'none',
 				resource_type: null,
 				resource_id: null,
 				subject_patient_id: null,

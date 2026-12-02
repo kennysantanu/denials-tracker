@@ -112,7 +112,8 @@ async function logStreamingInteraction(input: {
 	logAudit(eventContext, 'ai_chat', 'ai_interaction', null, {
 		messageCount: messages.length,
 		toolCalls: finalToolCalls?.map((t) => t.name) ?? [],
-		context: contextData,
+		contextKeys: Object.keys(contextData ?? {}),
+		contextBytes: JSON.stringify(contextData ?? {}).length,
 		contextMeta
 	});
 

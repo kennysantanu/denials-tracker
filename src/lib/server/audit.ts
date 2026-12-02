@@ -11,25 +11,6 @@ let auditClient: SupabaseClient<Database> | null = null;
  * Legacy helper retained for `/signin` rate-limit lookup until PR 2b moves
  * login throttling into its own store.
  */
-export function resolveClientIp(request: Request, getClientAddress?: () => string): string | null {
-	if (getClientAddress) {
-		try {
-			const address = getClientAddress();
-			if (address) return address;
-		} catch {
-			// Fall through to header-based resolution.
-		}
-	}
-	return (
-		request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-		request.headers.get('x-real-ip')
-	);
-}
-
-/**
- * Legacy helper retained for `/signin` rate-limit lookup until PR 2b moves
- * login throttling into its own store.
- */
 export function getAuditSupabaseClient(
 	fallbackClient: SupabaseClient<Database>
 ): SupabaseClient<Database> {

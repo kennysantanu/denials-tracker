@@ -199,3 +199,54 @@ test('authenticated user clients cannot execute write_event', async ({ editorDb 
 	const adminResult = await adminDb.rpc('write_event', args);
 	expect(adminResult.error?.code).toBe('42501');
 });
+
+test('authenticated direct insert cannot forge actor_ref but succeeds with null identity columns', async ({
+	editorDb,
+	dbAdmin
+}) => {
+	const editorId = credentials('editor').id;
+	const adminId = credentials('admin').id;
+	const marker = `rls-self-${randomUUID()}`;
+
+	try {
+		const forged = await editorDb.from('audit_log').insert({
+			user_id: editorId,
+			actor_ref: adminId,
+			action: 'view',
+			resource_type: 'patient',
+			resource_id: `${marker}-forged`
+		});
+		expect(forged.error?.code).toBe('42501');
+
+		const allowed = await editorDb.from('audit_log').insert({
+			user_id: editorId,
+			actor_ref: null,
+			request_id: null,
+			ip_address: null,
+			action: 'view',
+			resource_type: 'patient',
+			resource_id: marker
+		});
+		expect(allowed.error).toBeNull();
+
+		const persisted = await dbAdmin
+			.from('audit_log')
+			.select('user_id, actor_ref, request_id, ip_address, resource_id')
+			.eq('resource_id', marker)
+			.single();
+		expect(persisted.error).toBeNull();
+		expect(persisted.data).toEqual({
+			user_id: editorId,
+			actor_ref: null,
+			request_id: null,
+			ip_address: null,
+			resource_id: marker
+		});
+	} finally {
+		const cleanup = await dbAdmin
+			.from('audit_log')
+			.delete()
+			.in('resource_id', [marker, `${marker}-forged`]);
+		if (cleanup.error) throw cleanup.error;
+	}
+});

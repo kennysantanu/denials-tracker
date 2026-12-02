@@ -48,4 +48,74 @@ test.describe('Authentication', () => {
 			page.getByText("You don't have permission to access this page.", { exact: true })
 		).toBeVisible();
 	});
+
+	test('excessive failed sign-in attempts trigger the rate limit', async ({ page, dbAdmin }) => {
+		const parsedMaxAttempts = Number.parseInt(process.env.MAX_LOGIN_ATTEMPTS ?? '', 10);
+		const maxAttempts =
+			Number.isNaN(parsedMaxAttempts) || parsedMaxAttempts <= 0 ? 5 : parsedMaxAttempts;
+		const uiAttempts = Math.min(maxAttempts, 5);
+
+		const initialReset = await dbAdmin.from('audit_log').delete().eq('action', 'login_failed');
+		expect(initialReset.error).toBeNull();
+
+		try {
+			await page.goto('/signin');
+			await page.getByRole('textbox', { name: 'Email' }).fill('ratelimit@example.com');
+
+			for (let attempt = 0; attempt < uiAttempts; attempt++) {
+				await page.locator('input[name="password"]').fill(`wrongpassword-${attempt}`);
+				await Promise.all([
+					page.waitForResponse(
+						(res) => res.url().includes('/signin') && res.request().method() === 'POST'
+					),
+					page.locator('button[type="submit"]').click()
+				]);
+				await expect(page.getByText('Invalid email or password.', { exact: true })).toBeVisible();
+			}
+
+			// Wait for the non-blocking audit writes to land and capture the normalized IP written by /signin.
+			let recordedIp: string | null = null;
+			await expect
+				.poll(async () => {
+					const { data, error } = await dbAdmin
+						.from('audit_log')
+						.select('ip_address')
+						.eq('action', 'login_failed');
+					if (error) throw error;
+					const ip = data?.[0]?.ip_address;
+					recordedIp = typeof ip === 'string' ? ip : null;
+					return data?.length ?? 0;
+				})
+				.toBe(uiAttempts);
+			expect(recordedIp).toBeTruthy();
+
+			// When the test harness configures MAX_LOGIN_ATTEMPTS > 5 (e.g. 100), backfill the remaining
+			// rows with the exact normalized IP recorded by /signin so the next UI submit hits 429.
+			if (maxAttempts > uiAttempts) {
+				const seed = await dbAdmin.from('audit_log').insert(
+					Array.from({ length: maxAttempts - uiAttempts }, () => ({
+						action: 'login_failed',
+						resource_type: 'session',
+						ip_address: recordedIp
+					}))
+				);
+				expect(seed.error).toBeNull();
+			}
+
+			await page.locator('input[name="password"]').fill('wrongpassword-blocked');
+			await Promise.all([
+				page.waitForResponse(
+					(res) => res.url().includes('/signin') && res.request().method() === 'POST'
+				),
+				page.locator('button[type="submit"]').click()
+			]);
+			await expect(
+				page.getByText('Too many failed login attempts. Please try again later.', { exact: true })
+			).toBeVisible();
+			await expect(page.getByText('Invalid email or password.', { exact: true })).not.toBeVisible();
+		} finally {
+			const cleanup = await dbAdmin.from('audit_log').delete().eq('action', 'login_failed');
+			if (cleanup.error) throw cleanup.error;
+		}
+	});
 });

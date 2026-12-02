@@ -106,7 +106,7 @@ export async function writeAppEvent(
 		outcome: payload.outcome,
 		actor_role_ids: payload.actorRoleIds ?? [],
 		permission_key: payload.permissionKey ?? null,
-		permission_source: payload.permissionSource ?? 'system',
+		permission_source: payload.permissionSource ?? 'none',
 		resource_type: payload.resourceType ?? null,
 		resource_id: payload.resourceId ?? null,
 		subject_patient_id: payload.subjectPatientId ?? null,
