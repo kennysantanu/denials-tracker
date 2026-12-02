@@ -10,7 +10,7 @@ CREATE OR REPLACE FUNCTION public.replace_denial_labels(
 )
 RETURNS void
 LANGUAGE plpgsql
-SECURITY INVOKER
+SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
@@ -21,6 +21,8 @@ DECLARE
   v_label_row record;
   v_ids bigint[];
 BEGIN
+  -- SECURITY DEFINER so Paid catalog lookup is not blocked by label.read RLS
+  -- (same pattern as close_denial_as_paid). Callers still need denial.update.
   IF auth.uid() IS NULL THEN
     RAISE EXCEPTION 'Authentication required' USING ERRCODE = '42501';
   END IF;
