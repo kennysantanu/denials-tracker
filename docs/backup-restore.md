@@ -64,6 +64,14 @@ The request body is ignored. The caller sees one of these results.
 - Any other method returns 405.
 - A missing or wrong token returns 401.
 
+## Admin screen
+
+Go to Settings, then Admin, then Backups (`/setting/admin/backups`). The page is available only when `BACKUP_UI` is exactly `selfhosted`.
+
+The trigger token stays on the server. **Back up now** calls the sidecar.
+
+Scheduled runs are recorded in `backup_runs`. A manual trigger also writes one `audit_log` row with action `trigger`. The screen has no download and no restore.
+
 ## Restore a backup
 
 Tell users the app will be down.

@@ -48,6 +48,9 @@ services:
       PASSWORD_EXPIRY_DAYS: ${PASSWORD_EXPIRY_DAYS:-90}
       # Optional office wiki for the search_wiki AI tool (container-side path).
       WIKI_PATH: ${WIKI_PATH:-}
+      BACKUP_UI: ${BACKUP_UI:-}
+      BACKUP_TRIGGER_TOKEN: ${BACKUP_TRIGGER_TOKEN:-}
+      BACKUP_SIDECAR_URL: ${BACKUP_SIDECAR_URL:-http://backup:8079}
     restart: unless-stopped
     stop_grace_period: 10s
     # Optional read-only office wiki mount. Point the left side at your wiki

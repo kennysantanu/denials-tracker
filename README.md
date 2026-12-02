@@ -173,6 +173,7 @@ Brings up: app, migrate, db (Postgres 15), kong, auth (GoTrue), rest
 
 Backups stay off until `BACKUP_UI=selfhosted`. The sidecar is the `backup`
 service in `docker-compose.supabase.yml`.
+Settings, then Admin, then Backups is available only when `BACKUP_UI` is `selfhosted`.
 See [Back up and restore](docs/backup-restore.md).
 
 > The bundled Supabase stack is a slim subset of the upstream
