@@ -66,11 +66,13 @@ The request body is ignored. The caller sees one of these results.
 
 ## Admin screen
 
-Go to Settings, then Admin, then Backups (`/setting/admin/backups`). The page is available only when `BACKUP_UI` is exactly `selfhosted`.
+Open Settings, then Admin, then Backups at `/setting/admin/backups`.
 
-The trigger token stays on the server. **Back up now** calls the sidecar.
+The nav item and the history appear only when `BACKUP_UI` is exactly `selfhosted`. Any other value hides the nav item. Opening the URL directly shows a short note that links to the Supabase dashboard, under Database, then Backups.
 
-Scheduled runs are recorded in `backup_runs`. A manual trigger also writes one `audit_log` row with action `trigger`. The screen has no download and no restore.
+**Back up now** sends `POST /api/v1/backups/run` on the server. The server calls the sidecar with `BACKUP_TRIGGER_TOKEN`. The browser never receives the token. When the screen is off, that route returns 404.
+
+Scheduled runs stay in `backup_runs` only. A scheduled run has no user, and that table already records it. A manual trigger also writes one `audit_log` row with action `trigger`. The screen has no download and no restore.
 
 ## Restore a backup
 
