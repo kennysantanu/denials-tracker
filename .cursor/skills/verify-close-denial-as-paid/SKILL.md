@@ -115,6 +115,6 @@ Optionally mirror the same break in a disposable copy of the SQL function when y
 
 ## Sync commit
 
-- **SHA:** `SYNC_COMMIT_PLACEHOLDER`
-- **Subject:** `SYNC_SUBJECT_PLACEHOLDER`
+- **SHA:** `4774eff8f8e188fe26128af570ad1c99f7c8334f`
+- **Subject:** `Add formal verification skill for close-as-paid races.`
 - Replace both placeholders in the same commit that lands this skill; advance them only after a later sync re-run.
