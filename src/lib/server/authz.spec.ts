@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+vi.mock('./appEvents', () => ({ logAppEvent: vi.fn() }));
+
 import { authorize, requirePermission } from './authz';
+import { logAppEvent } from './appEvents';
 
 // ---------------------------------------------------------------------------
 // Test fixtures
@@ -69,7 +73,8 @@ function createEventFake(supabase: ReturnType<typeof createSupabaseFake>) {
 			supabase,
 			getUser: vi.fn(async () => ({ id: USER_ID })),
 			session: null,
-			requestId: 'req-test'
+			requestId: 'req-test',
+			clientIp: '203.0.113.10'
 		}
 	} as any;
 }
@@ -80,6 +85,7 @@ function createEventFake(supabase: ReturnType<typeof createSupabaseFake>) {
 
 beforeEach(() => {
 	delete process.env.PERMISSION_ENGINE;
+	vi.mocked(logAppEvent).mockClear();
 });
 
 afterEach(() => {
@@ -184,16 +190,20 @@ describe('requirePermission()', () => {
 		expect(r.allowed).toBe(true);
 		expect(r.viaBreakGlass).toBe(true);
 
-		await new Promise((r) => setTimeout(r, 0));
-
-		const inserted = sb._inserts.app_events ?? [];
-		expect(inserted.length).toBe(1);
-		expect(inserted[0]).toMatchObject({
-			event_name: 'authorization.break_glass',
-			outcome: 'success',
-			permission_key: 'denial.read',
-			permission_source: 'system'
-		});
+		expect(logAppEvent).toHaveBeenCalledTimes(1);
+		expect(logAppEvent).toHaveBeenCalledWith(
+			{
+				actorRef: USER_ID,
+				requestId: 'req-test',
+				ipAddress: '203.0.113.10'
+			},
+			expect.objectContaining({
+				eventName: 'authorization.break_glass',
+				outcome: 'success',
+				permissionKey: 'denial.read',
+				permissionSource: 'system'
+			})
+		);
 	});
 
 	it('throws SvelteKit 403 and emits authorization.denied to app_events on failure', async () => {
@@ -207,15 +217,18 @@ describe('requirePermission()', () => {
 			status: 403
 		});
 
-		// Wait a microtask so the non-blocking insert flushes.
-		await new Promise((r) => setTimeout(r, 0));
-
-		const inserted = sb._inserts.app_events ?? [];
-		expect(inserted.length).toBe(1);
-		expect(inserted[0]).toMatchObject({
-			event_name: 'authorization.denied',
-			outcome: 'denied',
-			permission_key: 'denial.read'
-		});
+		expect(logAppEvent).toHaveBeenCalledTimes(1);
+		expect(logAppEvent).toHaveBeenCalledWith(
+			{
+				actorRef: USER_ID,
+				requestId: 'req-test',
+				ipAddress: '203.0.113.10'
+			},
+			expect.objectContaining({
+				eventName: 'authorization.denied',
+				outcome: 'denied',
+				permissionKey: 'denial.read'
+			})
+		);
 	});
 });

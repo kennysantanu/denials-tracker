@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { env } from '$env/dynamic/private';
 import { logAudit } from '$lib/server/audit';
 import { logAppEvent } from '$lib/server/appEvents';
+import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 import { getRoles, createRole, deleteRole } from '$lib/server/db/roles';
 import { getPermissionCatalog, setRolePermissions } from '$lib/server/db/rolePermissions';
@@ -144,25 +145,19 @@ export const actions: Actions = {
 			return fail(500, { createForm: form, error: setError.message });
 		}
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'create',
-			'role',
-			String(role.id),
-			{ role_name: form.data.role_name, canonical_keys: keys },
-			request
-		);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'create', 'role', String(role.id), {
+			role_name: form.data.role_name,
+			canonical_keys: keys
+		});
+		logAppEvent(eventContext, {
 			eventName: 'role.create',
 			featureArea: 'admin.roles',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'role.create',
 			permissionSource: 'new',
 			resourceType: 'role',
 			resourceId: String(role.id),
-			requestId: locals.requestId,
 			metadata: { role_name: form.data.role_name, canonical_keys: keys }
 		});
 
@@ -205,25 +200,16 @@ export const actions: Actions = {
 		);
 		if (setError) return fail(500, { updateForm: form, error: setError.message });
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'update',
-			'role',
-			String(id),
-			{ role_name, canonical_keys: keys },
-			request
-		);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'update', 'role', String(id), { role_name, canonical_keys: keys });
+		logAppEvent(eventContext, {
 			eventName: 'role.update',
 			featureArea: 'admin.roles',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'role.update',
 			permissionSource: 'new',
 			resourceType: 'role',
 			resourceId: String(id),
-			requestId: locals.requestId,
 			metadata: { role_name, canonical_keys: keys }
 		});
 
@@ -251,17 +237,16 @@ export const actions: Actions = {
 			return fail(409, { error: friendly });
 		}
 
-		logAudit(locals.supabase, user.id, 'delete', 'role', String(id), undefined, request);
-		logAppEvent(locals.supabase, {
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'delete', 'role', String(id));
+		logAppEvent(eventContext, {
 			eventName: 'role.delete',
 			featureArea: 'admin.roles',
 			outcome: 'success',
-			actorUserId: user.id,
 			permissionKey: 'role.delete',
 			permissionSource: 'new',
 			resourceType: 'role',
-			resourceId: String(id),
-			requestId: locals.requestId
+			resourceId: String(id)
 		});
 
 		return { success: true };

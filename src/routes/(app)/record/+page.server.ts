@@ -2,13 +2,14 @@ import { fail, redirect } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
 import { getPatientsPaginated, createPatient } from '$lib/server/db/patients';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 
 const VALID_SORT_COLUMNS = ['last_name', 'first_name', 'date_of_birth', 'created_at'] as const;
 type SortColumn = (typeof VALID_SORT_COLUMNS)[number];
 
 export const load: PageServerLoad = async (event) => {
-	const { locals, request, url } = event;
+	const { locals, url } = event;
 	const user = await locals.getUser();
 	if (!user) {
 		redirect(303, '/signin');
@@ -40,7 +41,7 @@ export const load: PageServerLoad = async (event) => {
 		console.error('[record] Failed to load patients:', error);
 	}
 
-	logAudit(locals.supabase, user.id, 'view', 'patients', null, undefined, request);
+	logAudit(buildEventContext(locals, user.id), 'view', 'patients');
 
 	return {
 		patients: data?.patients ?? [],
@@ -82,15 +83,12 @@ export const actions: Actions = {
 			return fail(500, { error: error?.message ?? 'Failed to create patient' });
 		}
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'create',
-			'patient',
-			String(patient.id),
-			{ first_name, last_name, date_of_birth, note },
-			request
-		);
+		logAudit(buildEventContext(locals, user.id), 'create', 'patient', String(patient.id), {
+			first_name,
+			last_name,
+			date_of_birth,
+			note
+		});
 
 		redirect(303, `/record/${patient.id}`);
 	}

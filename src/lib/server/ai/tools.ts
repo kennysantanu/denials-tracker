@@ -3,6 +3,7 @@ import type { Database } from '$lib/supabase';
 import type { ChatCompletionTool } from 'openai/resources/chat/completions';
 import { z } from 'zod';
 import { logAppEvent } from '../appEvents';
+import type { EventContext } from '../auditContext';
 import { WikiUnavailableError, isWikiEnabled, isWikiRuntimeSupported, searchWiki } from './wiki';
 
 // ---------------------------------------------------------------------------
@@ -26,7 +27,7 @@ export interface ToolContext {
 	supabase: SupabaseClient<Database>;
 	userId: string;
 	patientId?: number;
-	requestId?: string | null;
+	eventContext: EventContext;
 }
 
 export interface ToolExecutionData {
@@ -613,16 +614,14 @@ interface ToolAuditEntry {
  * only — never arguments, note text, or patient demographics (plan §12).
  */
 function auditToolCall(ctx: ToolContext, entry: ToolAuditEntry): void {
-	logAppEvent(ctx.supabase, {
+	logAppEvent(ctx.eventContext, {
 		eventName: 'ai.tool_call',
 		featureArea: 'ai',
 		outcome: entry.outcome,
-		actorUserId: ctx.userId,
 		actorRoleIds: entry.roleIds ?? [],
 		permissionKey: entry.missingPermission ?? null,
 		subjectPatientId: entry.meta?.patientIds?.length === 1 ? entry.meta.patientIds[0] : null,
 		subjectDenialId: entry.meta?.denialIds?.length === 1 ? entry.meta.denialIds[0] : null,
-		requestId: ctx.requestId ?? null,
 		durationMs: entry.durationMs,
 		count: entry.meta?.rowCount ?? null,
 		metadata: {

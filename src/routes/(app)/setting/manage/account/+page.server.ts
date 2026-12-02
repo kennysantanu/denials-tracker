@@ -4,6 +4,7 @@ import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { z } from 'zod';
 import { passwordSchema } from '$lib/schemas/auth';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { updateUser } from '$lib/server/db/users';
 import type { PageServerLoad, Actions } from './$types';
 
@@ -56,7 +57,7 @@ export const actions: Actions = {
 		const { error } = await updateUser(locals.supabase, user.id, { username });
 		if (error) return fail(500, { error: error.message });
 
-		logAudit(locals.supabase, user.id, 'update', 'user', user.id, { username }, request);
+		logAudit(buildEventContext(locals, user.id), 'update', 'user', user.id, { username });
 
 		return { success: true, username };
 	},
@@ -103,7 +104,9 @@ export const actions: Actions = {
 			.update({ password_changed_at: new Date().toISOString() })
 			.eq('id', user.id);
 
-		logAudit(locals.supabase, user.id, 'update', 'user', user.id, { action: 'change_password' }, request);
+		logAudit(buildEventContext(locals, user.id), 'update', 'user', user.id, {
+			action: 'change_password'
+		});
 
 		return message(form, 'Password updated successfully');
 	}

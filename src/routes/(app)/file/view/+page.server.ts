@@ -9,10 +9,11 @@ import {
 	deleteFile
 } from '$lib/server/db/files';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 
 export const load: PageServerLoad = async (event) => {
-	const { locals, url, request } = event;
+	const { locals, url } = event;
 	const user = await locals.getUser();
 	if (!user) {
 		redirect(303, '/signin');
@@ -74,7 +75,7 @@ export const load: PageServerLoad = async (event) => {
 		};
 	}
 
-	logAudit(locals.supabase, user.id, 'view', 'file', name, undefined, request);
+	logAudit(buildEventContext(locals, user.id), 'view', 'file', name);
 
 	return {
 		signedUrl: signedUrlResult.data.signedUrl,
@@ -113,7 +114,7 @@ export const actions: Actions = {
 			return fail(500, { error: 'Failed to update file info' });
 		}
 
-		logAudit(locals.supabase, user.id, 'update', 'file', name, { status, note }, request);
+		logAudit(buildEventContext(locals, user.id), 'update', 'file', name, { status, note });
 
 		return { success: true };
 	},
@@ -136,7 +137,7 @@ export const actions: Actions = {
 			return fail(500, { error: 'Failed to delete file' });
 		}
 
-		logAudit(locals.supabase, user.id, 'delete', 'file', name, undefined, request);
+		logAudit(buildEventContext(locals, user.id), 'delete', 'file', name);
 
 		redirect(303, '/file');
 	}

@@ -1,0 +1,399 @@
+-- Trusted audit & app_events writer foundation (PR 2a).
+--
+-- 1. Add additive correlation/actor/IP columns and request_id indexes:
+--    - public.audit_log:  actor_ref uuid, request_id uuid
+--    - public.app_events: actor_ref uuid, ip_address inet
+-- 2. Create public.write_event(...) SECURITY DEFINER writer restricted to
+--    service_role with DB-level shape validation before any insert.
+-- 3. Table INSERT grants are intentionally unchanged in PR 2a (revoked in PR 2c).
+
+ALTER TABLE public.audit_log
+  ADD COLUMN IF NOT EXISTS actor_ref uuid,
+  ADD COLUMN IF NOT EXISTS request_id uuid;
+
+CREATE INDEX IF NOT EXISTS idx_audit_log_request_id
+  ON public.audit_log (request_id)
+  WHERE request_id IS NOT NULL;
+
+ALTER TABLE public.app_events
+  ADD COLUMN IF NOT EXISTS actor_ref uuid,
+  ADD COLUMN IF NOT EXISTS ip_address inet;
+
+CREATE INDEX IF NOT EXISTS idx_app_events_request_id
+  ON public.app_events (request_id)
+  WHERE request_id IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION public.write_event(
+  p_stream     text,
+  p_actor_ref  uuid,
+  p_request_id uuid,
+  p_ip         inet,
+  p_user_agent text,
+  p_payload    jsonb
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_profile_id         uuid;
+  v_user_agent         text;
+  -- audit stream fields
+  v_action             text;
+  v_resource_type      text;
+  v_resource_id        text;
+  v_details            jsonb;
+  -- app stream fields
+  v_event_name         text;
+  v_feature_area       text;
+  v_outcome            text;
+  v_permission_key     text;
+  v_permission_source  text := 'system';
+  v_actor_role_ids     bigint[] := '{}'::bigint[];
+  v_subject_patient_id bigint;
+  v_subject_denial_id  bigint;
+  v_session_id         text;
+  v_duration_ms        integer;
+  v_count              integer;
+  v_metadata           jsonb := '{}'::jsonb;
+  v_elem               jsonb;
+  v_num                numeric;
+BEGIN
+  -- 1. Validate stream discriminator.
+  IF p_stream IS NULL OR p_stream NOT IN ('audit', 'app') THEN
+    RAISE EXCEPTION 'Invalid event stream: %', COALESCE(p_stream, '<null>')
+      USING ERRCODE = '22023';
+  END IF;
+
+  -- 2. Validate payload envelope is a JSON object within 64 KiB.
+  IF p_payload IS NULL OR jsonb_typeof(p_payload) <> 'object' THEN
+    RAISE EXCEPTION 'Event payload must be a JSON object'
+      USING ERRCODE = '22023';
+  END IF;
+
+  IF octet_length(p_payload::text) > 65536 THEN
+    RAISE EXCEPTION 'Event payload exceeds maximum size of 65536 bytes'
+      USING ERRCODE = '22023';
+  END IF;
+
+  -- 3. Truncate user agent on write.
+  v_user_agent := left(p_user_agent, 512);
+
+  -- 4. Resolve profile id once (NULL when actor_ref is null or has no profile row).
+  IF p_actor_ref IS NOT NULL THEN
+    SELECT u.id
+    INTO v_profile_id
+    FROM public.users u
+    WHERE u.id = p_actor_ref;
+  END IF;
+
+  IF p_stream = 'audit' THEN
+    -- action: required string, trimmed, length 1..128.
+    IF jsonb_typeof(p_payload->'action') IS DISTINCT FROM 'string' THEN
+      RAISE EXCEPTION 'Audit action is required and must be a string'
+        USING ERRCODE = '22023';
+    END IF;
+    v_action := btrim(p_payload->>'action');
+    IF char_length(v_action) < 1 OR char_length(v_action) > 128 THEN
+      RAISE EXCEPTION 'Audit action must be between 1 and 128 characters'
+        USING ERRCODE = '22023';
+    END IF;
+
+    -- resource_type: required string, trimmed, length 1..64.
+    IF jsonb_typeof(p_payload->'resource_type') IS DISTINCT FROM 'string' THEN
+      RAISE EXCEPTION 'Audit resource_type is required and must be a string'
+        USING ERRCODE = '22023';
+    END IF;
+    v_resource_type := btrim(p_payload->>'resource_type');
+    IF char_length(v_resource_type) < 1 OR char_length(v_resource_type) > 64 THEN
+      RAISE EXCEPTION 'Audit resource_type must be between 1 and 64 characters'
+        USING ERRCODE = '22023';
+    END IF;
+
+    -- resource_id: optional string, max length 256.
+    IF p_payload ? 'resource_id' AND jsonb_typeof(p_payload->'resource_id') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'resource_id') <> 'string' THEN
+        RAISE EXCEPTION 'Audit resource_id must be a string or null'
+          USING ERRCODE = '22023';
+      END IF;
+      v_resource_id := p_payload->>'resource_id';
+      IF char_length(v_resource_id) > 256 THEN
+        RAISE EXCEPTION 'Audit resource_id exceeds maximum length of 256'
+          USING ERRCODE = '22023';
+      END IF;
+    END IF;
+
+    -- details: optional JSON object or null.
+    IF p_payload ? 'details' AND jsonb_typeof(p_payload->'details') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'details') <> 'object' THEN
+        RAISE EXCEPTION 'Audit details must be a JSON object or null'
+          USING ERRCODE = '22023';
+      END IF;
+      v_details := p_payload->'details';
+    END IF;
+
+    INSERT INTO public.audit_log (
+      user_id,
+      actor_ref,
+      request_id,
+      ip_address,
+      user_agent,
+      action,
+      resource_type,
+      resource_id,
+      details
+    )
+    VALUES (
+      v_profile_id,
+      p_actor_ref,
+      p_request_id,
+      p_ip,
+      v_user_agent,
+      v_action,
+      v_resource_type,
+      v_resource_id,
+      v_details
+    );
+  ELSE
+    -- App stream.
+    -- event_name: required string, trimmed, length 1..128.
+    IF jsonb_typeof(p_payload->'event_name') IS DISTINCT FROM 'string' THEN
+      RAISE EXCEPTION 'App event_name is required and must be a string'
+        USING ERRCODE = '22023';
+    END IF;
+    v_event_name := btrim(p_payload->>'event_name');
+    IF char_length(v_event_name) < 1 OR char_length(v_event_name) > 128 THEN
+      RAISE EXCEPTION 'App event_name must be between 1 and 128 characters'
+        USING ERRCODE = '22023';
+    END IF;
+
+    -- feature_area: required string, trimmed, length 1..128.
+    IF jsonb_typeof(p_payload->'feature_area') IS DISTINCT FROM 'string' THEN
+      RAISE EXCEPTION 'App feature_area is required and must be a string'
+        USING ERRCODE = '22023';
+    END IF;
+    v_feature_area := btrim(p_payload->>'feature_area');
+    IF char_length(v_feature_area) < 1 OR char_length(v_feature_area) > 128 THEN
+      RAISE EXCEPTION 'App feature_area must be between 1 and 128 characters'
+        USING ERRCODE = '22023';
+    END IF;
+
+    -- outcome: required, in ('success', 'denied', 'failed').
+    IF jsonb_typeof(p_payload->'outcome') IS DISTINCT FROM 'string' THEN
+      RAISE EXCEPTION 'App outcome is required and must be a string'
+        USING ERRCODE = '22023';
+    END IF;
+    v_outcome := p_payload->>'outcome';
+    IF v_outcome NOT IN ('success', 'denied', 'failed') THEN
+      RAISE EXCEPTION 'Invalid app event outcome: %', v_outcome
+        USING ERRCODE = '22023';
+    END IF;
+
+    -- permission_source: optional (defaults to 'system'), in allowed set.
+    IF p_payload ? 'permission_source' AND jsonb_typeof(p_payload->'permission_source') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'permission_source') <> 'string' THEN
+        RAISE EXCEPTION 'App permission_source must be a string'
+          USING ERRCODE = '22023';
+      END IF;
+      v_permission_source := p_payload->>'permission_source';
+      IF v_permission_source NOT IN ('legacy', 'new', 'both', 'system', 'none') THEN
+        RAISE EXCEPTION 'Invalid app event permission_source: %', v_permission_source
+          USING ERRCODE = '22023';
+      END IF;
+    END IF;
+
+    -- actor_role_ids: optional array of integers.
+    IF p_payload ? 'actor_role_ids' AND jsonb_typeof(p_payload->'actor_role_ids') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'actor_role_ids') <> 'array' THEN
+        RAISE EXCEPTION 'App actor_role_ids must be an array of integers'
+          USING ERRCODE = '22023';
+      END IF;
+      FOR v_elem IN
+        SELECT value FROM jsonb_array_elements(p_payload->'actor_role_ids')
+      LOOP
+        IF jsonb_typeof(v_elem) <> 'number' THEN
+          RAISE EXCEPTION 'App actor_role_ids must contain only integers'
+            USING ERRCODE = '22023';
+        END IF;
+        v_num := (v_elem #>> '{}')::numeric;
+        IF v_num <> trunc(v_num)
+           OR v_num < -9223372036854775808
+           OR v_num > 9223372036854775807 THEN
+          RAISE EXCEPTION 'App actor_role_ids must contain only valid integers'
+            USING ERRCODE = '22023';
+        END IF;
+        v_actor_role_ids := array_append(v_actor_role_ids, v_num::bigint);
+      END LOOP;
+    END IF;
+
+    -- permission_key: optional string.
+    IF p_payload ? 'permission_key' AND jsonb_typeof(p_payload->'permission_key') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'permission_key') <> 'string' THEN
+        RAISE EXCEPTION 'App permission_key must be a string or null'
+          USING ERRCODE = '22023';
+      END IF;
+      v_permission_key := p_payload->>'permission_key';
+      IF char_length(v_permission_key) > 128 THEN
+        RAISE EXCEPTION 'App permission_key exceeds maximum length of 128'
+          USING ERRCODE = '22023';
+      END IF;
+    END IF;
+
+    -- resource_type: optional string.
+    IF p_payload ? 'resource_type' AND jsonb_typeof(p_payload->'resource_type') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'resource_type') <> 'string' THEN
+        RAISE EXCEPTION 'App resource_type must be a string or null'
+          USING ERRCODE = '22023';
+      END IF;
+      v_resource_type := p_payload->>'resource_type';
+      IF char_length(v_resource_type) > 64 THEN
+        RAISE EXCEPTION 'App resource_type exceeds maximum length of 64'
+          USING ERRCODE = '22023';
+      END IF;
+    END IF;
+
+    -- resource_id: optional string.
+    IF p_payload ? 'resource_id' AND jsonb_typeof(p_payload->'resource_id') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'resource_id') <> 'string' THEN
+        RAISE EXCEPTION 'App resource_id must be a string or null'
+          USING ERRCODE = '22023';
+      END IF;
+      v_resource_id := p_payload->>'resource_id';
+      IF char_length(v_resource_id) > 256 THEN
+        RAISE EXCEPTION 'App resource_id exceeds maximum length of 256'
+          USING ERRCODE = '22023';
+      END IF;
+    END IF;
+
+    -- subject_patient_id: optional integer (bigint).
+    IF p_payload ? 'subject_patient_id' AND jsonb_typeof(p_payload->'subject_patient_id') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'subject_patient_id') <> 'number' THEN
+        RAISE EXCEPTION 'App subject_patient_id must be an integer'
+          USING ERRCODE = '22023';
+      END IF;
+      v_num := (p_payload->'subject_patient_id' #>> '{}')::numeric;
+      IF v_num <> trunc(v_num)
+         OR v_num < -9223372036854775808
+         OR v_num > 9223372036854775807 THEN
+        RAISE EXCEPTION 'App subject_patient_id must be a valid integer'
+          USING ERRCODE = '22023';
+      END IF;
+      v_subject_patient_id := v_num::bigint;
+    END IF;
+
+    -- subject_denial_id: optional integer (bigint).
+    IF p_payload ? 'subject_denial_id' AND jsonb_typeof(p_payload->'subject_denial_id') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'subject_denial_id') <> 'number' THEN
+        RAISE EXCEPTION 'App subject_denial_id must be an integer'
+          USING ERRCODE = '22023';
+      END IF;
+      v_num := (p_payload->'subject_denial_id' #>> '{}')::numeric;
+      IF v_num <> trunc(v_num)
+         OR v_num < -9223372036854775808
+         OR v_num > 9223372036854775807 THEN
+        RAISE EXCEPTION 'App subject_denial_id must be a valid integer'
+          USING ERRCODE = '22023';
+      END IF;
+      v_subject_denial_id := v_num::bigint;
+    END IF;
+
+    -- session_id: optional string.
+    IF p_payload ? 'session_id' AND jsonb_typeof(p_payload->'session_id') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'session_id') <> 'string' THEN
+        RAISE EXCEPTION 'App session_id must be a string or null'
+          USING ERRCODE = '22023';
+      END IF;
+      v_session_id := p_payload->>'session_id';
+      IF char_length(v_session_id) > 256 THEN
+        RAISE EXCEPTION 'App session_id exceeds maximum length of 256'
+          USING ERRCODE = '22023';
+      END IF;
+    END IF;
+
+    -- duration_ms: optional 32-bit integer.
+    IF p_payload ? 'duration_ms' AND jsonb_typeof(p_payload->'duration_ms') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'duration_ms') <> 'number' THEN
+        RAISE EXCEPTION 'App duration_ms must be an integer'
+          USING ERRCODE = '22023';
+      END IF;
+      v_num := (p_payload->'duration_ms' #>> '{}')::numeric;
+      IF v_num <> trunc(v_num)
+         OR v_num < -2147483648
+         OR v_num > 2147483647 THEN
+        RAISE EXCEPTION 'App duration_ms must be a valid integer'
+          USING ERRCODE = '22023';
+      END IF;
+      v_duration_ms := v_num::integer;
+    END IF;
+
+    -- count: optional 32-bit integer.
+    IF p_payload ? 'count' AND jsonb_typeof(p_payload->'count') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'count') <> 'number' THEN
+        RAISE EXCEPTION 'App count must be an integer'
+          USING ERRCODE = '22023';
+      END IF;
+      v_num := (p_payload->'count' #>> '{}')::numeric;
+      IF v_num <> trunc(v_num)
+         OR v_num < -2147483648
+         OR v_num > 2147483647 THEN
+        RAISE EXCEPTION 'App count must be a valid integer'
+          USING ERRCODE = '22023';
+      END IF;
+      v_count := v_num::integer;
+    END IF;
+
+    -- metadata: optional JSON object (defaults to '{}').
+    IF p_payload ? 'metadata' AND jsonb_typeof(p_payload->'metadata') <> 'null' THEN
+      IF jsonb_typeof(p_payload->'metadata') <> 'object' THEN
+        RAISE EXCEPTION 'App metadata must be a JSON object'
+          USING ERRCODE = '22023';
+      END IF;
+      v_metadata := p_payload->'metadata';
+    END IF;
+
+    INSERT INTO public.app_events (
+      event_name,
+      actor_user_id,
+      actor_ref,
+      actor_role_ids,
+      permission_key,
+      permission_source,
+      outcome,
+      feature_area,
+      resource_type,
+      resource_id,
+      subject_patient_id,
+      subject_denial_id,
+      request_id,
+      session_id,
+      duration_ms,
+      count,
+      ip_address,
+      metadata
+    )
+    VALUES (
+      v_event_name,
+      v_profile_id,
+      p_actor_ref,
+      v_actor_role_ids,
+      v_permission_key,
+      v_permission_source,
+      v_outcome,
+      v_feature_area,
+      v_resource_type,
+      v_resource_id,
+      v_subject_patient_id,
+      v_subject_denial_id,
+      p_request_id::text,
+      v_session_id,
+      v_duration_ms,
+      v_count,
+      p_ip,
+      v_metadata
+    );
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.write_event(text, uuid, uuid, inet, text, jsonb) FROM public, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.write_event(text, uuid, uuid, inet, text, jsonb) TO service_role;

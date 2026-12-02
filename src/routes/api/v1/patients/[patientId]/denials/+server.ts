@@ -2,7 +2,8 @@ import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requirePermission } from '$lib/server/authz';
 import { getDenialsByPatient } from '$lib/server/db/denials';
-import { logAudit, resolveClientIp } from '$lib/server/audit';
+import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 
 export const GET: RequestHandler = async (event) => {
 	const { locals, params } = event;
@@ -24,20 +25,11 @@ export const GET: RequestHandler = async (event) => {
 	if (dbError) error(500, 'Could not load denials');
 
 	const denials = data ?? [];
-	logAudit(
-		locals.supabase,
-		user.id,
-		'view',
-		'patient',
-		String(patientId),
-		{
-			requestId: locals.requestId,
-			endpoint: '/api/v1/patients/[patientId]/denials',
-			resultCount: denials.length
-		},
-		undefined,
-		resolveClientIp(event.request, event.getClientAddress)
-	);
+	logAudit(buildEventContext(locals, user.id), 'view', 'patient', String(patientId), {
+		requestId: locals.requestId,
+		endpoint: '/api/v1/patients/[patientId]/denials',
+		resultCount: denials.length
+	});
 
 	return json({
 		denials: denials.map((denial) => ({

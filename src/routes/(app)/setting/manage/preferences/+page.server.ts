@@ -1,5 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import {
 	getUserPreferences,
 	setUserPreference,
@@ -56,15 +57,10 @@ export const actions: Actions = {
 		const { error } = await setUserPreference(locals.supabase, preferenceId, user.id, value);
 		if (error) return fail(500, { error: error.message });
 
-		logAudit(
-			locals.supabase,
-			user.id,
-			'update',
-			'preference',
-			String(preferenceId),
-			{ value, name: pref.name },
-			request
-		);
+		logAudit(buildEventContext(locals, user.id), 'update', 'preference', String(preferenceId), {
+			value,
+			name: pref.name
+		});
 
 		return { success: true };
 	}

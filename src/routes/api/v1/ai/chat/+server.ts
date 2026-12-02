@@ -8,6 +8,7 @@ import {
 	type ToolContext
 } from '$lib/server/ai/tools';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext, type EventContext } from '$lib/server/auditContext';
 import { getSystemPreference } from '$lib/server/db/preferences';
 import { requirePermission, loadEffectivePermissions } from '$lib/server/authz';
 import {
@@ -86,7 +87,7 @@ function isContextLengthError(err: unknown): boolean {
 async function logStreamingInteraction(input: {
 	locals: App.Locals;
 	userId: string;
-	request: Request;
+	eventContext: EventContext;
 	messages: ChatCompletionMessageParam[];
 	contextData: { patientId?: number; pageData?: Record<string, unknown> };
 	finalContent: string;
@@ -98,7 +99,7 @@ async function logStreamingInteraction(input: {
 	const {
 		locals,
 		userId,
-		request,
+		eventContext,
 		messages,
 		contextData,
 		finalContent,
@@ -108,20 +109,12 @@ async function logStreamingInteraction(input: {
 		contextMeta
 	} = input;
 
-	logAudit(
-		locals.supabase,
-		userId,
-		'ai_chat',
-		'ai_interaction',
-		null,
-		{
-			messageCount: messages.length,
-			toolCalls: finalToolCalls?.map((t) => t.name) ?? [],
-			context: contextData,
-			contextMeta
-		},
-		request
-	);
+	logAudit(eventContext, 'ai_chat', 'ai_interaction', null, {
+		messageCount: messages.length,
+		toolCalls: finalToolCalls?.map((t) => t.name) ?? [],
+		context: contextData,
+		contextMeta
+	});
 
 	const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user');
 	try {
@@ -193,11 +186,12 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	const effective = await loadEffectivePermissions(event);
+	const eventContext = buildEventContext(locals, user.id);
 	const toolContext: ToolContext = {
 		supabase: locals.supabase,
 		userId: user.id,
 		patientId: contextData.patientId,
-		requestId: locals.requestId
+		eventContext
 	};
 	// Expose only tools whose composite permission requirements and feature
 	// gates (e.g. wiki_enabled) are satisfied right now. The executor re-checks
@@ -310,7 +304,7 @@ export const POST: RequestHandler = async (event) => {
 				await logStreamingInteraction({
 					locals,
 					userId: user.id,
-					request,
+					eventContext,
 					messages,
 					contextData,
 					finalContent,

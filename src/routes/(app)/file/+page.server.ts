@@ -8,10 +8,11 @@ import {
 	type DateStatus
 } from '$lib/server/db/files';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 
 export const load = (async (event) => {
-	const { locals, url, request } = event;
+	const { locals, url } = event;
 	const user = await locals.getUser();
 	if (!user) {
 		redirect(303, '/signin');
@@ -27,7 +28,7 @@ export const load = (async (event) => {
 		getFileDateStatusesInMonth(locals.supabase, year, month)
 	]);
 
-	logAudit(locals.supabase, user.id, 'view', 'file', null, { date }, request);
+	logAudit(buildEventContext(locals, user.id), 'view', 'file', null, { date });
 
 	// Convert to Record<string, DateStatus> for the calendar component
 	const dateStatuses: Record<string, DateStatus> = {};
@@ -90,15 +91,9 @@ export const actions: Actions = {
 				}
 			}
 
-			logAudit(
-				supabase,
-				user.id,
-				'file_upload',
-				'file',
-				null,
-				{ fileCount: uploadedFilePaths.length },
-				request
-			);
+			logAudit(buildEventContext(locals, user.id), 'file_upload', 'file', null, {
+				fileCount: uploadedFilePaths.length
+			});
 
 			return { success: true };
 		} catch (err) {

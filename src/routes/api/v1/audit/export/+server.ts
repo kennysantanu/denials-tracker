@@ -2,10 +2,11 @@ import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getAuditLogs } from '$lib/server/db/audit';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 
 export const GET: RequestHandler = async (event) => {
-	const { locals, url, request } = event;
+	const { locals, url } = event;
 	const user = await locals.getUser();
 	if (!user) error(401, 'Unauthorized');
 
@@ -55,15 +56,10 @@ export const GET: RequestHandler = async (event) => {
 
 	const csv = [headers.join(','), ...rows].join('\n');
 
-	logAudit(
-		locals.supabase,
-		user.id,
-		'export',
-		'audit_log',
-		null,
-		{ filters: { userId, action, resourceType, startDate, endDate }, count: logs?.length ?? 0 },
-		request
-	);
+	logAudit(buildEventContext(locals, user.id), 'export', 'audit_log', null, {
+		filters: { userId, action, resourceType, startDate, endDate },
+		count: logs?.length ?? 0
+	});
 
 	return new Response(csv, {
 		status: 200,

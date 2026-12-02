@@ -15,6 +15,10 @@ declare global {
 			 * `audit_log` and `app_events` rows for a single request.
 			 */
 			requestId: string;
+			/**
+			 * Normalized client IP resolved once from event.getClientAddress() in hooks.server.ts.
+			 */
+			clientIp: string | null;
 		}
 		// interface PageData {}
 		// interface PageState {}

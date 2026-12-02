@@ -3,6 +3,7 @@ import { superValidate, message } from 'sveltekit-superforms';
 import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { z } from 'zod';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { getLabels, createLabel, updateLabel, deleteLabel } from '$lib/server/db/labels';
 import { requirePermission } from '$lib/server/authz';
 import type { PageServerLoad, Actions } from './$types';
@@ -55,7 +56,7 @@ export const actions: Actions = {
 		const { data: label, error } = await createLabel(locals.supabase, form.data);
 		if (error) return fail(500, { createForm: form, error: error.message });
 
-		logAudit(locals.supabase, user.id, 'create', 'label', String(label?.id), form.data, request);
+		logAudit(buildEventContext(locals, user.id), 'create', 'label', String(label?.id), form.data);
 
 		return message(form, 'Label created successfully');
 	},
@@ -74,7 +75,7 @@ export const actions: Actions = {
 		const { error } = await updateLabel(locals.supabase, id, rest);
 		if (error) return fail(500, { updateForm: form, error: error.message });
 
-		logAudit(locals.supabase, user.id, 'update', 'label', String(id), rest, request);
+		logAudit(buildEventContext(locals, user.id), 'update', 'label', String(id), rest);
 
 		return message(form, 'Label updated successfully');
 	},
@@ -93,7 +94,7 @@ export const actions: Actions = {
 		const { error } = await deleteLabel(locals.supabase, id);
 		if (error) return fail(500, { error: error.message });
 
-		logAudit(locals.supabase, user.id, 'delete', 'label', String(id), undefined, request);
+		logAudit(buildEventContext(locals, user.id), 'delete', 'label', String(id));
 
 		return { success: true };
 	}

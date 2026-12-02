@@ -2,7 +2,8 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { createSignedUrl } from '$lib/server/db/files';
 import { requirePermission } from '$lib/server/authz';
-import { logAudit, resolveClientIp } from '$lib/server/audit';
+import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 
 const EXPIRES_IN = 120;
 
@@ -26,21 +27,12 @@ export const GET: RequestHandler = async (event) => {
 		error(500, 'Could not generate file URL');
 	}
 
-	logAudit(
-		locals.supabase,
-		user.id,
-		'view',
-		'file',
-		name,
-		{
-			requestId: locals.requestId,
-			endpoint: '/api/file-preview',
-			signedUrlGranted: true,
-			expiresIn: EXPIRES_IN
-		},
-		undefined,
-		resolveClientIp(event.request, event.getClientAddress)
-	);
+	logAudit(buildEventContext(locals, user.id), 'view', 'file', name, {
+		requestId: locals.requestId,
+		endpoint: '/api/file-preview',
+		signedUrlGranted: true,
+		expiresIn: EXPIRES_IN
+	});
 
 	return json({ signedUrl: result.data.signedUrl });
 };

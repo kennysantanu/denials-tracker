@@ -2,11 +2,12 @@ import { error, redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 import { getAuditLogs } from '$lib/server/db/audit';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { getUsers } from '$lib/server/db/users';
 import { requirePermission } from '$lib/server/authz';
 
 export const load: PageServerLoad = async (event) => {
-	const { locals, url, request } = event;
+	const { locals, url } = event;
 	const user = await locals.getUser();
 	if (!user) redirect(303, '/signin');
 
@@ -34,15 +35,10 @@ export const load: PageServerLoad = async (event) => {
 
 	if (dbError) error(500, 'Failed to load audit logs');
 
-	logAudit(
-		locals.supabase,
-		user.id,
-		'view',
-		'audit_log',
-		null,
-		{ page, filters: { userId, action, resourceType, startDate, endDate } },
-		request
-	);
+	logAudit(buildEventContext(locals, user.id), 'view', 'audit_log', null, {
+		page,
+		filters: { userId, action, resourceType, startDate, endDate }
+	});
 
 	return {
 		logs: logs ?? [],

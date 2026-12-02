@@ -14,7 +14,9 @@
 
 	let totalPages = $derived(Math.max(1, Math.ceil(data.totalCount / data.pageSize)));
 	let permissions = $derived((page.data as any).effectivePermissions ?? {});
-	let canExport = $derived(permissions['audit.export'] === true || permissions['break_glass.admin'] === true);
+	let canExport = $derived(
+		permissions['audit.export'] === true || permissions['break_glass.admin'] === true
+	);
 
 	function applyFilters() {
 		const params = new URLSearchParams();
@@ -141,7 +143,8 @@
 				</thead>
 				<tbody>
 					{#each data.logs as log (log.id)}
-						{@const userMatch = data.users.find((u: any) => u.id === log.user_id)}
+						{@const actorId = log.user_id ?? log.actor_ref ?? null}
+						{@const userMatch = actorId ? data.users.find((u) => u.id === actorId) : undefined}
 						{@const badgeColor =
 							log.action === 'login' || log.action === 'create'
 								? 'success'
@@ -157,7 +160,7 @@
 								{new Date(log.created_at).toLocaleString()}
 							</td>
 							<td class="text-surface-700">
-								{userMatch?.username || log.user_id || '—'}
+								{userMatch?.username || actorId || 'Unknown actor'}
 							</td>
 							<td>
 								<span class="badge preset-tonal-{badgeColor}">{log.action}</span>
@@ -167,7 +170,7 @@
 								{log.resource_id || '—'}
 							</td>
 							<td class="font-mono text-xs text-surface-500">
-								{log.ip_address || '—'}
+								{log.ip_address || 'Unavailable'}
 							</td>
 							<td
 								class="max-w-xs truncate text-xs text-surface-500"

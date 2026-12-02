@@ -57,7 +57,12 @@ function makeEvent(
 			headers: { 'user-agent': 'Synthetic PHI Jane Doe 1990-01-01', 'x-forwarded-for': '10.0.0.1' }
 		}),
 		getClientAddress: () => CLIENT_IP,
-		locals: { supabase, getUser: async () => user, requestId: REQUEST_ID }
+		locals: {
+			supabase,
+			getUser: async () => user,
+			requestId: REQUEST_ID,
+			clientIp: CLIENT_IP
+		}
 	} as any;
 }
 
@@ -71,21 +76,22 @@ async function status(promise: unknown): Promise<number> {
 }
 
 function expectAudit(
-	event: any,
+	_event: any,
 	resourceType: string,
 	resourceId: string | null,
 	details: Record<string, unknown>
 ) {
 	expect(logAudit).toHaveBeenCalledTimes(1);
 	expect(logAudit).toHaveBeenCalledWith(
-		event.locals.supabase,
-		USER_ID,
+		{
+			actorRef: USER_ID,
+			requestId: REQUEST_ID,
+			ipAddress: CLIENT_IP
+		},
 		'view',
 		resourceType,
 		resourceId,
-		{ requestId: REQUEST_ID, ...details },
-		undefined,
-		CLIENT_IP
+		{ requestId: REQUEST_ID, ...details }
 	);
 }
 

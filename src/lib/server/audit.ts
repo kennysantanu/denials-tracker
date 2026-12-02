@@ -1,32 +1,17 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { env } from '$env/dynamic/private';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
-import type { Database, Json } from '$lib/supabase';
-
-interface AuditLogEntry {
-	userId: string | null;
-	action: string;
-	resourceType: string;
-	resourceId?: string | null;
-	details?: Record<string, unknown>;
-	request?: Request;
-	ipAddress?: string | null;
-}
+import type { Database } from '$lib/supabase';
+import type { EventContext } from './auditContext';
+import { writeAuditEvent } from './eventWriter';
 
 let auditClient: SupabaseClient<Database> | null = null;
 
 /**
- * Resolves the client IP for rate limiting and audit. Prefers the SvelteKit
- * adapter's getClientAddress() (sourced from the actual TCP peer, or the
- * ADDRESS_HEADER when explicitly configured) over the freely spoofable
- * X-Forwarded-For / X-Real-IP headers, falling back to those only when the
- * adapter cannot provide an address. This is the single source of truth for
- * "client IP" — keep it in sync with every audit_log writer.
+ * Legacy helper retained for `/signin` rate-limit lookup until PR 2b moves
+ * login throttling into its own store.
  */
-export function resolveClientIp(
-	request: Request,
-	getClientAddress?: () => string
-): string | null {
+export function resolveClientIp(request: Request, getClientAddress?: () => string): string | null {
 	if (getClientAddress) {
 		try {
 			const address = getClientAddress();
@@ -41,6 +26,10 @@ export function resolveClientIp(
 	);
 }
 
+/**
+ * Legacy helper retained for `/signin` rate-limit lookup until PR 2b moves
+ * login throttling into its own store.
+ */
 export function getAuditSupabaseClient(
 	fallbackClient: SupabaseClient<Database>
 ): SupabaseClient<Database> {
@@ -59,53 +48,18 @@ export function getAuditSupabaseClient(
  * Non-blocking audit log writer. Failures are logged to console but never break user flows.
  */
 export function logAudit(
-	supabase: SupabaseClient<Database>,
-	userId: string | null,
+	context: EventContext,
 	action: string,
 	resourceType: string,
 	resourceId?: string | null,
-	details?: Record<string, unknown>,
-	request?: Request,
-	ipAddress?: string | null
+	details?: Record<string, unknown> | null
 ): void {
-	insertAuditLog(supabase, {
-		userId,
+	writeAuditEvent(context, {
 		action,
 		resourceType,
 		resourceId,
-		details,
-		request,
-		ipAddress
+		details
 	}).catch((err) => {
 		console.error('[audit] Failed to write audit log entry:', err);
 	});
-}
-
-async function insertAuditLog(
-	supabase: SupabaseClient<Database>,
-	entry: AuditLogEntry
-): Promise<void> {
-	let ipAddress: string | null = entry.ipAddress ?? null;
-	let userAgent: string | null = null;
-
-	if (entry.request) {
-		ipAddress = ipAddress ?? resolveClientIp(entry.request);
-		userAgent = entry.request.headers.get('user-agent');
-	}
-
-	const { error } = await getAuditSupabaseClient(supabase)
-		.from('audit_log')
-		.insert({
-			user_id: entry.userId,
-			action: entry.action,
-			resource_type: entry.resourceType,
-			resource_id: entry.resourceId ?? null,
-			ip_address: ipAddress,
-			user_agent: userAgent,
-			details: (entry.details as Json) ?? null
-		});
-
-	if (error) {
-		throw error;
-	}
 }
