@@ -39,3 +39,9 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/backup-roundtrip.sh

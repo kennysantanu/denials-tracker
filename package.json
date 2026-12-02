@@ -25,6 +25,7 @@
 		"test:backend:down": "node scripts/test-backend.mjs down",
 		"test:backend:status": "node scripts/test-backend.mjs status",
 		"test:ci": "npm run check && npm run check:tests && npm run test:backend:unit && npm run test:unit:run && npm run test:e2e",
+		"test:backup": "bash scripts/backup-roundtrip.sh",
 		"check:tests": "svelte-kit sync && tsc -p tsconfig.test.json",
 		"test:backend:unit": "node --test scripts/test-backend.test.mjs"
 	},

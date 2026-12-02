@@ -171,6 +171,10 @@ docker compose --profile with-local-db \
 Brings up: app, migrate, db (Postgres 15), kong, auth (GoTrue), rest
 (PostgREST), storage + imgproxy, postgres-meta, Studio.
 
+Backups stay off until `BACKUP_UI=selfhosted`. The sidecar is the `backup`
+service in `docker-compose.supabase.yml`.
+See [Back up and restore](docs/backup-restore.md).
+
 > The bundled Supabase stack is a slim subset of the upstream
 > [supabase/supabase docker setup](https://github.com/supabase/supabase/tree/master/docker)
 > (Apache-2.0). Realtime, edge functions, analytics/Logflare, and the
