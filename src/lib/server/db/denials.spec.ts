@@ -165,28 +165,28 @@ describe('createDenial', () => {
 });
 
 describe('updateDenial', () => {
-	it('updates denial and manages junction tables', async () => {
+	it('updates denial, manages insurance junction, and replaces labels via RPC', async () => {
 		const sb = createMockSupabase({
 			denials_insurances: {
 				delete: vi.fn().mockReturnValue({
 					eq: vi.fn().mockResolvedValue({ data: null, error: null })
 				}),
 				insert: vi.fn().mockResolvedValue({ data: null, error: null })
-			},
-			denials_labels: {
-				delete: vi.fn().mockReturnValue({
-					eq: vi.fn().mockResolvedValue({ data: null, error: null })
-				}),
-				insert: vi.fn().mockResolvedValue({ data: null, error: null })
 			}
 		});
+		const rpc = vi.fn().mockResolvedValue({ data: null, error: null });
+		(sb as any).rpc = rpc;
 
 		const data = { denial_reason: 'Updated' } as any;
 		const result = await updateDenial(sb as any, 1, data, [5], [6]);
 
 		expect(sb.from).toHaveBeenCalledWith('denials');
 		expect(sb.from).toHaveBeenCalledWith('denials_insurances');
-		expect(sb.from).toHaveBeenCalledWith('denials_labels');
+		expect(sb.from).not.toHaveBeenCalledWith('denials_labels');
+		expect(rpc).toHaveBeenCalledWith('replace_denial_labels', {
+			p_denial_id: 1,
+			p_label_ids: [6]
+		});
 		expect(result.data).toEqual(mockDenial);
 		expect(result.error).toBeNull();
 	});
@@ -202,6 +202,21 @@ describe('updateDenial', () => {
 		const result = await updateDenial(sb as any, 1, {} as any);
 		expect(result.error).toEqual(mockError);
 		expect(result.data).toBeNull();
+	});
+
+	it('propagates error from replace_denial_labels RPC', async () => {
+		const mockError = { message: 'label replace failed', code: 'P0001', details: '', hint: '' };
+		const sb = createMockSupabase();
+		const rpc = vi.fn().mockResolvedValue({ data: null, error: mockError });
+		(sb as any).rpc = rpc;
+
+		const result = await updateDenial(sb as any, 1, {} as any, undefined, [9]);
+		expect(rpc).toHaveBeenCalledWith('replace_denial_labels', {
+			p_denial_id: 1,
+			p_label_ids: [9]
+		});
+		expect(result.data).toEqual(mockDenial);
+		expect(result.error).toEqual(mockError);
 	});
 });
 

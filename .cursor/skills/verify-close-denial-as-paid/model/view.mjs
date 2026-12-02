@@ -42,9 +42,10 @@ export const step = (action, from, to) => {
     return "close as paid succeeds";
   }
   if (action.startsWith("UpdateRow")) return "edit denial row";
-  if (action.startsWith("DeleteLabels")) return "clear denial labels";
-  if (action.startsWith("InsertLabels")) {
-    return to.hasPaidLabel ? "write labels including Paid" : "write labels without Paid";
+  if (action.startsWith("ReplaceLabels")) {
+    return to.hasPaidLabel
+      ? "replace labels (keep Paid if closed)"
+      : "replace labels without Paid";
   }
   if (action === "Done") return null;
   return action;

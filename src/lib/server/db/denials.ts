@@ -115,24 +115,13 @@ export async function updateDenial(
 	}
 
 	if (labelIds !== undefined) {
-		const { error: delLblError } = await supabase
-			.from('denials_labels')
-			.delete()
-			.eq('denial_id', id);
-		if (delLblError) {
-			return { data: denial, error: delLblError };
-		}
-
-		if (labelIds.length) {
-			const { error: lblError } = await supabase.from('denials_labels').insert(
-				labelIds.map((label_id) => ({
-					denial_id: id,
-					label_id
-				}))
-			);
-			if (lblError) {
-				return { data: denial, error: lblError };
-			}
+		// Atomic replace under denials FOR UPDATE; keeps Paid when closed+paid.
+		const { error: lblError } = await supabase.rpc('replace_denial_labels', {
+			p_denial_id: id,
+			p_label_ids: labelIds
+		});
+		if (lblError) {
+			return { data: denial, error: lblError };
 		}
 	}
 

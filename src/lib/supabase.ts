@@ -1108,6 +1108,10 @@ export type Database = {
 				Args: { perm_key: string };
 				Returns: boolean;
 			};
+			replace_denial_labels: {
+				Args: { p_denial_id: number; p_label_ids?: number[] };
+				Returns: undefined;
+			};
 			replace_role_permissions: {
 				Args: { p_role_id: number; p_keys: string[]; p_actor_user_id?: string };
 				Returns: number;

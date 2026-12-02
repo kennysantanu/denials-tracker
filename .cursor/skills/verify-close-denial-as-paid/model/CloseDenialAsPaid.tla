@@ -11,9 +11,13 @@
 \*     Action: closeDenialAsPaid in
 \*        src/routes/(app)/record/[patientId]/+page.server.ts
 \*
-\*   UpdateRow(w) / DeleteLabels(w) / InsertLabels(w)
+\*   UpdateRow(w) / ReplaceLabels(w)
 \*     -> updateDenial in src/lib/server/db/denials.ts
-\*     (three separate Postgrest round-trips; each statement commits on its own)
+\*     UpdateRow: denials UPDATE (one Postgrest round-trip)
+\*     ReplaceLabels: public.replace_denial_labels in
+\*        supabase/migrations/20261202000001_replace_denial_labels.sql
+\*     (one plpgsql transaction: SELECT … FOR UPDATE, delete labels, insert
+\*      caller labels, re-attach Paid when closed with positive paid_amount)
 \*     Action: updateDenial in
 \*        src/routes/(app)/record/[patientId]/+page.server.ts
 \*
@@ -47,7 +51,7 @@ vars == <<
   closeSuccesses, closesSinceOpen, updatesLeft, pc, wantClosed, wantPaidLabel
 >>
 
-PcValues == {"idle", "delete_labels", "insert_labels"}
+PcValues == {"idle", "replace_labels"}
 MaxCloseSuccesses == 2
 
 TypeOK ==
@@ -98,7 +102,7 @@ CloseAsPaid(w) ==
        /\ UNCHANGED <<updatesLeft, pc, wantClosed, wantPaidLabel>>
 
 ----------------------------------------------------------------------------
-\* updateDenial as three committed statements (no cross-statement lock).
+\* updateDenial: denial row update, then atomic replace_denial_labels RPC.
 
 UpdateRow(w) ==
   /\ pc[w] = "idle"
@@ -111,24 +115,18 @@ UpdateRow(w) ==
   \* new intentional cycle, not a duplicate race.
   /\ closesSinceOpen' = IF wantClosed[w] THEN closesSinceOpen ELSE 0
   /\ updatesLeft' = [updatesLeft EXCEPT ![w] = 0]
-  /\ pc' = [pc EXCEPT ![w] = "delete_labels"]
+  /\ pc' = [pc EXCEPT ![w] = "replace_labels"]
   /\ UNCHANGED <<
        hasPaidLabel, noteCount, auditCount, closeSuccesses,
        wantClosed, wantPaidLabel
      >>
 
-DeleteLabels(w) ==
-  /\ pc[w] = "delete_labels"
-  /\ hasPaidLabel' = FALSE
-  /\ pc' = [pc EXCEPT ![w] = "insert_labels"]
-  /\ UNCHANGED <<
-       isClosed, paidAmount, noteCount, auditCount, closeSuccesses,
-       closesSinceOpen, updatesLeft, wantClosed, wantPaidLabel
-     >>
-
-InsertLabels(w) ==
-  /\ pc[w] = "insert_labels"
-  /\ hasPaidLabel' = wantPaidLabel[w]
+\* Atomic label replace: locks the denial, replaces labels, and keeps Paid
+\* whenever the locked row is closed with a positive paid amount.
+ReplaceLabels(w) ==
+  /\ pc[w] = "replace_labels"
+  /\ hasPaidLabel' =
+       IF isClosed /\ paidAmount = 1 THEN TRUE ELSE wantPaidLabel[w]
   /\ pc' = [pc EXCEPT ![w] = "idle"]
   /\ UNCHANGED <<
        isClosed, paidAmount, noteCount, auditCount, closeSuccesses,
@@ -146,7 +144,7 @@ Next ==
   \/ \E w \in Workers : CloseAsPaid(w)
   \/ /\ CanUpdate
      /\ \E w \in Workers :
-          UpdateRow(w) \/ DeleteLabels(w) \/ InsertLabels(w)
+          UpdateRow(w) \/ ReplaceLabels(w)
   \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -164,12 +162,13 @@ CloseEffectsMatched ==
 AtMostOneClosePerOpenStretch ==
   closesSinceOpen <= 1
 
-\* After a successful close-as-paid, any quiet state that still shows the
-\* denial closed must keep the paid amount and Paid label. Intentional
-\* reopen via updateDenial (is_closed=false) is allowed; closed-without-Paid
-\* is not.
+\* After a successful close-as-paid in the current open stretch, any quiet
+\* state that still shows the denial closed must keep the paid amount and
+\* Paid label. Intentional reopen (is_closed=false) clears closesSinceOpen
+\* and starts a new stretch; closed-without-Paid after that stretch's
+\* close-as-paid is not allowed.
 QuiescentPaidComposition ==
-  \/ closeSuccesses = 0
+  \/ closesSinceOpen = 0
   \/ \E w \in Workers : pc[w] # "idle"
   \/ ~isClosed
   \/ /\ paidAmount = 1

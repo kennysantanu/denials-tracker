@@ -1080,3 +1080,90 @@ test('close_denial_as_paid RPC rejects blank, non-numeric, negative, zero, and s
 		payload.request_id
 	);
 });
+
+test('replace_denial_labels keeps Paid after close-as-paid when the edit omits it', async ({
+	testPatient,
+	dbAdmin,
+	editorDb
+}) => {
+	const { data: otherLabel, error: otherLabelError } = await dbAdmin
+		.from('labels')
+		.insert({
+			label_name: `Other-${randomUUID().slice(0, 8)}`,
+			bg_color: '#e2e8f0',
+			txt_color: '#1e293b'
+		})
+		.select('id')
+		.single();
+	expect(otherLabelError).toBeNull();
+
+	const { data: denial, error: denialError } = await dbAdmin
+		.from('denials')
+		.insert({
+			patient_id: testPatient.id,
+			service_start_date: '2026-05-01',
+			billed_amount: 400,
+			is_closed: false
+		})
+		.select('id')
+		.single();
+	expect(denialError).toBeNull();
+
+	try {
+		const { error: seedLabelError } = await dbAdmin.from('denials_labels').insert({
+			denial_id: denial!.id,
+			label_id: otherLabel!.id
+		});
+		expect(seedLabelError).toBeNull();
+
+		// Composition counterexample path: edit starts, close-as-paid wins the
+		// row, then label replace runs without Paid in the caller set.
+		const { error: rowUpdateError } = await editorDb
+			.from('denials')
+			.update({
+				service_start_date: '2026-05-01',
+				billed_amount: 400,
+				paid_amount: null,
+				is_closed: false
+			})
+			.eq('id', denial!.id);
+		expect(rowUpdateError).toBeNull();
+
+		const closed = await editorDb.rpc('close_denial_as_paid', {
+			p_patient_id: testPatient.id,
+			p_denial_id: denial!.id,
+			p_paid_amount: 400
+		});
+		expect(closed.error).toBeNull();
+		expect(closed.data).toMatchObject({ ok: true });
+
+		const replaced = await editorDb.rpc('replace_denial_labels', {
+			p_denial_id: denial!.id,
+			p_label_ids: [otherLabel!.id]
+		});
+		expect(replaced.error).toBeNull();
+
+		const denialAfter = await dbAdmin
+			.from('denials')
+			.select('is_closed, paid_amount')
+			.eq('id', denial!.id)
+			.single();
+		expect(denialAfter.data).toEqual({ is_closed: true, paid_amount: 400 });
+
+		const labelsAfter = await dbAdmin
+			.from('denials_labels')
+			.select('label_id, labels(label_name)')
+			.eq('denial_id', denial!.id);
+		const names = (labelsAfter.data ?? []).map((row) =>
+			(row.labels?.label_name ?? '').toLowerCase()
+		);
+		expect(names.some((name) => name === 'paid')).toBe(true);
+		expect(names.some((name) => name.startsWith('other-'))).toBe(true);
+		expect(names).toHaveLength(2);
+	} finally {
+		await dbAdmin.from('denials_labels').delete().eq('denial_id', denial!.id);
+		await dbAdmin.from('notes').delete().eq('denial_id', denial!.id);
+		await dbAdmin.from('denials').delete().eq('id', denial!.id);
+		await dbAdmin.from('labels').delete().eq('id', otherLabel!.id);
+	}
+});
