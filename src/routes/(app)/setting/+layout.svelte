@@ -61,6 +61,12 @@
 			label: 'Audit Log',
 			description: 'Activity history',
 			permKey: 'audit.read'
+		},
+		{
+			href: '/setting/admin/backups',
+			label: 'Backups',
+			description: 'Backup history',
+			permKey: 'backup.read'
 		}
 	];
 
@@ -81,8 +87,9 @@
 		canAccessAdminSettings
 			? allAdminItems.filter(
 					(i) =>
-				effectivePermissions[i.permKey] === true ||
-				effectivePermissions['break_glass.admin'] === true
+						(i.href !== '/setting/admin/backups' || data.backupUiEnabled === true) &&
+						(effectivePermissions[i.permKey] === true ||
+							effectivePermissions['break_glass.admin'] === true)
 				)
 			: []
 	);
