@@ -2,9 +2,10 @@
 -- 1. Drop the legacy 3-argument overload so only the hardened 4-argument
 --    signature exists.
 -- 2. Enforce authentication, actor matching, operation validation, RBAC via
---    public.current_user_has_permission('role.' || p_operation), role
---    existence, key normalization/catalog validation, and anti-escalation
---    (caller must hold every key being granted).
+--    public.current_user_has_permission('role.' || p_operation) (plus
+--    role.update when p_operation = 'create' targets an established role with
+--    existing grants), role existence, key normalization/catalog validation,
+--    and anti-escalation (caller must hold every key being granted or removed).
 -- 3. Atomically replace role_permissions with created_by = v_actor and write
 --    a durable audit_log delta row in the same transaction.
 -- 4. Restrict EXECUTE strictly to authenticated (not public, anon, or
@@ -113,12 +114,39 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
-  -- 9. Capture previous grants, replace grants atomically with created_by = v_actor.
+  -- 9. Capture previous grants before modifying anything.
   SELECT COALESCE(array_agg(rp.permission_key ORDER BY rp.permission_key), '{}'::text[])
   INTO v_old_keys
   FROM public.role_permissions rp
   WHERE rp.role_id = p_role_id;
 
+  -- 10. Do not allow a role.create-only caller to rewrite an established role.
+  IF p_operation = 'create'
+     AND array_length(v_old_keys, 1) > 0
+     AND NOT public.current_user_has_permission('role.update') THEN
+    RAISE EXCEPTION 'Role already exists; role.update required'
+      USING ERRCODE = '42501';
+  END IF;
+
+  -- 11. Anti-escalation (removal): caller must hold every key being removed.
+  v_offending_key := NULL;
+  SELECT k
+  INTO v_offending_key
+  FROM (
+    SELECT k FROM unnest(v_old_keys) AS k
+    EXCEPT
+    SELECT k FROM unnest(v_new_keys) AS k
+  ) AS removed_check
+  WHERE NOT public.current_user_has_permission(k)
+  ORDER BY k
+  LIMIT 1;
+
+  IF v_offending_key IS NOT NULL THEN
+    RAISE EXCEPTION 'Cannot remove permission not held by caller: %', v_offending_key
+      USING ERRCODE = '42501';
+  END IF;
+
+  -- 12. Replace grants atomically with created_by = v_actor.
   DELETE FROM public.role_permissions
   WHERE role_id = p_role_id;
 
@@ -131,7 +159,7 @@ BEGIN
     GET DIAGNOSTICS v_inserted_count = ROW_COUNT;
   END IF;
 
-  -- 10. Compute sorted delta and write durable audit_log row in same transaction.
+  -- 13. Compute sorted delta and write durable audit_log row in same transaction.
   SELECT COALESCE(array_agg(k ORDER BY k), '{}'::text[])
   INTO v_added_keys
   FROM (

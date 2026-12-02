@@ -40,7 +40,11 @@ async function findUnknownKeys(
 	keys: string[]
 ): Promise<string[]> {
 	if (keys.length === 0) return [];
-	const { data: known } = await supabase.from('permission_catalog').select('key').in('key', keys);
+	const { data: known } = await supabase
+		.from('permission_catalog')
+		.select('key')
+		.eq('is_active', true)
+		.in('key', keys);
 	const knownSet = new Set((known ?? []).map((r) => r.key));
 	return keys.filter((k) => !knownSet.has(k));
 }
@@ -121,7 +125,14 @@ export const actions: Actions = {
 			user.id,
 			'create'
 		);
-		if (setError) return fail(500, { createForm: form, error: setError.message });
+		if (setError) {
+			try {
+				await deleteRole(locals.supabase, role.id);
+			} catch {
+				// Best-effort cleanup of the newly created role; ignore cleanup errors.
+			}
+			return fail(500, { createForm: form, error: setError.message });
+		}
 
 		logAudit(
 			locals.supabase,

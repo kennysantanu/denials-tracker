@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../../src/lib/supabase';
-import { test, expect, userClient, credentials } from './fixtures';
+import { test, expect, userClient, credentials, signIn } from './fixtures';
+
+interface LimitedUser {
+	userId: string;
+	roleId: number;
+	client: SupabaseClient<Database>;
+}
 
 async function createSyntheticRole(
 	dbAdmin: SupabaseClient<Database>,
@@ -80,6 +86,54 @@ async function cleanupSyntheticArtifacts(
 		const { error: rolesError } = await dbAdmin.from('roles').delete().in('id', opts.roleIds);
 		expect(rolesError).toBeNull();
 	}
+}
+
+async function createLimitedUser(
+	dbAdmin: SupabaseClient<Database>,
+	permissionKeys: string[]
+): Promise<LimitedUser> {
+	const suffix = randomUUID();
+	const roleId = await createSyntheticRole(dbAdmin, permissionKeys);
+
+	const email = `limited-role-mgr-${suffix}@example.test`;
+	const password = `Test!9-${randomUUID()}`;
+	const { data: created, error: createUserError } = await dbAdmin.auth.admin.createUser({
+		email,
+		password,
+		email_confirm: true,
+		user_metadata: { username: `test-limited-${suffix}` }
+	});
+	if (createUserError) {
+		await cleanupSyntheticArtifacts(dbAdmin, { roleIds: [roleId] });
+		throw createUserError;
+	}
+
+	const userId = created.user!.id;
+
+	const { error: assignError } = await dbAdmin.from('user_role_assignments').insert({
+		user_id: userId,
+		role_id: roleId,
+		reason: 'Synthetic role-permissions authz test'
+	});
+	if (assignError) {
+		await cleanupSyntheticArtifacts(dbAdmin, { roleIds: [roleId], userId });
+		throw assignError;
+	}
+
+	const client = createClient<Database>(
+		process.env.PUBLIC_SUPABASE_URL!,
+		process.env.PUBLIC_SUPABASE_ANON_KEY!,
+		{
+			auth: { persistSession: false, autoRefreshToken: false }
+		}
+	);
+	const { error: signInError } = await client.auth.signInWithPassword({ email, password });
+	if (signInError) {
+		await cleanupSyntheticArtifacts(dbAdmin, { roleIds: [roleId], userId });
+		throw signInError;
+	}
+
+	return { userId, roleId, client };
 }
 
 test('unauthorized personas cannot call replace_role_permissions', async ({
@@ -208,41 +262,14 @@ test('anti-escalation blocks granting unheld permissions while allowing held one
 	let createdUserId: string | undefined;
 
 	try {
-		const limitedRoleId = await createSyntheticRole(dbAdmin, ['role.read', 'role.update']);
-		createdRoleIds.push(limitedRoleId);
+		const limited = await createLimitedUser(dbAdmin, ['role.read', 'role.update']);
+		createdRoleIds.push(limited.roleId);
+		createdUserId = limited.userId;
 
 		const targetRoleId = await createSyntheticRole(dbAdmin, []);
 		createdRoleIds.push(targetRoleId);
 
-		const email = `limited-role-mgr-${randomUUID()}@example.test`;
-		const password = `Test!9-${randomUUID()}`;
-		const { data: created, error: createUserError } = await dbAdmin.auth.admin.createUser({
-			email,
-			password,
-			email_confirm: true,
-			user_metadata: { username: `test-limited-${randomUUID()}` }
-		});
-		expect(createUserError).toBeNull();
-		createdUserId = created.user!.id;
-
-		const { error: assignError } = await dbAdmin.from('user_role_assignments').insert({
-			user_id: createdUserId,
-			role_id: limitedRoleId,
-			reason: 'Synthetic anti-escalation test'
-		});
-		expect(assignError).toBeNull();
-
-		const limitedDb = createClient<Database>(
-			process.env.PUBLIC_SUPABASE_URL!,
-			process.env.PUBLIC_SUPABASE_ANON_KEY!,
-			{
-				auth: { persistSession: false, autoRefreshToken: false }
-			}
-		);
-		const { error: signInError } = await limitedDb.auth.signInWithPassword({ email, password });
-		expect(signInError).toBeNull();
-
-		const escalated = await limitedDb.rpc('replace_role_permissions', {
+		const escalated = await limited.client.rpc('replace_role_permissions', {
 			p_role_id: targetRoleId,
 			p_keys: ['audit.read'],
 			p_operation: 'update'
@@ -251,7 +278,7 @@ test('anti-escalation blocks granting unheld permissions while allowing held one
 		expect(escalated.error?.message).toContain('audit.read');
 		expect(await getRolePermissionKeys(dbAdmin, targetRoleId)).toEqual([]);
 
-		const allowed = await limitedDb.rpc('replace_role_permissions', {
+		const allowed = await limited.client.rpc('replace_role_permissions', {
 			p_role_id: targetRoleId,
 			p_keys: ['role.read'],
 			p_operation: 'update'
@@ -284,5 +311,365 @@ test('anti-escalation blocks granting unheld permissions while allowing held one
 			roleIds: createdRoleIds,
 			userId: createdUserId
 		});
+	}
+});
+
+test('anti-escalation blocks removing unheld permissions while allowing held removals', async ({
+	dbAdmin
+}) => {
+	const createdRoleIds: number[] = [];
+	let createdUserId: string | undefined;
+
+	try {
+		const limited = await createLimitedUser(dbAdmin, ['role.read', 'role.update']);
+		createdRoleIds.push(limited.roleId);
+		createdUserId = limited.userId;
+
+		const protectedRoleId = await createSyntheticRole(dbAdmin, ['audit.read', 'role.read']);
+		createdRoleIds.push(protectedRoleId);
+
+		const ownedRoleId = await createSyntheticRole(dbAdmin, ['role.read']);
+		createdRoleIds.push(ownedRoleId);
+
+		const blocked = await limited.client.rpc('replace_role_permissions', {
+			p_role_id: protectedRoleId,
+			p_keys: ['role.read'],
+			p_operation: 'update'
+		});
+		expect(blocked.error?.code).toBe('42501');
+		expect(blocked.error?.message).toContain(
+			'Cannot remove permission not held by caller: audit.read'
+		);
+		expect(await getRolePermissionKeys(dbAdmin, protectedRoleId)).toEqual([
+			'audit.read',
+			'role.read'
+		]);
+
+		const blockedAudits = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(protectedRoleId));
+		expect(blockedAudits.error).toBeNull();
+		expect(blockedAudits.data).toEqual([]);
+
+		const allowed = await limited.client.rpc('replace_role_permissions', {
+			p_role_id: ownedRoleId,
+			p_keys: [],
+			p_operation: 'update'
+		});
+		expect(allowed.error).toBeNull();
+		expect(allowed.data).toBe(0);
+		expect(await getRolePermissionKeys(dbAdmin, ownedRoleId)).toEqual([]);
+
+		const allowedAudits = await dbAdmin
+			.from('audit_log')
+			.select('user_id, action, resource_type, resource_id, details')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(ownedRoleId));
+		expect(allowedAudits.error).toBeNull();
+		expect(allowedAudits.data).toHaveLength(1);
+		expect(allowedAudits.data![0]).toEqual({
+			user_id: createdUserId,
+			action: 'update',
+			resource_type: 'role',
+			resource_id: String(ownedRoleId),
+			details: {
+				source: 'replace_role_permissions',
+				operation: 'update',
+				added: [],
+				removed: ['role.read']
+			}
+		});
+	} finally {
+		await cleanupSyntheticArtifacts(dbAdmin, {
+			roleIds: createdRoleIds,
+			userId: createdUserId
+		});
+	}
+});
+
+test('role.create-only caller cannot rewrite an established role but can populate an empty role', async ({
+	dbAdmin
+}) => {
+	const createdRoleIds: number[] = [];
+	let createdUserId: string | undefined;
+
+	try {
+		const limited = await createLimitedUser(dbAdmin, ['role.create', 'role.read']);
+		createdRoleIds.push(limited.roleId);
+		createdUserId = limited.userId;
+
+		const establishedRoleId = await createSyntheticRole(dbAdmin, ['role.read']);
+		createdRoleIds.push(establishedRoleId);
+
+		const emptyRoleId = await createSyntheticRole(dbAdmin, []);
+		createdRoleIds.push(emptyRoleId);
+
+		const blocked = await limited.client.rpc('replace_role_permissions', {
+			p_role_id: establishedRoleId,
+			p_keys: ['role.read'],
+			p_operation: 'create'
+		});
+		expect(blocked.error?.code).toBe('42501');
+		expect(blocked.error?.message).toContain('Role already exists; role.update required');
+		expect(await getRolePermissionKeys(dbAdmin, establishedRoleId)).toEqual(['role.read']);
+
+		const blockedAudits = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(establishedRoleId));
+		expect(blockedAudits.error).toBeNull();
+		expect(blockedAudits.data).toEqual([]);
+
+		const allowed = await limited.client.rpc('replace_role_permissions', {
+			p_role_id: emptyRoleId,
+			p_keys: ['role.read'],
+			p_operation: 'create'
+		});
+		expect(allowed.error).toBeNull();
+		expect(allowed.data).toBe(1);
+		expect(await getRolePermissionKeys(dbAdmin, emptyRoleId)).toEqual(['role.read']);
+
+		const allowedAudits = await dbAdmin
+			.from('audit_log')
+			.select('user_id, action, resource_type, resource_id, details')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(emptyRoleId));
+		expect(allowedAudits.error).toBeNull();
+		expect(allowedAudits.data).toHaveLength(1);
+		expect(allowedAudits.data![0]).toEqual({
+			user_id: createdUserId,
+			action: 'create',
+			resource_type: 'role',
+			resource_id: String(emptyRoleId),
+			details: {
+				source: 'replace_role_permissions',
+				operation: 'create',
+				added: ['role.read'],
+				removed: []
+			}
+		});
+	} finally {
+		await cleanupSyntheticArtifacts(dbAdmin, {
+			roleIds: createdRoleIds,
+			userId: createdUserId
+		});
+	}
+});
+
+test('anonymous client cannot call replace_role_permissions', async ({ dbAdmin }) => {
+	const roleId = await createSyntheticRole(dbAdmin, ['patient.read']);
+	const anonDb = createClient<Database>(
+		process.env.PUBLIC_SUPABASE_URL!,
+		process.env.PUBLIC_SUPABASE_ANON_KEY!,
+		{
+			auth: { persistSession: false, autoRefreshToken: false }
+		}
+	);
+
+	try {
+		const res = await anonDb.rpc('replace_role_permissions', {
+			p_role_id: roleId,
+			p_keys: ['audit.read'],
+			p_operation: 'update'
+		});
+		expect(res.error).not.toBeNull();
+		expect(await getRolePermissionKeys(dbAdmin, roleId)).toEqual(['patient.read']);
+
+		const audits = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(roleId));
+		expect(audits.error).toBeNull();
+		expect(audits.data).toEqual([]);
+	} finally {
+		await cleanupSyntheticArtifacts(dbAdmin, { roleIds: [roleId] });
+	}
+});
+
+test('service-role client cannot call replace_role_permissions', async ({ dbAdmin }) => {
+	const roleId = await createSyntheticRole(dbAdmin, ['patient.read']);
+
+	try {
+		const res = await dbAdmin.rpc('replace_role_permissions', {
+			p_role_id: roleId,
+			p_keys: ['audit.read'],
+			p_operation: 'update'
+		});
+		expect(res.error?.code).toBe('42501');
+		expect(await getRolePermissionKeys(dbAdmin, roleId)).toEqual(['patient.read']);
+
+		const audits = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(roleId));
+		expect(audits.error).toBeNull();
+		expect(audits.data).toEqual([]);
+	} finally {
+		await cleanupSyntheticArtifacts(dbAdmin, { roleIds: [roleId] });
+	}
+});
+
+test('admin passing a NULL key element fails with 22023', async ({ dbAdmin }) => {
+	const roleId = await createSyntheticRole(dbAdmin, ['patient.read']);
+	const adminDb = await userClient('admin');
+
+	try {
+		const res = await adminDb.rpc('replace_role_permissions', {
+			p_role_id: roleId,
+			p_keys: ['patient.read', null] as unknown as string[],
+			p_operation: 'update'
+		});
+		expect(res.error?.code).toBe('22023');
+		expect(await getRolePermissionKeys(dbAdmin, roleId)).toEqual(['patient.read']);
+
+		const audits = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(roleId));
+		expect(audits.error).toBeNull();
+		expect(audits.data).toEqual([]);
+	} finally {
+		await cleanupSyntheticArtifacts(dbAdmin, { roleIds: [roleId] });
+	}
+});
+
+test('admin passing an invalid p_operation fails with 22023', async ({ dbAdmin }) => {
+	const roleId = await createSyntheticRole(dbAdmin, ['patient.read']);
+	const adminDb = await userClient('admin');
+
+	try {
+		const res = await adminDb.rpc('replace_role_permissions', {
+			p_role_id: roleId,
+			p_keys: ['denial.read'],
+			p_operation: 'delete'
+		});
+		expect(res.error?.code).toBe('22023');
+		expect(await getRolePermissionKeys(dbAdmin, roleId)).toEqual(['patient.read']);
+
+		const audits = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(roleId));
+		expect(audits.error).toBeNull();
+		expect(audits.data).toEqual([]);
+	} finally {
+		await cleanupSyntheticArtifacts(dbAdmin, { roleIds: [roleId] });
+	}
+});
+
+test('admin 3-argument call defaults p_operation to update', async ({ dbAdmin }) => {
+	const roleId = await createSyntheticRole(dbAdmin, ['patient.read']);
+	const adminDb = await userClient('admin');
+	const adminUser = credentials('admin');
+
+	try {
+		const res = await adminDb.rpc('replace_role_permissions', {
+			p_role_id: roleId,
+			p_keys: ['denial.read'],
+			p_actor_user_id: adminUser.id
+		});
+		expect(res.error).toBeNull();
+		expect(res.data).toBe(1);
+		expect(await getRolePermissionKeys(dbAdmin, roleId)).toEqual(['denial.read']);
+
+		const audits = await dbAdmin
+			.from('audit_log')
+			.select('user_id, action, resource_type, resource_id, details')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(roleId));
+		expect(audits.error).toBeNull();
+		expect(audits.data).toHaveLength(1);
+		expect(audits.data![0]).toEqual({
+			user_id: adminUser.id,
+			action: 'update',
+			resource_type: 'role',
+			resource_id: String(roleId),
+			details: {
+				source: 'replace_role_permissions',
+				operation: 'update',
+				added: ['denial.read'],
+				removed: ['patient.read']
+			}
+		});
+	} finally {
+		await cleanupSyntheticArtifacts(dbAdmin, { roleIds: [roleId] });
+	}
+});
+
+test('admin creates a role via UI and persists permission grant and create audit row', async ({
+	page,
+	dbAdmin
+}) => {
+	const roleName = `test-ui-role-${randomUUID()}`;
+	const adminUser = credentials('admin');
+	let createdRoleId: number | undefined;
+
+	try {
+		await signIn(page, 'admin');
+		await page.goto('/setting/admin/roles');
+
+		await page.getByRole('button', { name: 'Add role' }).click();
+
+		const addForm = page.locator('form[action="?/createRole"]');
+		await addForm.locator('#role_name').fill(roleName);
+		await addForm
+			.locator('label', { has: page.locator('code', { hasText: /^patient\.read$/ }) })
+			.locator('input[type="checkbox"]')
+			.check();
+		await addForm.getByRole('button', { name: 'Create role' }).click();
+
+		await expect(page.getByText('Role created successfully')).toBeVisible();
+
+		const { data: createdRole, error: roleError } = await dbAdmin
+			.from('roles')
+			.select('id, role_name')
+			.eq('role_name', roleName)
+			.single();
+		expect(roleError).toBeNull();
+		expect(createdRole).not.toBeNull();
+		createdRoleId = createdRole!.id;
+
+		expect(await getRolePermissionKeys(dbAdmin, createdRoleId)).toEqual(['patient.read']);
+
+		const audits = await dbAdmin
+			.from('audit_log')
+			.select('user_id, action, resource_type, resource_id, details')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(createdRoleId))
+			.eq('action', 'create')
+			.contains('details', { source: 'replace_role_permissions' });
+		expect(audits.error).toBeNull();
+		expect(audits.data).toHaveLength(1);
+		expect(audits.data![0]).toEqual({
+			user_id: adminUser.id,
+			action: 'create',
+			resource_type: 'role',
+			resource_id: String(createdRoleId),
+			details: {
+				source: 'replace_role_permissions',
+				operation: 'create',
+				added: ['patient.read'],
+				removed: []
+			}
+		});
+	} finally {
+		if (createdRoleId === undefined) {
+			const { data: leftover } = await dbAdmin
+				.from('roles')
+				.select('id')
+				.eq('role_name', roleName)
+				.maybeSingle();
+			if (leftover) createdRoleId = leftover.id;
+		}
+		if (createdRoleId !== undefined) {
+			await cleanupSyntheticArtifacts(dbAdmin, { roleIds: [createdRoleId] });
+		}
 	}
 });
