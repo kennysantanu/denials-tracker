@@ -6,10 +6,7 @@ import { logAudit } from '$lib/server/audit';
 import { logAppEvent } from '$lib/server/appEvents';
 import { requirePermission } from '$lib/server/authz';
 import { getRoles, createRole, deleteRole } from '$lib/server/db/roles';
-import {
-	getPermissionCatalog,
-	setRolePermissions
-} from '$lib/server/db/rolePermissions';
+import { getPermissionCatalog, setRolePermissions } from '$lib/server/db/rolePermissions';
 import type { PageServerLoad, Actions } from './$types';
 
 // The form posts a comma-separated `keys` string of canonical permission
@@ -43,10 +40,7 @@ async function findUnknownKeys(
 	keys: string[]
 ): Promise<string[]> {
 	if (keys.length === 0) return [];
-	const { data: known } = await supabase
-		.from('permission_catalog')
-		.select('key')
-		.in('key', keys);
+	const { data: known } = await supabase.from('permission_catalog').select('key').in('key', keys);
 	const knownSet = new Set((known ?? []).map((r) => r.key));
 	return keys.filter((k) => !knownSet.has(k));
 }
@@ -58,12 +52,11 @@ export const load: PageServerLoad = async (event) => {
 
 	await requirePermission(event, 'role.read', { resourceType: 'role' });
 
-	const [{ data: roles }, { data: catalog }, { data: rolePerms }] =
-		await Promise.all([
-			getRoles(locals.supabase),
-			getPermissionCatalog(locals.supabase),
-			locals.supabase.from('role_permissions').select('role_id, permission_key')
-		]);
+	const [{ data: roles }, { data: catalog }, { data: rolePerms }] = await Promise.all([
+		getRoles(locals.supabase),
+		getPermissionCatalog(locals.supabase),
+		locals.supabase.from('role_permissions').select('role_id, permission_key')
+	]);
 
 	const grantsByRole = new Map<number, string[]>();
 	for (const rp of rolePerms ?? []) {
@@ -125,7 +118,8 @@ export const actions: Actions = {
 			locals.supabase,
 			role.id,
 			keys,
-			user.id
+			user.id,
+			'create'
 		);
 		if (setError) return fail(500, { createForm: form, error: setError.message });
 
@@ -181,7 +175,13 @@ export const actions: Actions = {
 			.eq('id', id);
 		if (nameError) return fail(500, { updateForm: form, error: nameError.message });
 
-		const { error: setError } = await setRolePermissions(locals.supabase, id, keys, user.id);
+		const { error: setError } = await setRolePermissions(
+			locals.supabase,
+			id,
+			keys,
+			user.id,
+			'update'
+		);
 		if (setError) return fail(500, { updateForm: form, error: setError.message });
 
 		logAudit(

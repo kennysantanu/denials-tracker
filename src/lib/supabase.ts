@@ -1113,7 +1113,12 @@ export type Database = {
 				Returns: undefined;
 			};
 			replace_role_permissions: {
-				Args: { p_role_id: number; p_keys: string[]; p_actor_user_id?: string };
+				Args: {
+					p_role_id: number;
+					p_keys: string[];
+					p_actor_user_id?: string;
+					p_operation?: string;
+				};
 				Returns: number;
 			};
 		};
