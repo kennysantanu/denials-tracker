@@ -27,3 +27,9 @@ test-results
 # Synthetic E2E credentials and browser artifacts
 .test-data/
 playwright-report/
+
+# Verification skill runtime + proof binaries (keep skill docs)
+.cursor/skills/verify-denials-tracker/.run/
+.cursor/skills/verify-denials-tracker/artifacts/*
+!.cursor/skills/verify-denials-tracker/artifacts/.gitkeep
+!.cursor/skills/verify-denials-tracker/artifacts/README.md
