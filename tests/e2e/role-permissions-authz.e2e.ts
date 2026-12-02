@@ -6,16 +6,19 @@ import { test, expect, userClient, credentials, signIn } from './fixtures';
 interface LimitedUser {
 	userId: string;
 	roleId: number;
+	email: string;
+	password: string;
 	client: SupabaseClient<Database>;
 }
 
 async function createSyntheticRole(
 	dbAdmin: SupabaseClient<Database>,
-	initialKeys: string[] = []
+	initialKeys: string[] = [],
+	createdBy: string | null = null
 ): Promise<number> {
 	const { data: role, error: roleError } = await dbAdmin
 		.from('roles')
-		.insert({ role_name: `test-role-authz-${randomUUID()}` })
+		.insert({ role_name: `test-role-authz-${randomUUID()}`, created_by: createdBy })
 		.select('id')
 		.single();
 	expect(roleError).toBeNull();
@@ -70,6 +73,12 @@ async function cleanupSyntheticArtifacts(
 	}
 
 	if (opts.userId) {
+		const { error: userAuditError } = await dbAdmin
+			.from('audit_log')
+			.delete()
+			.eq('user_id', opts.userId);
+		expect(userAuditError).toBeNull();
+
 		const { error: userAssignError } = await dbAdmin
 			.from('user_role_assignments')
 			.delete()
@@ -133,7 +142,7 @@ async function createLimitedUser(
 		throw signInError;
 	}
 
-	return { userId, roleId, client };
+	return { userId, roleId, email, password, client };
 }
 
 test('unauthorized personas cannot call replace_role_permissions', async ({
@@ -389,7 +398,7 @@ test('anti-escalation blocks removing unheld permissions while allowing held rem
 	}
 });
 
-test('role.create-only caller cannot rewrite an established role but can populate an empty role', async ({
+test('role.create-only caller cannot rewrite an established or unowned role but can populate own empty role', async ({
 	dbAdmin
 }) => {
 	const createdRoleIds: number[] = [];
@@ -403,7 +412,10 @@ test('role.create-only caller cannot rewrite an established role but can populat
 		const establishedRoleId = await createSyntheticRole(dbAdmin, ['role.read']);
 		createdRoleIds.push(establishedRoleId);
 
-		const emptyRoleId = await createSyntheticRole(dbAdmin, []);
+		const unownedEmptyRoleId = await createSyntheticRole(dbAdmin, []);
+		createdRoleIds.push(unownedEmptyRoleId);
+
+		const emptyRoleId = await createSyntheticRole(dbAdmin, [], limited.userId);
 		createdRoleIds.push(emptyRoleId);
 
 		const blocked = await limited.client.rpc('replace_role_permissions', {
@@ -422,6 +434,23 @@ test('role.create-only caller cannot rewrite an established role but can populat
 			.eq('resource_id', String(establishedRoleId));
 		expect(blockedAudits.error).toBeNull();
 		expect(blockedAudits.data).toEqual([]);
+
+		const unownedBlocked = await limited.client.rpc('replace_role_permissions', {
+			p_role_id: unownedEmptyRoleId,
+			p_keys: ['role.read'],
+			p_operation: 'create'
+		});
+		expect(unownedBlocked.error?.code).toBe('42501');
+		expect(unownedBlocked.error?.message).toContain('Role was not created by the caller');
+		expect(await getRolePermissionKeys(dbAdmin, unownedEmptyRoleId)).toEqual([]);
+
+		const unownedBlockedAudits = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.eq('resource_type', 'role')
+			.eq('resource_id', String(unownedEmptyRoleId));
+		expect(unownedBlockedAudits.error).toBeNull();
+		expect(unownedBlockedAudits.data).toEqual([]);
 
 		const allowed = await limited.client.rpc('replace_role_permissions', {
 			p_role_id: emptyRoleId,
@@ -476,6 +505,7 @@ test('anonymous client cannot call replace_role_permissions', async ({ dbAdmin }
 			p_operation: 'update'
 		});
 		expect(res.error).not.toBeNull();
+		expect(res.error?.message).toMatch(/permission denied for function/i);
 		expect(await getRolePermissionKeys(dbAdmin, roleId)).toEqual(['patient.read']);
 
 		const audits = await dbAdmin
@@ -500,6 +530,7 @@ test('service-role client cannot call replace_role_permissions', async ({ dbAdmi
 			p_operation: 'update'
 		});
 		expect(res.error?.code).toBe('42501');
+		expect(res.error?.message).toMatch(/permission denied for function/i);
 		expect(await getRolePermissionKeys(dbAdmin, roleId)).toEqual(['patient.read']);
 
 		const audits = await dbAdmin
@@ -671,5 +702,63 @@ test('admin creates a role via UI and persists permission grant and create audit
 		if (createdRoleId !== undefined) {
 			await cleanupSyntheticArtifacts(dbAdmin, { roleIds: [createdRoleId] });
 		}
+	}
+});
+
+test('role.create-only caller cleans up orphan role when UI grant assignment fails', async ({
+	page,
+	dbAdmin
+}) => {
+	const roleName = `test-ui-orphan-role-${randomUUID()}`;
+	const createdRoleIds: number[] = [];
+	let createdUserId: string | undefined;
+
+	try {
+		// admin.read is required by /setting/admin/+layout.server.ts to render the
+		// admin roles page; the user intentionally lacks role.delete, role.update,
+		// audit.read, and break_glass.admin.
+		const limited = await createLimitedUser(dbAdmin, ['admin.read', 'role.create', 'role.read']);
+		createdRoleIds.push(limited.roleId);
+		createdUserId = limited.userId;
+
+		await page.goto('/signin?redirectTo=%2Fsetting%2Fadmin%2Froles');
+		await page.locator('input[name="email"]').fill(limited.email);
+		await page.locator('input[name="password"]').fill(limited.password);
+		await page.getByRole('button', { name: /sign in/i }).click();
+		await expect(page).toHaveURL(/\/setting\/admin\/roles$/);
+
+		await page.getByRole('button', { name: 'Add role' }).click();
+
+		const addForm = page.locator('form[action="?/createRole"]');
+		await addForm.locator('#role_name').fill(roleName);
+		await addForm
+			.locator('label', { has: page.locator('code', { hasText: /^audit\.read$/ }) })
+			.locator('input[type="checkbox"]')
+			.check();
+		await addForm.getByRole('button', { name: 'Create role' }).click();
+
+		await expect(page.locator('main').getByRole('alert')).toContainText(
+			'Cannot grant permission not held by caller: audit.read'
+		);
+
+		const { data: orphanRole, error: lookupError } = await dbAdmin
+			.from('roles')
+			.select('id')
+			.eq('role_name', roleName)
+			.maybeSingle();
+		expect(lookupError).toBeNull();
+		expect(orphanRole).toBeNull();
+	} finally {
+		const { data: leftover } = await dbAdmin
+			.from('roles')
+			.select('id')
+			.eq('role_name', roleName)
+			.maybeSingle();
+		if (leftover) createdRoleIds.push(leftover.id);
+
+		await cleanupSyntheticArtifacts(dbAdmin, {
+			roleIds: createdRoleIds,
+			userId: createdUserId
+		});
 	}
 });

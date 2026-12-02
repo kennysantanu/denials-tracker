@@ -1,12 +1,16 @@
 import { fail, redirect } from '@sveltejs/kit';
+import { createClient } from '@supabase/supabase-js';
 import { superValidate, message } from 'sveltekit-superforms';
 import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { z } from 'zod';
+import { env } from '$env/dynamic/private';
 import { logAudit } from '$lib/server/audit';
 import { logAppEvent } from '$lib/server/appEvents';
 import { requirePermission } from '$lib/server/authz';
 import { getRoles, createRole, deleteRole } from '$lib/server/db/roles';
 import { getPermissionCatalog, setRolePermissions } from '$lib/server/db/rolePermissions';
+import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
+import type { Database } from '$lib/supabase';
 import type { PageServerLoad, Actions } from './$types';
 
 // The form posts a comma-separated `keys` string of canonical permission
@@ -112,7 +116,8 @@ export const actions: Actions = {
 		}
 
 		const { data: role, error } = await createRole(locals.supabase, {
-			role_name: form.data.role_name
+			role_name: form.data.role_name,
+			created_by: user.id
 		});
 		if (error || !role) {
 			return fail(500, { createForm: form, error: error?.message ?? 'Failed to create role' });
@@ -127,7 +132,12 @@ export const actions: Actions = {
 		);
 		if (setError) {
 			try {
-				await deleteRole(locals.supabase, role.id);
+				const cleanupClient = env.SUPABASE_SERVICE_ROLE_KEY
+					? createClient<Database>(getServerSupabaseUrl(), env.SUPABASE_SERVICE_ROLE_KEY, {
+							auth: { persistSession: false, autoRefreshToken: false }
+						})
+					: locals.supabase;
+				await deleteRole(cleanupClient, role.id);
 			} catch {
 				// Best-effort cleanup of the newly created role; ignore cleanup errors.
 			}
