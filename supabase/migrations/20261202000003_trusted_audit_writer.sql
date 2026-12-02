@@ -5,9 +5,12 @@
 --    - public.app_events: actor_ref uuid, ip_address inet
 -- 2. Tighten authenticated INSERT policies on audit_log and app_events so
 --    direct client inserts cannot forge actor_ref, request_id, or ip_address.
--- 3. Create public.write_event(...) SECURITY DEFINER writer restricted to
---    service_role with DB-level shape validation before any insert.
--- 4. Table INSERT grants are intentionally unchanged in PR 2a (revoked in PR 2c).
+-- 3. Create public.event_payload_schema (RLS enabled, no policies, all role
+--    privileges revoked) seeded with per-event allowed/required payload schemas.
+-- 4. Create public.write_event(...) SECURITY DEFINER writer restricted to
+--    service_role with DB-level shape and per-event payload schema validation
+--    before any insert.
+-- 5. Table INSERT grants are intentionally unchanged in PR 2a (revoked in PR 2c).
 
 ALTER TABLE public.audit_log
   ADD COLUMN IF NOT EXISTS actor_ref uuid,
@@ -42,6 +45,91 @@ CREATE POLICY "app_events_insert_self"
     AND request_id IS NULL
     AND ip_address IS NULL
   );
+
+CREATE TABLE IF NOT EXISTS public.event_payload_schema (
+  stream        text    NOT NULL CHECK (stream IN ('audit', 'app')),
+  event_key     text    NOT NULL,
+  allowed_keys  text[]  NOT NULL DEFAULT '{}',
+  required_keys text[]  NOT NULL DEFAULT '{}',
+  allow_extra   boolean NOT NULL DEFAULT false,
+  allow_nested  boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (stream, event_key)
+);
+
+ALTER TABLE public.event_payload_schema ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.event_payload_schema FROM public, anon, authenticated, service_role;
+
+INSERT INTO public.event_payload_schema (
+  stream,
+  event_key,
+  allowed_keys,
+  required_keys,
+  allow_extra,
+  allow_nested
+) VALUES
+  ('audit','view|file',ARRAY['date','endpoint','expiresIn','requestId','resultCount','signedUrlGranted']::text[],ARRAY[]::text[],false,false),
+  ('audit','file_upload|file',ARRAY['fileCount']::text[],ARRAY['fileCount']::text[],false,false),
+  ('audit','update|file',ARRAY['note','status']::text[],ARRAY['note','status']::text[],false,false),
+  ('audit','delete|file',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','view|patients',ARRAY['endpoint','requestId','resultCount']::text[],ARRAY[]::text[],false,false),
+  ('audit','create|patient',ARRAY['date_of_birth','first_name','last_name','note']::text[],ARRAY[]::text[],true,true),
+  ('audit','view|patient',ARRAY['endpoint','requestId','resultCount']::text[],ARRAY[]::text[],false,false),
+  ('audit','create|denial',ARRAY['copied_from']::text[],ARRAY[]::text[],false,false),
+  ('audit','update|denial',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','delete|denial',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','create|note',ARRAY['denialId']::text[],ARRAY['denialId']::text[],false,false),
+  ('audit','delete|note',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','update|note',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','update|insurance',ARRAY[]::text[],ARRAY[]::text[],true,true),
+  ('audit','upload|patient_file',ARRAY['fileCount']::text[],ARRAY['fileCount']::text[],false,false),
+  ('audit','delete|patient_file',ARRAY['fileName']::text[],ARRAY['fileName']::text[],false,false),
+  ('audit','update|patient',ARRAY['field']::text[],ARRAY[]::text[],true,true),
+  ('audit','view|report',ARRAY['dateMode','endDate','includeClosed','startDate']::text[],ARRAY['dateMode','endDate','includeClosed','startDate']::text[],false,false),
+  ('audit','view|kpi_report',ARRAY['days','scope']::text[],ARRAY['days','scope']::text[],false,false),
+  ('audit','view|audit_log',ARRAY['filters','page']::text[],ARRAY['filters','page']::text[],false,true),
+  ('audit','create|label',ARRAY[]::text[],ARRAY[]::text[],true,true),
+  ('audit','update|label',ARRAY[]::text[],ARRAY[]::text[],true,true),
+  ('audit','delete|label',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','update|preference',ARRAY['aiBaseUrl','aiModelName','cleared','dataType','enabled','maxAllowed','name','value']::text[],ARRAY[]::text[],false,false),
+  ('audit','view|preference',ARRAY['configured','pageCount','readable','supported']::text[],ARRAY['configured','pageCount','readable','supported']::text[],false,false),
+  ('audit','create|role',ARRAY['canonical_keys','role_name']::text[],ARRAY['canonical_keys','role_name']::text[],false,false),
+  ('audit','update|role',ARRAY['canonical_keys','role_name']::text[],ARRAY['canonical_keys','role_name']::text[],false,false),
+  ('audit','delete|role',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','create|user',ARRAY['email','role_id']::text[],ARRAY['email','role_id']::text[],false,false),
+  ('audit','update|user',ARRAY['action','email','password_reset','role_id','username']::text[],ARRAY[]::text[],false,false),
+  ('audit','delete|user',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','create|insurance',ARRAY[]::text[],ARRAY[]::text[],true,true),
+  ('audit','delete|insurance',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','archive|patient',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','logout|session',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('audit','ai_chat|ai_interaction',ARRAY['contextBytes','contextKeys','contextMeta','messageCount','toolCalls']::text[],ARRAY[]::text[],true,true),
+  ('audit','export|audit_log',ARRAY['count','filters']::text[],ARRAY['count','filters']::text[],false,true),
+  ('audit','admin_setup|user',ARRAY['email','role_id']::text[],ARRAY['email','role_id']::text[],false,false),
+  ('audit','login_failed|session',ARRAY['email']::text[],ARRAY['email']::text[],false,false),
+  ('audit','login|session',ARRAY['email']::text[],ARRAY['email']::text[],false,false),
+  ('app','ai.tool_call',ARRAY['citationIds','denialIds','patientIds','reason','resultChars','tool']::text[],ARRAY['citationIds','denialIds','patientIds','reason','resultChars','tool']::text[],false,false),
+  ('app','authorization.denied',ARRAY['reason']::text[],ARRAY['reason']::text[],false,false),
+  ('app','authorization.break_glass',ARRAY['override','reason']::text[],ARRAY['override','reason']::text[],false,false),
+  ('app','denial.created',ARRAY['copied_from']::text[],ARRAY[]::text[],false,false),
+  ('app','denial.deleted',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('app','denial.closed',ARRAY['is_closed','page_request_id','request_id','via']::text[],ARRAY['is_closed','page_request_id','request_id','via']::text[],false,false),
+  ('app','note.created',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('app','note.deleted',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('app','note.updated',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('app','file.uploaded',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('app','file.deleted',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('app','patient.updated',ARRAY['field']::text[],ARRAY['field']::text[],false,false),
+  ('app','role.create',ARRAY['canonical_keys','role_name']::text[],ARRAY['canonical_keys','role_name']::text[],false,false),
+  ('app','role.update',ARRAY['canonical_keys','role_name']::text[],ARRAY['canonical_keys','role_name']::text[],false,false),
+  ('app','role.delete',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('app','user.create',ARRAY['email','role_id']::text[],ARRAY['email','role_id']::text[],false,false),
+  ('app','user.role_changed',ARRAY['from_role','to_role']::text[],ARRAY['from_role','to_role']::text[],false,false),
+  ('app','user.delete',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('app','user.password_reset',ARRAY[]::text[],ARRAY[]::text[],false,false),
+  ('app','user.email_changed',ARRAY['email']::text[],ARRAY['email']::text[],false,false),
+  ('app','user.username_changed',ARRAY['username']::text[],ARRAY['username']::text[],false,false)
+ON CONFLICT DO NOTHING;
 
 CREATE OR REPLACE FUNCTION public.write_event(
   p_stream     text,
@@ -78,6 +166,18 @@ DECLARE
   v_metadata           jsonb := '{}'::jsonb;
   v_elem               jsonb;
   v_num                numeric;
+  -- payload schema validation
+  v_event_key          text;
+  v_payload_obj        jsonb;
+  v_allowed_keys       text[];
+  v_required_keys      text[];
+  v_allow_extra        boolean;
+  v_allow_nested       boolean;
+  v_key_count          integer;
+  v_req_key            text;
+  v_key                text;
+  v_val                jsonb;
+  v_val_type           text;
 BEGIN
   -- 1. Validate stream discriminator.
   IF p_stream IS NULL OR p_stream NOT IN ('audit', 'app') THEN
@@ -152,28 +252,8 @@ BEGIN
       v_details := p_payload->'details';
     END IF;
 
-    INSERT INTO public.audit_log (
-      user_id,
-      actor_ref,
-      request_id,
-      ip_address,
-      user_agent,
-      action,
-      resource_type,
-      resource_id,
-      details
-    )
-    VALUES (
-      v_profile_id,
-      p_actor_ref,
-      p_request_id,
-      p_ip,
-      v_user_agent,
-      v_action,
-      v_resource_type,
-      v_resource_id,
-      v_details
-    );
+    v_event_key := v_action || '|' || v_resource_type;
+    v_payload_obj := COALESCE(v_details, '{}'::jsonb);
   ELSE
     -- App stream.
     -- event_name: required string, trimmed, length 1..128.
@@ -371,6 +451,91 @@ BEGIN
       v_metadata := p_payload->'metadata';
     END IF;
 
+    v_event_key := v_event_name;
+    v_payload_obj := COALESCE(v_metadata, '{}'::jsonb);
+  END IF;
+
+  -- 5. Validate per-event payload schema before insert.
+  SELECT s.allowed_keys, s.required_keys, s.allow_extra, s.allow_nested
+  INTO v_allowed_keys, v_required_keys, v_allow_extra, v_allow_nested
+  FROM public.event_payload_schema s
+  WHERE s.stream = p_stream
+    AND s.event_key = v_event_key;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Unknown event payload schema: %:%', p_stream, v_event_key
+      USING ERRCODE = '22023';
+  END IF;
+
+  SELECT count(*)
+  INTO v_key_count
+  FROM jsonb_object_keys(v_payload_obj);
+
+  IF v_key_count > 64 THEN
+    RAISE EXCEPTION 'Event payload exceeds maximum of 64 top-level keys for %:%', p_stream, v_event_key
+      USING ERRCODE = '22023';
+  END IF;
+
+  FOREACH v_req_key IN ARRAY v_required_keys
+  LOOP
+    IF NOT (v_payload_obj ? v_req_key) THEN
+      RAISE EXCEPTION 'Missing required payload key "%" for %:%', v_req_key, p_stream, v_event_key
+        USING ERRCODE = '22023';
+    END IF;
+  END LOOP;
+
+  FOR v_key, v_val IN
+    SELECT e.key, e.value
+    FROM jsonb_each(v_payload_obj) AS e(key, value)
+  LOOP
+    IF NOT v_allow_extra AND NOT COALESCE(v_key = ANY(v_allowed_keys), false) THEN
+      RAISE EXCEPTION 'Unexpected payload key "%" for %:%', v_key, p_stream, v_event_key
+        USING ERRCODE = '22023';
+    END IF;
+
+    IF NOT v_allow_nested THEN
+      v_val_type := jsonb_typeof(v_val);
+      IF v_val_type = 'object' THEN
+        RAISE EXCEPTION 'Nested object not allowed for payload key "%" in %:%', v_key, p_stream, v_event_key
+          USING ERRCODE = '22023';
+      ELSIF v_val_type = 'array' THEN
+        FOR v_elem IN
+          SELECT value FROM jsonb_array_elements(v_val)
+        LOOP
+          IF jsonb_typeof(v_elem) IN ('object', 'array') THEN
+            RAISE EXCEPTION 'Nested value in array not allowed for payload key "%" in %:%', v_key, p_stream, v_event_key
+              USING ERRCODE = '22023';
+          END IF;
+        END LOOP;
+      END IF;
+    END IF;
+  END LOOP;
+
+  -- 6. Persist validated event row.
+  IF p_stream = 'audit' THEN
+    INSERT INTO public.audit_log (
+      user_id,
+      actor_ref,
+      request_id,
+      ip_address,
+      user_agent,
+      action,
+      resource_type,
+      resource_id,
+      details
+    )
+    VALUES (
+      v_profile_id,
+      p_actor_ref,
+      p_request_id,
+      p_ip,
+      v_user_agent,
+      v_action,
+      v_resource_type,
+      v_resource_id,
+      v_details
+    );
+  ELSE
     INSERT INTO public.app_events (
       event_name,
       actor_user_id,

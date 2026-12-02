@@ -21,7 +21,7 @@ test('service client writes audit and app events via write_event and persists co
 				action: 'view',
 				resource_type: 'patient',
 				resource_id: '42',
-				details: { source: 'audit-writer.e2e' }
+				details: { endpoint: '/api/patients/42', resultCount: 1 }
 			}
 		});
 		expect(auditWrite.error).toBeNull();
@@ -43,7 +43,7 @@ test('service client writes audit and app events via write_event and persists co
 			action: 'view',
 			resource_type: 'patient',
 			resource_id: '42',
-			details: { source: 'audit-writer.e2e' }
+			details: { endpoint: '/api/patients/42', resultCount: 1 }
 		});
 
 		// 2. App stream correlated on the same request_id
@@ -54,7 +54,7 @@ test('service client writes audit and app events via write_event and persists co
 			p_ip: '203.0.113.42',
 			p_user_agent: 'AuditWriterE2E/1.0',
 			p_payload: {
-				event_name: 'denial.updated',
+				event_name: 'denial.created',
 				feature_area: 'denial',
 				outcome: 'success',
 				actor_role_ids: [1, 2],
@@ -63,7 +63,7 @@ test('service client writes audit and app events via write_event and persists co
 				resource_id: '99',
 				duration_ms: 15,
 				count: 1,
-				metadata: { source: 'audit-writer.e2e' }
+				metadata: { copied_from: '42' }
 			}
 		});
 		expect(appWrite.error).toBeNull();
@@ -81,7 +81,7 @@ test('service client writes audit and app events via write_event and persists co
 			actor_ref: editorId,
 			request_id: requestId,
 			ip_address: '203.0.113.42',
-			event_name: 'denial.updated',
+			event_name: 'denial.created',
 			feature_area: 'denial',
 			outcome: 'success',
 			actor_role_ids: [1, 2],
@@ -90,7 +90,7 @@ test('service client writes audit and app events via write_event and persists co
 			resource_id: '99',
 			duration_ms: 15,
 			count: 1,
-			metadata: { source: 'audit-writer.e2e' }
+			metadata: { copied_from: '42' }
 		});
 
 		// 3. Profile-less actor_ref resolves user_id to NULL while preserving actor_ref
@@ -102,7 +102,8 @@ test('service client writes audit and app events via write_event and persists co
 			p_user_agent: null,
 			p_payload: {
 				action: 'login',
-				resource_type: 'session'
+				resource_type: 'session',
+				details: { email: 'orphan@example.com' }
 			}
 		});
 		expect(orphanWrite.error).toBeNull();
@@ -247,6 +248,177 @@ test('authenticated direct insert cannot forge actor_ref but succeeds with null 
 			.from('audit_log')
 			.delete()
 			.in('resource_id', [marker, `${marker}-forged`]);
+		if (cleanup.error) throw cleanup.error;
+	}
+});
+
+test('write_event enforces per-event payload schemas for closed, unknown, missing-required, nested, and open pairs', async ({
+	dbAdmin
+}) => {
+	const editorId = credentials('editor').id;
+	const closedRequestId = randomUUID();
+	const openRequestId = randomUUID();
+	const rejectedRequestId = randomUUID();
+
+	try {
+		// 1. Valid closed-schema audit event succeeds
+		const closedValid = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: closedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'create',
+				resource_type: 'role',
+				resource_id: 'role-e2e',
+				details: {
+					role_name: 'QA Reviewer',
+					canonical_keys: ['patients.read', 'denials.read']
+				}
+			}
+		});
+		expect(closedValid.error).toBeNull();
+
+		const closedRow = await dbAdmin
+			.from('audit_log')
+			.select('action, resource_type, details')
+			.eq('request_id', closedRequestId)
+			.single();
+		expect(closedRow.error).toBeNull();
+		expect(closedRow.data).toEqual({
+			action: 'create',
+			resource_type: 'role',
+			details: {
+				role_name: 'QA Reviewer',
+				canonical_keys: ['patients.read', 'denials.read']
+			}
+		});
+
+		// 2. Unknown action/resource pair is rejected 22023 with the schema message
+		const unknownPair = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: rejectedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'unknown_action',
+				resource_type: 'unknown_resource',
+				details: {}
+			}
+		});
+		expect(unknownPair.error?.code).toBe('22023');
+		expect(unknownPair.error?.message).toContain(
+			'Unknown event payload schema: audit:unknown_action|unknown_resource'
+		);
+
+		// 3. Extra key on closed pair is rejected 22023
+		const extraKey = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: rejectedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'create',
+				resource_type: 'role',
+				details: {
+					role_name: 'QA Reviewer',
+					canonical_keys: ['patients.read'],
+					unexpected_key: 'disallowed'
+				}
+			}
+		});
+		expect(extraKey.error?.code).toBe('22023');
+
+		// 4. Missing required key is rejected 22023
+		const missingRequired = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: rejectedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'login',
+				resource_type: 'session'
+			}
+		});
+		expect(missingRequired.error?.code).toBe('22023');
+
+		// 5. Nested object (and nested object in array) in a no-nested pair is rejected 22023
+		const nestedObject = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: rejectedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'create',
+				resource_type: 'role',
+				details: {
+					role_name: { nested: true },
+					canonical_keys: ['patients.read']
+				}
+			}
+		});
+		expect(nestedObject.error?.code).toBe('22023');
+
+		const nestedArrayObject = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: rejectedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'create',
+				resource_type: 'role',
+				details: {
+					role_name: 'QA Reviewer',
+					canonical_keys: [{ nested: true }]
+				}
+			}
+		});
+		expect(nestedArrayObject.error?.code).toBe('22023');
+
+		// 6. Valid open pair with extra key succeeds (proving allow_extra)
+		const openValid = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: openRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'update',
+				resource_type: 'patient',
+				resource_id: '42',
+				details: {
+					field: 'first_name',
+					extra_context: 'allowed-on-open-schema'
+				}
+			}
+		});
+		expect(openValid.error).toBeNull();
+
+		const openRow = await dbAdmin
+			.from('audit_log')
+			.select('action, resource_type, details')
+			.eq('request_id', openRequestId)
+			.single();
+		expect(openRow.error).toBeNull();
+		expect(openRow.data).toEqual({
+			action: 'update',
+			resource_type: 'patient',
+			details: {
+				field: 'first_name',
+				extra_context: 'allowed-on-open-schema'
+			}
+		});
+	} finally {
+		const cleanup = await dbAdmin
+			.from('audit_log')
+			.delete()
+			.in('request_id', [closedRequestId, openRequestId, rejectedRequestId]);
 		if (cleanup.error) throw cleanup.error;
 	}
 });
