@@ -109,6 +109,6 @@ For composition: scratch-edit `ReplaceLabels` to set `hasPaidLabel' = wantPaidLa
 
 ## Sync commit
 
-- **SHA:** `084dd03ba36c717c7445ab3c378865ba0bbc05ad`
-- **Subject:** `Fix closed-without-Paid race via atomic label replace.`
+- **SHA:** `9f34e3db3fc7aef228164c355fc1f088583348ac`
+- **Subject:** `Make replace_denial_labels SECURITY DEFINER for Paid lookup.`
 - Replace both placeholders in the same commit that lands the product fix + model sync; advance them only after a later sync re-run.
