@@ -56,9 +56,17 @@ TMP=$(mktemp -d)
 wait_pg() {
   name=$1
   i=0
-  while [ "$i" -lt 40 ]; do
-    if docker exec "$name" pg_isready -U proof -d proof >/dev/null 2>&1; then
-      return 0
+  while [ "$i" -lt 60 ]; do
+    if docker logs "$name" 2>&1 | grep -q 'PostgreSQL init process complete; ready for start up.'; then
+      if docker exec "$name" psql -U proof -d postgres -v ON_ERROR_STOP=1 -tAc 'SELECT 1' >/dev/null 2>&1; then
+        exists=$(docker exec "$name" psql -U proof -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_database WHERE datname = 'proof'" 2>/dev/null | tr -d '[:space:]' || true)
+        if [ "$exists" != "1" ]; then
+          docker exec "$name" psql -U proof -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE proof OWNER proof' >/dev/null 2>&1 || true
+        fi
+        if docker exec "$name" psql -U proof -d proof -v ON_ERROR_STOP=1 -tAc 'SELECT 1' >/dev/null 2>&1; then
+          return 0
+        fi
+      fi
     fi
     i=$((i + 1))
     sleep 1
