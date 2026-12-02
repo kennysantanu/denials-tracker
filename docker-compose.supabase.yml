@@ -25,6 +25,29 @@ services:
       db:
         condition: service_healthy
 
+  backup:
+    container_name: denials-tracker-${DEPLOY_ENV:-prod}-backup
+    profiles: ["${BACKUP_UI:-off}"]
+    build:
+      context: ./supabase/backup
+    image: denials-tracker-backup:${DEPLOY_ENV:-prod}
+    pull_policy: build
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      BACKUP_UI: ${BACKUP_UI:-}
+      DATABASE_URL: ${DATABASE_URL:-}
+      BACKUP_TRIGGER_TOKEN: ${BACKUP_TRIGGER_TOKEN:-}
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-2}
+      BACKUP_MINUTE_UTC: ${BACKUP_MINUTE_UTC:-15}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+    volumes:
+      - backup-archives:/backups
+      - backup-keys:/keys
+      - supabase-storage-data:/storage:ro
+
   db:
     container_name: supabase-db
     image: supabase/postgres:15.8.1.085
@@ -278,3 +301,5 @@ volumes:
   supabase-db-data:
   supabase-db-config:
   supabase-storage-data:
+  backup-archives:
+  backup-keys:
