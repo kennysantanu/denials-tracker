@@ -109,6 +109,23 @@ describe('triggerBackup', () => {
 		expect(url).not.toContain(TOKEN);
 	});
 
+	it('maps 401 to a refusal and does not echo the sidecar body', async () => {
+		env.BACKUP_TRIGGER_TOKEN = TOKEN;
+		env.BACKUP_SIDECAR_URL = SIDECAR;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => jsonResponse(401, { status: 'failure', error: `unauthorized ${TOKEN}` }))
+		);
+
+		const outcome = await triggerBackup();
+
+		expect(outcome).toEqual({
+			kind: 'failure',
+			error: 'The backup service refused the trigger.'
+		});
+		expect(JSON.stringify(outcome)).not.toContain(TOKEN);
+	});
+
 	it('maps 409 to busy', async () => {
 		env.BACKUP_TRIGGER_TOKEN = TOKEN;
 		env.BACKUP_SIDECAR_URL = SIDECAR;

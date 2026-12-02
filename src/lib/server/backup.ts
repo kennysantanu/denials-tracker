@@ -140,6 +140,9 @@ async function outcomeFromResponse(
 	sidecarUrl: string
 ): Promise<TriggerOutcome> {
 	if (response.status === 409) return { kind: 'busy' };
+	if (response.status === 401) {
+		return { kind: 'failure', error: 'The backup service refused the trigger.' };
+	}
 
 	const body = await readJson(response);
 	if (response.status === 200) {

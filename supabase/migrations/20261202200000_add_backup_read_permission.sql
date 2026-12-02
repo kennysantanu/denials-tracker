@@ -1,5 +1,3 @@
--- Let administrators view backup history and start a backup.
-
 INSERT INTO public.permission_catalog (key, category, description, risk_level, is_kpi_relevant, legacy_keys)
 VALUES
   ('backup.read', 'admin', 'View backup history and start a backup.', 'high', false, ARRAY[]::text[])
