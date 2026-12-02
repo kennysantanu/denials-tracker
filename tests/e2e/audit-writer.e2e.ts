@@ -252,12 +252,14 @@ test('authenticated direct insert cannot forge actor_ref but succeeds with null 
 	}
 });
 
-test('write_event enforces per-event payload schemas for closed, unknown, missing-required, nested, and open pairs', async ({
+test('write_event enforces per-event payload schemas for audit and app streams', async ({
 	dbAdmin
 }) => {
 	const editorId = credentials('editor').id;
 	const closedRequestId = randomUUID();
-	const openRequestId = randomUUID();
+	const patientUpdateRequestId = randomUUID();
+	const denialUpdatedRequestId = randomUUID();
+	const denialClosedRequestId = randomUUID();
 	const rejectedRequestId = randomUUID();
 
 	try {
@@ -332,7 +334,7 @@ test('write_event enforces per-event payload schemas for closed, unknown, missin
 		});
 		expect(extraKey.error?.code).toBe('22023');
 
-		// 4. Missing required key is rejected 22023
+		// 4. Missing required key (omitted details and explicit details: null) is rejected 22023
 		const missingRequired = await dbAdmin.rpc('write_event', {
 			p_stream: 'audit',
 			p_actor_ref: editorId,
@@ -345,6 +347,23 @@ test('write_event enforces per-event payload schemas for closed, unknown, missin
 			}
 		});
 		expect(missingRequired.error?.code).toBe('22023');
+
+		const nullDetailsRequired = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: rejectedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'login',
+				resource_type: 'session',
+				details: null
+			}
+		});
+		expect(nullDetailsRequired.error?.code).toBe('22023');
+		expect(nullDetailsRequired.error?.message).toContain(
+			'Missing required payload key "email" for audit:login|session'
+		);
 
 		// 5. Nested object (and nested object in array) in a no-nested pair is rejected 22023
 		const nestedObject = await dbAdmin.rpc('write_event', {
@@ -381,11 +400,11 @@ test('write_event enforces per-event payload schemas for closed, unknown, missin
 		});
 		expect(nestedArrayObject.error?.code).toBe('22023');
 
-		// 6. Valid open pair with extra key succeeds (proving allow_extra)
-		const openValid = await dbAdmin.rpc('write_event', {
+		// 6. Closed update|patient rejects extra keys and accepts field + known scalar keys
+		const patientUpdateExtra = await dbAdmin.rpc('write_event', {
 			p_stream: 'audit',
 			p_actor_ref: editorId,
-			p_request_id: openRequestId,
+			p_request_id: rejectedRequestId,
 			p_ip: null,
 			p_user_agent: null,
 			p_payload: {
@@ -394,31 +413,141 @@ test('write_event enforces per-event payload schemas for closed, unknown, missin
 				resource_id: '42',
 				details: {
 					field: 'first_name',
-					extra_context: 'allowed-on-open-schema'
+					extra_context: 'disallowed-on-closed-schema'
 				}
 			}
 		});
-		expect(openValid.error).toBeNull();
+		expect(patientUpdateExtra.error?.code).toBe('22023');
+		expect(patientUpdateExtra.error?.message).toContain(
+			'Unexpected payload key "extra_context" for audit:update|patient'
+		);
 
-		const openRow = await dbAdmin
+		const patientUpdateValid = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: patientUpdateRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'update',
+				resource_type: 'patient',
+				resource_id: '42',
+				details: {
+					field: 'first_name',
+					first_name: 'Jane',
+					last_name: 'Doe',
+					date_of_birth: '1990-01-01',
+					note: 'Updated via profile'
+				}
+			}
+		});
+		expect(patientUpdateValid.error).toBeNull();
+
+		const patientUpdateRow = await dbAdmin
 			.from('audit_log')
 			.select('action, resource_type, details')
-			.eq('request_id', openRequestId)
+			.eq('request_id', patientUpdateRequestId)
 			.single();
-		expect(openRow.error).toBeNull();
-		expect(openRow.data).toEqual({
+		expect(patientUpdateRow.error).toBeNull();
+		expect(patientUpdateRow.data).toEqual({
 			action: 'update',
 			resource_type: 'patient',
 			details: {
 				field: 'first_name',
-				extra_context: 'allowed-on-open-schema'
+				first_name: 'Jane',
+				last_name: 'Doe',
+				date_of_birth: '1990-01-01',
+				note: 'Updated via profile'
 			}
 		});
+
+		// 7. App stream accepts valid denial.updated and form-path denial.closed, and rejects extra keys
+		const denialUpdatedValid = await dbAdmin.rpc('write_event', {
+			p_stream: 'app',
+			p_actor_ref: editorId,
+			p_request_id: denialUpdatedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				event_name: 'denial.updated',
+				feature_area: 'denial',
+				outcome: 'success',
+				resource_type: 'denial',
+				resource_id: '101',
+				metadata: { is_closed: false }
+			}
+		});
+		expect(denialUpdatedValid.error).toBeNull();
+
+		const denialUpdatedRow = await dbAdmin
+			.from('app_events')
+			.select('event_name, metadata')
+			.eq('request_id', denialUpdatedRequestId)
+			.single();
+		expect(denialUpdatedRow.error).toBeNull();
+		expect(denialUpdatedRow.data).toEqual({
+			event_name: 'denial.updated',
+			metadata: { is_closed: false }
+		});
+
+		const denialClosedFormValid = await dbAdmin.rpc('write_event', {
+			p_stream: 'app',
+			p_actor_ref: editorId,
+			p_request_id: denialClosedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				event_name: 'denial.closed',
+				feature_area: 'denial',
+				outcome: 'success',
+				resource_type: 'denial',
+				resource_id: '101',
+				metadata: { is_closed: true }
+			}
+		});
+		expect(denialClosedFormValid.error).toBeNull();
+
+		const denialClosedFormRow = await dbAdmin
+			.from('app_events')
+			.select('event_name, metadata')
+			.eq('request_id', denialClosedRequestId)
+			.single();
+		expect(denialClosedFormRow.error).toBeNull();
+		expect(denialClosedFormRow.data).toEqual({
+			event_name: 'denial.closed',
+			metadata: { is_closed: true }
+		});
+
+		const denialUpdatedExtra = await dbAdmin.rpc('write_event', {
+			p_stream: 'app',
+			p_actor_ref: editorId,
+			p_request_id: rejectedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				event_name: 'denial.updated',
+				feature_area: 'denial',
+				outcome: 'success',
+				resource_type: 'denial',
+				resource_id: '101',
+				metadata: { is_closed: false, extra_key: 'disallowed' }
+			}
+		});
+		expect(denialUpdatedExtra.error?.code).toBe('22023');
+		expect(denialUpdatedExtra.error?.message).toContain(
+			'Unexpected payload key "extra_key" for app:denial.updated'
+		);
 	} finally {
-		const cleanup = await dbAdmin
+		const auditCleanup = await dbAdmin
 			.from('audit_log')
 			.delete()
-			.in('request_id', [closedRequestId, openRequestId, rejectedRequestId]);
-		if (cleanup.error) throw cleanup.error;
+			.in('request_id', [closedRequestId, patientUpdateRequestId, rejectedRequestId]);
+		if (auditCleanup.error) throw auditCleanup.error;
+
+		const appCleanup = await dbAdmin
+			.from('app_events')
+			.delete()
+			.in('request_id', [denialUpdatedRequestId, denialClosedRequestId, rejectedRequestId]);
+		if (appCleanup.error) throw appCleanup.error;
 	}
 });
