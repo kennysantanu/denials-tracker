@@ -25,12 +25,14 @@ export async function setRolePermissions(
 	supabase: SupabaseClient<Database>,
 	roleId: number,
 	canonicalKeys: string[],
-	actorUserId: string | undefined
+	actorUserId: string | undefined,
+	operation: 'create' | 'update' = 'update'
 ): Promise<{ error: { message: string } | null }> {
 	const { error: rpcError } = await supabase.rpc('replace_role_permissions', {
 		p_role_id: roleId,
 		p_keys: canonicalKeys,
-		p_actor_user_id: actorUserId ?? undefined
+		p_actor_user_id: actorUserId ?? undefined,
+		p_operation: operation
 	});
 	if (rpcError) return { error: rpcError };
 	return { error: null };
