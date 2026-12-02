@@ -237,6 +237,36 @@ export type Database = {
 					}
 				];
 			};
+			backup_runs: {
+				Row: {
+					archive_name: string | null;
+					bytes: number | null;
+					error: string | null;
+					finished_at: string | null;
+					id: number;
+					started_at: string;
+					status: string;
+				};
+				Insert: {
+					archive_name?: string | null;
+					bytes?: number | null;
+					error?: string | null;
+					finished_at?: string | null;
+					id?: number;
+					started_at: string;
+					status: string;
+				};
+				Update: {
+					archive_name?: string | null;
+					bytes?: number | null;
+					error?: string | null;
+					finished_at?: string | null;
+					id?: number;
+					started_at?: string;
+					status?: string;
+				};
+				Relationships: [];
+			};
 			chat_threads: {
 				Row: {
 					archived_at: string | null;

@@ -1,6 +1,7 @@
 import { redirect } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { loadEffectivePermissions } from '$lib/server/authz';
+import { backupUiEnabled } from '$lib/server/backup';
 import type { LayoutServerLoad } from './$types';
 
 export const load: LayoutServerLoad = async (event) => {
@@ -55,6 +56,7 @@ export const load: LayoutServerLoad = async (event) => {
 		user,
 		effectivePermissions,
 		aiEnabled,
-		idleTimeoutMinutes
+		idleTimeoutMinutes,
+		backupUiEnabled: backupUiEnabled()
 	};
 };

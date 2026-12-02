@@ -73,6 +73,7 @@ export type Permission =
 	| 'kpi.read.team'
 	| 'kpi.read.all'
 	| 'admin.read'
+	| 'backup.read'
 	| 'system_preferences.read'
 	| 'system_preferences.update'
 	| 'break_glass.admin';
