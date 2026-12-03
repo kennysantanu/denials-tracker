@@ -2,7 +2,22 @@ import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../../src/lib/supabase';
+import type { Locator } from '@playwright/test';
 import { credentials, expect, signIn, test } from './fixtures';
+
+async function expectNoVisibleFocusRing(card: Locator) {
+	const paint = await card.evaluate((el) => {
+		const style = getComputedStyle(el);
+		return {
+			focusVisible: el.matches(':focus-visible'),
+			outlineStyle: style.outlineStyle,
+			boxShadow: style.boxShadow
+		};
+	});
+	expect(paint.focusVisible).toBe(false);
+	expect(paint.outlineStyle).toBe('none');
+	expect(paint.boxShadow).toBe('none');
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -107,6 +122,11 @@ test('closes an open denial as paid, expands and focuses Closed Claims, and writ
 
 	await signIn(page, 'admin');
 	await page.goto(`/record/${testPatient.id}`);
+	const openCard = page.locator(`[data-denial-id="${denial!.id}"]`);
+	await openCard.getByText('Service date', { exact: true }).click();
+	await expect(openCard).toBeFocused();
+	await expectNoVisibleFocusRing(openCard);
+
 	const browserUserAgent = await page.evaluate(() => navigator.userAgent);
 	expect(browserUserAgent.length).toBeGreaterThan(0);
 	expect(browserUserAgent).not.toMatch(/^node\b/i);
@@ -132,6 +152,7 @@ test('closes an open denial as paid, expands and focuses Closed Claims, and writ
 	const closedDenial = page.locator(`[data-denial-id="${denial!.id}"]`);
 	await expect(closedDenial).toBeVisible();
 	await expect(closedDenial).toBeFocused();
+	await expectNoVisibleFocusRing(closedDenial);
 	await expect(closedDenial.getByText('Closed', { exact: true })).toBeVisible();
 	await expect(closedDenial.getByText('$250.50').first()).toBeVisible();
 	await expect(closedDenial.locator('span.rounded-full', { hasText: /^Paid$/i })).toBeVisible();

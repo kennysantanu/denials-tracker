@@ -34,6 +34,25 @@
 	type DenialRow = Database['public']['Tables']['denials']['Row'];
 	let closingDenial = $state<DenialRow | null>(null);
 	let closeTriggerEl = $state<HTMLElement | null>(null);
+	// Pointer input until the next keyboard event. A mouse close must not paint the card ring.
+	let lastInputWasPointer = false;
+
+	function notePointerInput() {
+		lastInputWasPointer = true;
+	}
+
+	function noteKeyboardInput(event: KeyboardEvent) {
+		if (event.metaKey || event.ctrlKey || event.altKey) return;
+		lastInputWasPointer = false;
+	}
+
+	function focusClosedDenialCard(element: HTMLElement) {
+		// This TypeScript DOM lib does not declare FocusOptions.focusVisible yet.
+		const options: FocusOptions & { focusVisible?: boolean } = {
+			focusVisible: !lastInputWasPointer
+		};
+		element.focus(options);
+	}
 
 	function openCloseAsPaidModal(denial: DenialRow, trigger?: HTMLElement | null) {
 		closingDenial = denial;
@@ -56,7 +75,7 @@
 		await invalidateAll();
 		await tick();
 		const closedElement = document.querySelector<HTMLElement>(`[data-denial-id="${denialId}"]`);
-		closedElement?.focus();
+		if (closedElement) focusClosedDenialCard(closedElement);
 	}
 
 	function dateFromToday(days: number): string {
@@ -213,6 +232,8 @@
 		});
 	});
 </script>
+
+<svelte:window onpointerdown={notePointerInput} onkeydown={noteKeyboardInput} />
 
 <svelte:head>
 	<title>{data.patient.last_name}, {data.patient.first_name} | Denials Tracker</title>
