@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test, signIn } from '../../tests/e2e/fixtures';
 
 test.describe('Authentication', () => {
@@ -90,16 +91,23 @@ test.describe('Authentication', () => {
 			expect(recordedIp).toBeTruthy();
 
 			// When the test harness configures MAX_LOGIN_ATTEMPTS > 5 (e.g. 100), backfill the remaining
-			// rows with the exact normalized IP recorded by /signin so the next UI submit hits 429.
+			// rows via write_event with the exact normalized IP recorded by /signin so the next UI submit hits 429.
 			if (maxAttempts > uiAttempts) {
-				const seed = await dbAdmin.from('audit_log').insert(
-					Array.from({ length: maxAttempts - uiAttempts }, () => ({
-						action: 'login_failed',
-						resource_type: 'session',
-						ip_address: recordedIp
-					}))
-				);
-				expect(seed.error).toBeNull();
+				for (let i = 0; i < maxAttempts - uiAttempts; i++) {
+					const seed = await dbAdmin.rpc('write_event', {
+						p_stream: 'audit',
+						p_actor_ref: null,
+						p_request_id: randomUUID(),
+						p_ip: recordedIp,
+						p_user_agent: null,
+						p_payload: {
+							action: 'login_failed',
+							resource_type: 'session',
+							details: { email: 'ratelimit@example.com' }
+						}
+					});
+					expect(seed.error).toBeNull();
+				}
 			}
 
 			await page.locator('input[name="password"]').fill('wrongpassword-blocked');
