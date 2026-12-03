@@ -551,3 +551,44 @@ test('write_event enforces per-event payload schemas for audit and app streams',
 		if (appCleanup.error) throw appCleanup.error;
 	}
 });
+
+test('write_event accepts trigger|backup audit event and persists its row', async ({ dbAdmin }) => {
+	const adminId = credentials('admin').id;
+	const requestId = randomUUID();
+
+	try {
+		const writeResult = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: adminId,
+			p_request_id: requestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'trigger',
+				resource_type: 'backup',
+				resource_id: '42',
+				details: { outcome: 'success', bytes: 1234 }
+			}
+		});
+		expect(writeResult.error).toBeNull();
+
+		const persisted = await dbAdmin
+			.from('audit_log')
+			.select('user_id, actor_ref, request_id, action, resource_type, resource_id, details')
+			.eq('request_id', requestId)
+			.single();
+		expect(persisted.error).toBeNull();
+		expect(persisted.data).toEqual({
+			user_id: adminId,
+			actor_ref: adminId,
+			request_id: requestId,
+			action: 'trigger',
+			resource_type: 'backup',
+			resource_id: '42',
+			details: { outcome: 'success', bytes: 1234 }
+		});
+	} finally {
+		const cleanup = await dbAdmin.from('audit_log').delete().eq('request_id', requestId);
+		if (cleanup.error) throw cleanup.error;
+	}
+});
