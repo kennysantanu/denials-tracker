@@ -1,5 +1,6 @@
 import { error, json } from '@sveltejs/kit';
 import { logAudit } from '$lib/server/audit';
+import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 import { backupUiEnabled, triggerBackup, type TriggerOutcome } from '$lib/server/backup';
 import type { RequestHandler } from './$types';
@@ -16,13 +17,11 @@ export const POST: RequestHandler = async (event) => {
 
 	const outcome = await triggerBackup();
 	logAudit(
-		event.locals.supabase,
-		user.id,
+		buildEventContext(event.locals, user.id),
 		'trigger',
 		'backup',
 		outcome.kind === 'success' ? String(outcome.id) : null,
-		auditDetails(outcome),
-		event.request
+		auditDetails(outcome)
 	);
 
 	return triggerResponse(outcome);

@@ -195,13 +195,11 @@ describe('POST /api/v1/backups/run', () => {
 		expect(response.headers.get('cache-control')).toBe('no-store');
 		expect(await response.json()).toEqual(spec.body);
 		expect(logAudit).toHaveBeenCalledWith(
-			event.locals.supabase,
-			'user-1',
+			{ actorRef: 'user-1', requestId: 'req-1', ipAddress: null },
 			'trigger',
 			'backup',
 			spec.resourceId,
-			spec.details,
-			event.request
+			spec.details
 		);
 		const recorded = JSON.stringify(vi.mocked(logAudit).mock.calls);
 		expect(recorded).not.toContain(TOKEN);
