@@ -1,6 +1,7 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
+import '../../../routes/layout.css';
 import DenialCard from './DenialCard.svelte';
 
 // Mock SvelteKit modules
@@ -277,6 +278,48 @@ describe('DenialCard.svelte', () => {
 		await expect
 			.element(page.getByRole('button', { name: 'Close as paid' }))
 			.not.toBeInTheDocument();
+	});
+
+	it('stays focusable for assistive tech without a ring on mouse click', async () => {
+		const { container } = render(DenialCard, {
+			denial: baseDenial as any,
+			effectivePermissions: {},
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any
+		});
+
+		const card = container.querySelector('[data-denial-id="1"]') as HTMLElement;
+		expect(card).not.toBeNull();
+		expect(card.tabIndex).toBe(-1);
+		expect(card.className).toContain('outline-none');
+		expect(card.className).toContain('focus-visible:ring-2');
+		expect(card.className).toContain('focus-visible:ring-primary-500');
+		expect(card.className).not.toMatch(/(?:^|\s)focus:ring/);
+		expect(card.className).not.toMatch(/(?:^|\s)focus:outline/);
+
+		document.documentElement.dataset.theme = 'meridian';
+
+		await page.getByText('Service date').click();
+		expect(document.activeElement).toBe(card);
+		expect(card.matches(':focus-visible')).toBe(false);
+		expect(getComputedStyle(card).outlineStyle).toBe('none');
+		expect(getComputedStyle(card).boxShadow).toBe('none');
+
+		card.blur();
+		const hiddenRing: FocusOptions & { focusVisible?: boolean } = { focusVisible: false };
+		card.focus(hiddenRing);
+		expect(document.activeElement).toBe(card);
+		expect(card.matches(':focus-visible')).toBe(false);
+		expect(getComputedStyle(card).outlineStyle).toBe('none');
+		expect(getComputedStyle(card).boxShadow).toBe('none');
+
+		card.blur();
+		const visibleRing: FocusOptions & { focusVisible?: boolean } = { focusVisible: true };
+		card.focus(visibleRing);
+		expect(card.matches(':focus-visible')).toBe(true);
+		expect(getComputedStyle(card).outlineStyle).toBe('none');
+		expect(getComputedStyle(card).boxShadow).not.toBe('none');
 	});
 
 	it('hides both Close as paid triggers when denial.close is missing even if denial.update is granted', async () => {

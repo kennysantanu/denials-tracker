@@ -67,7 +67,7 @@
 </script>
 
 <div
-	class="s card border border-surface-200 p-4 focus:ring-2 focus:ring-primary-500 focus:outline-none"
+	class="s card border border-surface-200 p-4 outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
 	data-denial-id={denial.id}
 	tabindex="-1"
 >
