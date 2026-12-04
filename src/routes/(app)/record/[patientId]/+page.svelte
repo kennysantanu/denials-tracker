@@ -38,7 +38,6 @@
 	type DenialRow = Database['public']['Tables']['denials']['Row'];
 	let closingDenial = $state<DenialRow | null>(null);
 	let closeTriggerEl = $state<HTMLElement | null>(null);
-	// Pointer input until the next keyboard event. A mouse close must not paint the card ring.
 	let lastInputWasPointer = false;
 
 	function notePointerInput() {
@@ -178,7 +177,6 @@
 			filterServiceDates.length > 0
 	);
 
-	// Only show labels/insurances that exist on this patient's denials
 	let usedLabels = $derived(
 		[
 			...new Map(
@@ -363,7 +361,6 @@
 			{/if}
 		</div>
 
-		<!-- Patient Files Panel: only shown when files exist -->
 		{#if data.patientFiles.length > 0}
 			<div class="mt-4 border-t border-surface-200 pt-3">
 				<div class="flex flex-wrap items-center gap-1.5">
@@ -443,7 +440,6 @@
 		</div>
 	{/if}
 
-	<!-- Open Denials -->
 	<section class="mb-8">
 		<div class="mb-4 flex items-center justify-between">
 			{#if !showNewDenialForm}
@@ -607,7 +603,6 @@
 						</div>
 					</div>
 
-					<!-- Insurance Combobox -->
 					{#if data.allInsurances.length > 0}
 						<div class="mt-4">
 							<InsuranceCombobox insurances={data.allInsurances} />

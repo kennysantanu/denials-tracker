@@ -182,7 +182,6 @@
 		</div>
 	{/if}
 
-	<!-- Actions -->
 	<div class="flex gap-2 pt-2">
 		<button
 			type="submit"

@@ -114,7 +114,6 @@ export const load: PageServerLoad = async (event) => {
 		files: patientFilesResult.error
 	};
 
-	// Fetch file details for patient files
 	const pfRows = patientFilesResult.data ?? [];
 	let patientFiles: {
 		name: string;
@@ -173,7 +172,6 @@ export const load: PageServerLoad = async (event) => {
 		queryErrors.notes = notesResult.error;
 	}
 
-	// Group notes by denial_id
 	const notesByDenial = new Map<number, typeof allNotes>();
 	for (const note of allNotes) {
 		const list = notesByDenial.get(note.denial_id) ?? [];

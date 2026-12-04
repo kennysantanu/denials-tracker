@@ -300,7 +300,6 @@
 		</div>
 	{/if}
 
-	<!-- Notes section -->
 	<div class="mt-4 border-t border-surface-200 pt-3">
 		<DenialNoteList
 			notes={denial.notes ?? []}
