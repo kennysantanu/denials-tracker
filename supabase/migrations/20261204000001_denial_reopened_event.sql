@@ -1,6 +1,3 @@
--- Register the denial.reopened app event and the reopen audit event.
--- write_event raises Unknown event payload schema for an unregistered key.
--- event_payload_schema is revoked from service_role, so only a migration can insert these rows.
 INSERT INTO public.event_payload_schema (
   stream,
   event_key,
