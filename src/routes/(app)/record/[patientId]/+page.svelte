@@ -5,7 +5,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { toastSuccess, toastError } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
-	import { marked } from 'marked';
+	import { renderNoteMarkdown } from '$lib/renderNoteMarkdown';
 	import DenialCard from '$lib/components/denial/DenialCard.svelte';
 	import CloseDenialAsPaidModal from '$lib/components/denial/CloseDenialAsPaidModal.svelte';
 	import {
@@ -111,14 +111,9 @@
 		};
 	}
 
-	function renderPatientNote(text: string): string {
-		const raw = marked.parse(text);
-		if (typeof raw !== 'string') return '';
-		// Sanitize dangerous URL schemes (SSR-safe XSS prevention)
-		return raw.replace(/(href|src)="(javascript:|data:)[^"]*"/gi, '$1="#"');
-	}
-
-	let renderedPatientNote = $derived(data.patient.note ? renderPatientNote(data.patient.note) : '');
+	let renderedPatientNote = $derived(
+		data.patient.note ? renderNoteMarkdown(data.patient.note) : ''
+	);
 
 	function displayFileName(fileName: string): string {
 		// Path format: patients/{patientId}/{filename}
