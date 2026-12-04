@@ -267,7 +267,7 @@ test('enforces positive amount for stored zero, uses default note when blank, an
 	await page.goto(`/record/${testPatient.id}`);
 
 	await page.getByTitle('Actions', { exact: true }).click();
-	await page.locator('div.absolute').getByRole('button', { name: 'Close as paid' }).click();
+	await page.getByRole('menuitem', { name: 'Close as paid' }).click();
 
 	const dialog = page.getByRole('dialog');
 	const amountInput = dialog.getByLabel(/Amount paid/i);
