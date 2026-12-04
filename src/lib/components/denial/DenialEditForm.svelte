@@ -6,6 +6,7 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { formatDate } from '$lib/utils';
 	import { InsuranceCombobox, LabelPillSelect } from '$lib/components/ui';
+	import Loader2 from '@lucide/svelte/icons/loader-2';
 
 	type DenialRow = Database['public']['Tables']['denials']['Row'];
 	type InsuranceRow = Database['public']['Tables']['insurances']['Row'];
@@ -24,6 +25,7 @@
 	let currentInsuranceIds = $derived(denial.insurances?.map((i) => i.id) ?? []);
 	let currentLabelIds = $derived(denial.labels?.map((l) => l.id) ?? []);
 	let followUpDate = $state(untrack(() => toInputDate(denial.follow_up_date)));
+	let saving = $state(false);
 
 	function dateFromToday(days: number): string {
 		const d = new Date();
@@ -49,8 +51,14 @@
 	method="POST"
 	action="?/updateDenial"
 	class="space-y-4"
-	use:enhance={() => {
+	use:enhance={({ cancel }) => {
+		if (saving) {
+			cancel();
+			return;
+		}
+		saving = true;
 		return async ({ result, update }) => {
+			saving = false;
 			if (result.type === 'success') {
 				toastSuccess('Denial updated');
 				await invalidateAll();
@@ -176,7 +184,19 @@
 
 	<!-- Actions -->
 	<div class="flex gap-2 pt-2">
-		<button type="submit" class="btn preset-filled-primary-500">Save</button>
+		<button
+			type="submit"
+			class="btn inline-flex items-center gap-2 preset-filled-primary-500"
+			disabled={saving}
+			aria-busy={saving}
+		>
+			{#if saving}
+				<Loader2 class="h-4 w-4 animate-spin" aria-hidden="true" />
+				Saving…
+			{:else}
+				Save
+			{/if}
+		</button>
 		<button type="button" class="btn preset-outlined-surface-500" onclick={oncancel}>
 			Cancel
 		</button>

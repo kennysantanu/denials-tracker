@@ -19,6 +19,7 @@
 	import { Menu } from '@skeletonlabs/skeleton-svelte';
 	import X from '@lucide/svelte/icons/x';
 	import Plus from '@lucide/svelte/icons/plus';
+	import Loader2 from '@lucide/svelte/icons/loader-2';
 
 	let { data } = $props();
 
@@ -31,6 +32,7 @@
 
 	let showClosed = $state(false);
 	let showNewDenialForm = $state(false);
+	let creatingDenial = $state(false);
 	let newDenialFollowUpDate = $state('');
 
 	type DenialRow = Database['public']['Tables']['denials']['Row'];
@@ -486,8 +488,14 @@
 					method="POST"
 					action="?/createDenial"
 					enctype="multipart/form-data"
-					use:enhance={() => {
+					use:enhance={({ cancel }) => {
+						if (creatingDenial) {
+							cancel();
+							return;
+						}
+						creatingDenial = true;
 						return async ({ result, update }) => {
+							creatingDenial = false;
 							if (result.type === 'success') {
 								toastSuccess('Denial created');
 								showNewDenialForm = false;
@@ -634,7 +642,19 @@
 					</div>
 
 					<div class="mt-6 flex gap-2">
-						<button type="submit" class="btn preset-filled-primary-500"> Create Denial </button>
+						<button
+							type="submit"
+							class="btn inline-flex items-center gap-2 preset-filled-primary-500"
+							disabled={creatingDenial}
+							aria-busy={creatingDenial}
+						>
+							{#if creatingDenial}
+								<Loader2 class="h-4 w-4 animate-spin" aria-hidden="true" />
+								Creating…
+							{:else}
+								Create Denial
+							{/if}
+						</button>
 						<button
 							type="button"
 							class="btn preset-outlined-surface-500"

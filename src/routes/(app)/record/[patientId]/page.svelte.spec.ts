@@ -1,13 +1,32 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
+import type { SubmitFunction } from '@sveltejs/kit';
 import type { PageData } from './$types';
 import '../../../layout.css';
 
+const harness = vi.hoisted(() => ({
+	submitCount: 0
+}));
+
 vi.mock('$app/forms', () => ({
-	enhance: (form: HTMLFormElement) => {
-		const onSubmit = (event: Event) => {
+	enhance: (form: HTMLFormElement, submit?: SubmitFunction) => {
+		const onSubmit = async (event: SubmitEvent) => {
 			event.preventDefault();
+			let cancelled = false;
+			const formData = new FormData(form);
+			await submit?.({
+				action: new URL(form.action || 'http://localhost/?/createDenial'),
+				formData,
+				formElement: form,
+				controller: new AbortController(),
+				submitter: event.submitter,
+				cancel: () => {
+					cancelled = true;
+				}
+			});
+			if (cancelled) return;
+			harness.submitCount += 1;
 		};
 		form.addEventListener('submit', onSubmit);
 		return {
@@ -79,7 +98,11 @@ const closedDenial = {
 	]
 };
 
-function renderPage(data: { failedQueries: string[]; denials: unknown[] }) {
+function renderPage(data: {
+	failedQueries: string[];
+	denials: unknown[];
+	effectivePermissions?: Record<string, boolean>;
+}) {
 	render(RecordPage, {
 		data: {
 			patient,
@@ -87,7 +110,7 @@ function renderPage(data: { failedQueries: string[]; denials: unknown[] }) {
 			allInsurances: [],
 			allLabels: [],
 			patientFiles: [],
-			effectivePermissions: {},
+			effectivePermissions: data.effectivePermissions ?? {},
 			failedQueries: data.failedQueries
 		} as unknown as PageData
 	});
@@ -95,6 +118,7 @@ function renderPage(data: { failedQueries: string[]; denials: unknown[] }) {
 
 beforeEach(() => {
 	vi.mocked(invalidateAll).mockClear();
+	harness.submitCount = 0;
 });
 
 describe('Patient record page', () => {
@@ -173,5 +197,30 @@ describe('Patient record page', () => {
 		await expect.element(page.getByText("Couldn't load claims.")).not.toBeInTheDocument();
 		await expect.element(page.getByText("Couldn't load notes.")).not.toBeInTheDocument();
 		await expect.element(page.getByText('$100.00')).toBeInTheDocument();
+	});
+
+	it('counts the first create denial submit and cancels the second', async () => {
+		renderPage({
+			failedQueries: [],
+			denials: [],
+			effectivePermissions: { 'denial.create': true }
+		});
+
+		await page.getByRole('button', { name: 'New Denial' }).click();
+		const form = document.querySelector('form[action="?/createDenial"]') as HTMLFormElement;
+		expect(form).not.toBeNull();
+		form.noValidate = true;
+		form.requestSubmit();
+		form.requestSubmit();
+
+		await expect.poll(() => harness.submitCount).toBe(1);
+		const submitBtn = page.getByRole('button', { name: 'Creating…' });
+		await expect.element(submitBtn).toBeDisabled();
+		await expect.element(submitBtn).toHaveAttribute('aria-busy', 'true');
+		expect(form.querySelector('.animate-spin')).not.toBeNull();
+		const cancel = Array.from(form.querySelectorAll('button')).find(
+			(button) => button.textContent?.trim() === 'Cancel'
+		) as HTMLButtonElement;
+		expect(cancel.disabled).toBe(false);
 	});
 });
