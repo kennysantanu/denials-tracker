@@ -446,4 +446,64 @@ describe('DenialCard.svelte', () => {
 		expect(submitted).toBe(1);
 		confirmSpy.mockRestore();
 	});
+
+	it('shows Reopen first in the menu for a closed denial with denial.reopen and invokes onReopen', async () => {
+		const onReopen = vi.fn();
+		const closedDenial = { ...baseDenial, is_closed: true };
+		const { container } = render(DenialCard, {
+			denial: closedDenial as any,
+			effectivePermissions: { 'denial.reopen': true, 'denial.update': true },
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any,
+			onReopen
+		});
+
+		await page.getByTitle('Actions').click();
+		const menuLabels = Array.from(document.querySelectorAll('[role="menuitem"]')).map((item) =>
+			item.textContent?.trim()
+		);
+		expect(menuLabels[0]).toBe('Reopen');
+		expect(menuLabels).toContain('Edit');
+		expect(container.querySelector('button[aria-label="Reopen"]')).toBeNull();
+
+		const trigger = container.querySelector('button[title="Actions"]');
+		await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click();
+		await expect.poll(() => onReopen.mock.calls.length).toBe(1);
+		expect(onReopen).toHaveBeenCalledWith(closedDenial, trigger);
+	});
+
+	it('hides Reopen on an open denial even with denial.reopen', async () => {
+		render(DenialCard, {
+			denial: baseDenial as any,
+			effectivePermissions: { 'denial.reopen': true, 'denial.update': true },
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any,
+			onReopen: vi.fn()
+		});
+
+		await page.getByTitle('Actions').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Reopen', exact: true }))
+			.not.toBeInTheDocument();
+	});
+
+	it('hides Reopen on a closed denial without denial.reopen', async () => {
+		render(DenialCard, {
+			denial: { ...baseDenial, is_closed: true } as any,
+			effectivePermissions: { 'denial.update': true },
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any,
+			onReopen: vi.fn()
+		});
+
+		await page.getByTitle('Actions').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Reopen', exact: true }))
+			.not.toBeInTheDocument();
+	});
 });

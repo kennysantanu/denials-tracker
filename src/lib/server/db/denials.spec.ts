@@ -5,7 +5,8 @@ import {
 	createDenial,
 	updateDenial,
 	deleteDenial,
-	closeDenialAsPaid
+	closeDenialAsPaid,
+	reopenClosedDenial
 } from './denials';
 
 const mockDenial = {
@@ -327,5 +328,60 @@ describe('closeDenialAsPaid', () => {
 			p_ip_address: undefined,
 			p_user_agent: undefined
 		});
+	});
+});
+
+describe('reopenClosedDenial', () => {
+	function updateChain(result: { data: unknown; error: unknown }) {
+		const chain = {
+			update: vi.fn(),
+			eq: vi.fn(),
+			select: vi.fn().mockResolvedValue(result)
+		};
+		chain.update.mockReturnValue(chain);
+		chain.eq.mockReturnValue(chain);
+		return chain;
+	}
+
+	it('updates only a closed denial for that patient and sends is_closed false', async () => {
+		const row = { id: 7, paid_amount: 12.5 };
+		const chain = updateChain({ data: [row], error: null });
+		const rpc = vi.fn();
+		const from = vi.fn().mockReturnValue(chain);
+
+		const result = await reopenClosedDenial({ from, rpc } as any, { patientId: 10, denialId: 7 });
+
+		expect(result).toEqual({ data: row, error: null });
+		expect(from).toHaveBeenCalledTimes(1);
+		expect(from).toHaveBeenCalledWith('denials');
+		expect(chain.update).toHaveBeenCalledTimes(1);
+		expect(chain.update).toHaveBeenCalledWith({ is_closed: false });
+		expect(chain.eq).toHaveBeenCalledWith('id', 7);
+		expect(chain.eq).toHaveBeenCalledWith('patient_id', 10);
+		expect(chain.eq).toHaveBeenCalledWith('is_closed', true);
+		expect(chain.select).toHaveBeenCalledWith('id, paid_amount');
+		expect(rpc).not.toHaveBeenCalled();
+	});
+
+	it('returns null data when no closed denial matches', async () => {
+		const chain = updateChain({ data: [], error: null });
+		const result = await reopenClosedDenial({ from: vi.fn().mockReturnValue(chain) } as any, {
+			patientId: 10,
+			denialId: 7
+		});
+
+		expect(result).toEqual({ data: null, error: null });
+		expect(chain.update).toHaveBeenCalledWith({ is_closed: false });
+	});
+
+	it('returns the database error and no row when the update fails', async () => {
+		const mockError = { message: 'update error', code: '42501', details: '', hint: '' };
+		const chain = updateChain({ data: null, error: mockError });
+		const result = await reopenClosedDenial({ from: vi.fn().mockReturnValue(chain) } as any, {
+			patientId: 10,
+			denialId: 7
+		});
+
+		expect(result).toEqual({ data: null, error: mockError });
 	});
 });

@@ -4,7 +4,7 @@
 	import { toastSuccess, toastError } from '$lib/toast';
 	import { invalidateAll } from '$app/navigation';
 	import { formatDate } from '$lib/utils';
-	import { marked } from 'marked';
+	import { renderNoteMarkdown } from '$lib/renderNoteMarkdown';
 	import { NoteEditor } from '$lib/components/ui';
 	import { Menu } from '@skeletonlabs/skeleton-svelte';
 
@@ -32,19 +32,18 @@
 			.replace(/"/g, '&quot;');
 	}
 
+	function highlightOutsideTags(html: string, query: string): string {
+		const trimmed = query.trim();
+		if (!trimmed) return html;
+		const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		return html.replace(
+			new RegExp(`(?![^<]*>)(${escaped})`, 'gi'),
+			'<mark class="bg-yellow-200 rounded-sm not-italic">$1</mark>'
+		);
+	}
+
 	function renderNote(text: string, query: string, prefix: string): string {
-		const raw = marked.parse(text);
-		if (typeof raw !== 'string') return '';
-		// Sanitize dangerous URL schemes (SSR-safe XSS prevention)
-		let html = raw.replace(/(href|src)="(javascript:|data:)[^"]*"/gi, '$1="#"');
-		// Apply search highlight, tag-aware to avoid matching inside HTML attributes
-		if (query.trim()) {
-			const escaped = query.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-			html = html.replace(
-				new RegExp(`(?![^<]*>)(${escaped})`, 'gi'),
-				'<mark class="bg-yellow-200 rounded-sm not-italic">$1</mark>'
-			);
-		}
+		let html = highlightOutsideTags(renderNoteMarkdown(text), query);
 		// Inject prefix inside the first <p> so date/user and note text are truly inline
 		if (prefix) {
 			html = html.replace(/^<p>/, `<p>${prefix}`);

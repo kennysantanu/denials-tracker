@@ -1,4 +1,6 @@
-import type { SupabaseClient, PostgrestError } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type PostgrestError } from '@supabase/supabase-js';
+import { env } from '$env/dynamic/private';
+import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import type { Database } from '$lib/supabase';
 
 type DenialsRow = Database['public']['Tables']['denials']['Row'];
@@ -196,4 +198,43 @@ export async function closeDenialAsPaid(
 		data: (data as CloseDenialAsPaidRpcResult | null) ?? null,
 		error: null
 	};
+}
+
+export function getDenialReopenClient(): SupabaseClient<Database> {
+	const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+	if (!serviceRoleKey) {
+		throw new Error(
+			'Missing required environment variable SUPABASE_SERVICE_ROLE_KEY for denial reopen'
+		);
+	}
+
+	return createClient<Database>(getServerSupabaseUrl(), serviceRoleKey, {
+		auth: {
+			persistSession: false,
+			autoRefreshToken: false,
+			detectSessionInUrl: false
+		}
+	});
+}
+
+export async function reopenClosedDenial(
+	supabase: SupabaseClient<Database>,
+	params: { patientId: number; denialId: number }
+): Promise<{
+	data: Pick<DenialsRow, 'id' | 'paid_amount'> | null;
+	error: PostgrestError | null;
+}> {
+	const { data, error } = await supabase
+		.from('denials')
+		.update({ is_closed: false })
+		.eq('id', params.denialId)
+		.eq('patient_id', params.patientId)
+		.eq('is_closed', true)
+		.select('id, paid_amount');
+
+	if (error) {
+		return { data: null, error };
+	}
+
+	return { data: data?.[0] ?? null, error: null };
 }

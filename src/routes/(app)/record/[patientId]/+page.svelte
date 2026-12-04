@@ -5,9 +5,10 @@
 	import { invalidateAll } from '$app/navigation';
 	import { toastSuccess, toastError } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
-	import { marked } from 'marked';
+	import { renderNoteMarkdown } from '$lib/renderNoteMarkdown';
 	import DenialCard from '$lib/components/denial/DenialCard.svelte';
 	import CloseDenialAsPaidModal from '$lib/components/denial/CloseDenialAsPaidModal.svelte';
+	import ReopenDenialModal from '$lib/components/denial/ReopenDenialModal.svelte';
 	import {
 		InsuranceCombobox,
 		LabelPillSelect,
@@ -38,6 +39,8 @@
 	type DenialRow = Database['public']['Tables']['denials']['Row'];
 	let closingDenial = $state<DenialRow | null>(null);
 	let closeTriggerEl = $state<HTMLElement | null>(null);
+	let reopeningDenial = $state<DenialRow | null>(null);
+	let reopenTriggerEl = $state<HTMLElement | null>(null);
 	let lastInputWasPointer = false;
 
 	function notePointerInput() {
@@ -81,6 +84,29 @@
 		if (closedElement) focusClosedDenialCard(closedElement);
 	}
 
+	function openReopenModal(denial: DenialRow, trigger?: HTMLElement | null) {
+		reopeningDenial = denial;
+		reopenTriggerEl = trigger ?? null;
+	}
+
+	function dismissReopenModal() {
+		const trigger = reopenTriggerEl;
+		reopeningDenial = null;
+		reopenTriggerEl = null;
+		if (trigger?.isConnected) {
+			trigger.focus();
+		}
+	}
+
+	async function handleReopenSuccess(denialId: number) {
+		reopeningDenial = null;
+		reopenTriggerEl = null;
+		await invalidateAll();
+		await tick();
+		const reopenedElement = document.querySelector<HTMLElement>(`[data-denial-id="${denialId}"]`);
+		if (reopenedElement) focusClosedDenialCard(reopenedElement);
+	}
+
 	function dateFromToday(days: number): string {
 		const d = new Date();
 		d.setDate(d.getDate() + days);
@@ -113,14 +139,9 @@
 		};
 	}
 
-	function renderPatientNote(text: string): string {
-		const raw = marked.parse(text);
-		if (typeof raw !== 'string') return '';
-		// Sanitize dangerous URL schemes (SSR-safe XSS prevention)
-		return raw.replace(/(href|src)="(javascript:|data:)[^"]*"/gi, '$1="#"');
-	}
-
-	let renderedPatientNote = $derived(data.patient.note ? renderPatientNote(data.patient.note) : '');
+	let renderedPatientNote = $derived(
+		data.patient.note ? renderNoteMarkdown(data.patient.note) : ''
+	);
 
 	function displayFileName(fileName: string): string {
 		// Path format: patients/{patientId}/{filename}
@@ -688,6 +709,7 @@
 						{searchQuery}
 						{notesFailed}
 						onCloseAsPaid={openCloseAsPaidModal}
+						onReopen={openReopenModal}
 					/>
 				{/each}
 			</div>
@@ -738,6 +760,7 @@
 						effectivePermissions={data.effectivePermissions}
 						{searchQuery}
 						{notesFailed}
+						onReopen={openReopenModal}
 					/>
 				{/each}
 			</div>
@@ -754,5 +777,13 @@
 		denial={closingDenial}
 		onclose={dismissCloseAsPaidModal}
 		onsuccess={handleCloseAsPaidSuccess}
+	/>
+{/if}
+
+{#if reopeningDenial}
+	<ReopenDenialModal
+		denial={reopeningDenial}
+		onclose={dismissReopenModal}
+		onsuccess={handleReopenSuccess}
 	/>
 {/if}

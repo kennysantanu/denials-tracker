@@ -68,7 +68,7 @@ beforeEach(() => {
 });
 
 describe('DenialEditForm.svelte', () => {
-	it('keeps the Closed checkbox and cancels a second save while the first is in flight', async () => {
+	it('has no Closed checkbox and cancels a second save while the first is in flight', async () => {
 		const { container } = render(DenialEditForm, {
 			denial: denial as any,
 			insurances: [],
@@ -77,7 +77,9 @@ describe('DenialEditForm.svelte', () => {
 			oncancel: vi.fn()
 		});
 
-		await expect.element(page.getByRole('checkbox', { name: 'Closed' })).toBeInTheDocument();
+		await expect
+			.element(page.getByRole('checkbox', { name: 'Closed' }))
+			.not.toBeInTheDocument();
 		await expect.element(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
 
 		const form = container.querySelector('form') as HTMLFormElement;

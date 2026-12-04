@@ -35,6 +35,7 @@
 		searchQuery?: string;
 		notesFailed?: boolean;
 		onCloseAsPaid?: (denial: DenialRow, trigger?: HTMLElement | null) => void;
+		onReopen?: (denial: DenialRow, trigger?: HTMLElement | null) => void;
 	}
 
 	let {
@@ -45,7 +46,8 @@
 		labels,
 		searchQuery = '',
 		notesFailed = false,
-		onCloseAsPaid
+		onCloseAsPaid,
+		onReopen
 	}: Props = $props();
 
 	let editing = $state(false);
@@ -54,8 +56,10 @@
 	let kebabButton = $state<HTMLButtonElement | null>(null);
 	let deleteForm = $state<HTMLFormElement | null>(null);
 	let canCloseAsPaid = $derived(!denial.is_closed && !!effectivePermissions['denial.close']);
+	let canReopen = $derived(denial.is_closed && !!effectivePermissions['denial.reopen']);
 	let canShowMenu = $derived(
-		canCloseAsPaid ||
+		canReopen ||
+			canCloseAsPaid ||
 			effectivePermissions['denial.update'] ||
 			effectivePermissions['denial.delete'] ||
 			effectivePermissions['denial.create']
@@ -72,6 +76,9 @@
 		switch (value) {
 			case 'close-as-paid':
 				setTimeout(() => onCloseAsPaid?.(denial, kebabButton), 0);
+				break;
+			case 'reopen':
+				setTimeout(() => onReopen?.(denial, kebabButton), 0);
 				break;
 			case 'edit':
 				editing = true;
@@ -257,6 +264,14 @@
 								</Menu.Trigger>
 								<Menu.Positioner class="z-50">
 									<Menu.Content class="min-w-40 border border-surface-200 bg-white py-1 shadow-lg">
+										{#if canReopen}
+											<Menu.Item
+												value="reopen"
+												class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+											>
+												Reopen
+											</Menu.Item>
+										{/if}
 										{#if canCloseAsPaid}
 											<Menu.Item
 												value="close-as-paid"

@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { renderNoteMarkdown } from './renderNoteMarkdown';
+
+function hrefs(html: string): string[] {
+	return [...html.matchAll(/href\s*=\s*["']([^"']*)["']/gi)].map((match) => match[1]);
+}
+
+function expectNoActiveHtml(html: string) {
+	const lower = html.toLowerCase();
+	expect(lower).not.toContain('<script');
+	expect(lower).not.toContain('<iframe');
+	expect(lower).not.toContain('<style');
+	expect(lower).not.toContain('<svg');
+	expect(lower).not.toContain('<img');
+	expect(lower).not.toContain('onerror');
+	expect(lower).not.toContain('onload');
+	expect(lower).not.toContain('onclick');
+	expect(lower).not.toContain('style=');
+	for (const href of hrefs(html)) {
+		expect(href).toMatch(/^(https?:|mailto:)/i);
+	}
+	for (const anchor of html.match(/<a\b[^>]*>/gi) ?? []) {
+		expect(anchor).toContain('rel="noopener noreferrer"');
+	}
+}
+
+describe('renderNoteMarkdown', () => {
+	it.each([
+		['script tag', '<script>alert(1)</script>'],
+		['script tag with capital letters', '<ScRiPt>alert(1)</ScRiPt>'],
+		['img onerror', '<img src=x onerror=alert(1)>'],
+		['img onerror with quoted attributes', '<img src="x" onerror="alert(1)">'],
+		['svg onload', '<svg onload=alert(1)></svg>'],
+		['javascript link', '[click](javascript:alert(1))'],
+		['javascript link with mixed case', '[click](JAVASCRIPT:alert(1))'],
+		['single-quoted javascript href', `<a href='javascript:alert(1)'>x</a>`],
+		['entity-encoded javascript scheme', '<a href="&#106;avascript:alert(1)">x</a>'],
+		['entity-encoded javascript letters', '<a href="java&#115;cript:alert(1)">x</a>'],
+		['entity-encoded colon', '<a href="javascript&#58;alert(1)">x</a>'],
+		['hex-encoded javascript scheme', '<a href="&#x6A;avascript:alert(1)">x</a>'],
+		['data url', '<a href="data:text/html,hi">x</a>'],
+		['iframe', '<iframe src="https://evil.test"></iframe>'],
+		['style tag', '<style>body{background:red}</style>'],
+		['style attribute', '<div style="background:url(javascript:alert(1))">x</div>'],
+		['click handler', '<p onclick="alert(1)">hi</p>'],
+		[
+			'handler on an otherwise safe link',
+			'<a href="https://example.com" onclick="alert(1)">ok</a>'
+		],
+		['protocol-relative link', '[rel](//evil.test)']
+	])('strips %s', (_name, markdown) => {
+		expectNoActiveHtml(renderNoteMarkdown(markdown));
+	});
+
+	it('renders emphasis, lists, and code', () => {
+		const html = renderNoteMarkdown('**bold** and *em*\n\n- a\n- b\n\n`inline`\n\n```\nblock\n```');
+
+		expect(html).toContain('<strong>bold</strong>');
+		expect(html).toContain('<em>em</em>');
+		expect(html).toContain('<ul>');
+		expect(html).toContain('<li>a</li>');
+		expect(html).toContain('<li>b</li>');
+		expect(html).toContain('<code>inline</code>');
+		expect(html).toContain('<pre><code>block');
+	});
+
+	it('keeps headings and quotes', () => {
+		const html = renderNoteMarkdown('# Title\n\n> quote');
+
+		expect(html).toContain('<h1>Title</h1>');
+		expect(html).toContain('<blockquote>');
+		expect(html).toContain('<p>quote</p>');
+	});
+
+	it('keeps http and mailto links and sets rel', () => {
+		const https = renderNoteMarkdown('[site](https://example.com)');
+		const http = renderNoteMarkdown('[site](http://example.com)');
+		const mailto = renderNoteMarkdown('[mail](mailto:a@b.co)');
+
+		expect(https).toContain('href="https://example.com"');
+		expect(http).toContain('href="http://example.com"');
+		expect(mailto).toContain('href="mailto:a@b.co"');
+		expectNoActiveHtml(https);
+		expectNoActiveHtml(http);
+		expectNoActiveHtml(mailto);
+	});
+});

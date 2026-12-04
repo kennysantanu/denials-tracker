@@ -8,8 +8,11 @@ import {
 	createDenial,
 	updateDenial,
 	deleteDenial,
-	closeDenialAsPaid
+	closeDenialAsPaid,
+	getDenialReopenClient,
+	reopenClosedDenial
 } from '$lib/server/db/denials';
+import { parseReopenReason } from '$lib/denial/reopenReason';
 import { createNote, deleteNote, updateNote } from '$lib/server/db/notes';
 import { getInsurances, updateInsurance } from '$lib/server/db/insurances';
 import { getLabels } from '$lib/server/db/labels';
@@ -421,7 +424,6 @@ export const actions: Actions = {
 			? parseFloat(formData.get('paid_amount') as string)
 			: null;
 		const followUpDate = (formData.get('follow_up_date') as string) || null;
-		const isClosed = formData.get('is_closed') === 'true';
 
 		const insuranceIds = formData
 			.getAll('insurance_ids')
@@ -432,7 +434,7 @@ export const actions: Actions = {
 			.map(Number)
 			.filter((n) => !isNaN(n));
 
-		const { error: updateError } = await updateDenial(
+		const { data: denial, error: updateError } = await updateDenial(
 			locals.supabase,
 			denialId,
 			{
@@ -440,28 +442,27 @@ export const actions: Actions = {
 				service_end_date: serviceEndDate,
 				billed_amount: billedAmount,
 				paid_amount: paidAmount,
-				follow_up_date: followUpDate,
-				is_closed: isClosed
+				follow_up_date: followUpDate
 			},
 			insuranceIds,
 			labelIds
 		);
 
-		if (updateError) {
-			return fail(400, { error: updateError.message });
+		if (updateError || !denial) {
+			return fail(400, { error: updateError?.message ?? 'Failed to update denial' });
 		}
 
 		const eventContext = buildEventContext(locals, user.id);
 		logAudit(eventContext, 'update', 'denial', String(denialId));
 		logAppEvent(eventContext, {
-			eventName: isClosed ? 'denial.closed' : 'denial.updated',
+			eventName: 'denial.updated',
 			featureArea: 'denial',
 			outcome: 'success',
 			permissionKey: 'denial.update',
 			resourceType: 'denial',
 			resourceId: String(denialId),
 			subjectDenialId: denialId,
-			metadata: { is_closed: isClosed }
+			metadata: { is_closed: denial.is_closed }
 		});
 
 		return { success: true };
@@ -638,6 +639,122 @@ export const actions: Actions = {
 				}
 			}
 		);
+
+		return { success: true, denialId };
+	},
+
+	reopenDenial: async (event) => {
+		const { locals, params, request } = event;
+		const user = await locals.getUser();
+		if (!user) redirect(303, '/signin');
+
+		const patientId = parsePositiveInt(params.patientId);
+		if (!patientId) {
+			return fail(400, { code: 'invalid_patient_id', error: 'Invalid patient ID.' });
+		}
+
+		const formData = await request.formData();
+		const denialId = parsePositiveInt(formData.get('id'));
+
+		const authzResult = await requirePermission(event, 'denial.reopen', {
+			resourceType: 'denial',
+			resourceId: denialId ? String(denialId) : undefined,
+			subjectPatientId: patientId,
+			subjectDenialId: denialId ?? undefined
+		});
+
+		if (!denialId) {
+			return fail(400, { code: 'invalid_denial_id', error: 'Invalid denial ID.' });
+		}
+
+		const parsedReason = parseReopenReason(formData.get('reason'));
+		if (!parsedReason.ok) {
+			return fail(400, { code: 'invalid_reason', error: parsedReason.error });
+		}
+		const reason = parsedReason.reason;
+
+		let serviceClient: ReturnType<typeof getDenialReopenClient>;
+		try {
+			serviceClient = getDenialReopenClient();
+		} catch (caught) {
+			console.error(
+				'[denial] reopen client unavailable:',
+				caught instanceof Error ? caught.message : 'unknown'
+			);
+			return fail(500, { error: 'Could not reopen denial. Please try again.' });
+		}
+
+		const { data: reopened, error: reopenError } = await reopenClosedDenial(serviceClient, {
+			patientId,
+			denialId
+		});
+
+		if (reopenError) {
+			console.error('[denial] reopen failed:', reopenError.code ?? 'unknown');
+			return fail(500, { error: 'Could not reopen denial. Please try again.' });
+		}
+
+		if (!reopened) {
+			const { data: existing, error: lookupError } = await serviceClient
+				.from('denials')
+				.select('id, is_closed')
+				.eq('id', denialId)
+				.eq('patient_id', patientId)
+				.maybeSingle();
+
+			if (lookupError) {
+				console.error('[denial] reopen lookup failed:', lookupError.code ?? 'unknown');
+				return fail(500, { error: 'Could not reopen denial. Please try again.' });
+			}
+
+			if (!existing) {
+				return fail(404, {
+					code: 'denial_not_found',
+					error: 'Denial not found for this patient.'
+				});
+			}
+
+			if (!existing.is_closed) {
+				return fail(409, {
+					code: 'already_open',
+					error: 'This denial is already open'
+				});
+			}
+
+			return fail(500, { error: 'Could not reopen denial. Please try again.' });
+		}
+
+		const { error: noteError } = await createNote(serviceClient, {
+			denial_id: denialId,
+			note: reason,
+			created_by: user.id
+		});
+
+		const eventContext = buildEventContext(locals, user.id);
+		logAudit(eventContext, 'reopen', 'denial', String(denialId), {
+			endpoint: '/record/[patientId]?/reopenDenial'
+		});
+		logAppEvent(eventContext, {
+			eventName: 'denial.reopened',
+			featureArea: 'denial',
+			outcome: 'success',
+			actorRoleIds: authzResult.roleIds,
+			permissionKey: 'denial.reopen',
+			permissionSource: authzResult.permissionSource,
+			resourceType: 'denial',
+			resourceId: String(denialId),
+			subjectPatientId: patientId,
+			subjectDenialId: denialId,
+			metadata: { reason }
+		});
+
+		if (noteError) {
+			console.error('[denial] reopen note insert failed:', noteError);
+			return fail(500, {
+				code: 'note_failed',
+				error: 'Denial was reopened but the reason could not be saved.'
+			});
+		}
 
 		return { success: true, denialId };
 	},
