@@ -33,6 +33,7 @@
 		insurances: InsuranceRow[];
 		labels: LabelRow[];
 		searchQuery?: string;
+		notesFailed?: boolean;
 		onCloseAsPaid?: (denial: DenialRow, trigger?: HTMLElement | null) => void;
 	}
 
@@ -43,6 +44,7 @@
 		insurances,
 		labels,
 		searchQuery = '',
+		notesFailed = false,
 		onCloseAsPaid
 	}: Props = $props();
 
@@ -306,6 +308,7 @@
 			{effectivePermissions}
 			{patientId}
 			{searchQuery}
+			{notesFailed}
 		/>
 	</div>
 </div>

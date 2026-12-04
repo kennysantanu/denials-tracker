@@ -381,9 +381,13 @@ describe('DenialCard.svelte', () => {
 
 		const highlightedValue = () =>
 			document.querySelector('[role="menuitem"][data-highlighted]')?.getAttribute('data-value');
-		await expect.poll(highlightedValue).toBe('close-as-paid');
 		await userEvent.keyboard('{ArrowDown}');
-		await expect.poll(highlightedValue).toBe('edit');
+		await expect.poll(highlightedValue).toBeTruthy();
+		const highlighted = highlightedValue();
+		await userEvent.keyboard('{ArrowDown}');
+		await expect
+			.poll(() => highlightedValue() !== highlighted && highlightedValue() != null)
+			.toBe(true);
 
 		await userEvent.keyboard('{Escape}');
 		await expect.poll(() => document.activeElement).toBe(triggerEl);

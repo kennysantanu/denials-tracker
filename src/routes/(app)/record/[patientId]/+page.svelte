@@ -15,6 +15,7 @@
 		MultiSelectDropdown
 	} from '$lib/components/ui';
 	import { updateChatContext } from '$lib/stores/chatContext.svelte';
+	import type { SecondaryQueryName } from '$lib/recordPageLoad';
 	import { Menu } from '@skeletonlabs/skeleton-svelte';
 	import X from '@lucide/svelte/icons/x';
 	import Plus from '@lucide/svelte/icons/plus';
@@ -150,6 +151,24 @@
 
 	let filteredOpenDenials = $derived(openDenials.filter(matchesDenial));
 	let filteredClosedDenials = $derived(closedDenials.filter(matchesDenial));
+	let failedQueries = $derived((data.failedQueries ?? []) as SecondaryQueryName[]);
+	let claimsFailed = $derived(failedQueries.includes('denials'));
+	let notesFailed = $derived(failedQueries.includes('notes'));
+	const secondaryLoadLabels = {
+		insurances: 'insurers',
+		labels: 'labels',
+		files: 'files'
+	} as const;
+	let secondaryLoadFailures = $derived(
+		(['insurances', 'labels', 'files'] as const).filter((name) => failedQueries.includes(name))
+	);
+	let secondaryLoadMessage = $derived.by(() => {
+		const words = secondaryLoadFailures.map((name) => secondaryLoadLabels[name]);
+		if (words.length === 0) return '';
+		if (words.length === 1) return `Couldn't load ${words[0]}.`;
+		if (words.length === 2) return `Couldn't load ${words[0]} and ${words[1]}.`;
+		return `Couldn't load ${words[0]}, ${words[1]}, and ${words[2]}.`;
+	});
 	let isFiltering = $derived(
 		searchQuery.trim().length > 0 ||
 			filterLabelIds.length > 0 ||
@@ -392,6 +411,7 @@
 		<input
 			type="search"
 			placeholder="Search notes…"
+			aria-label="Search notes"
 			bind:value={searchQuery}
 			class="input min-w-24 flex-1 self-stretch hover:ring-surface-500"
 		/>
@@ -411,6 +431,15 @@
 			</button>
 		{/if}
 	</div>
+
+	{#if secondaryLoadFailures.length > 0}
+		<div role="alert" class="mb-4 flex flex-wrap items-center gap-3">
+			<p class="text-surface-700">{secondaryLoadMessage}</p>
+			<button type="button" class="btn preset-outlined-surface-500" onclick={() => invalidateAll()}>
+				Retry
+			</button>
+		</div>
+	{/if}
 
 	<!-- Open Denials -->
 	<section class="mb-8">
@@ -631,7 +660,18 @@
 			</h2>
 		{/if}
 
-		{#if filteredOpenDenials.length > 0}
+		{#if claimsFailed}
+			<div role="alert" class="flex flex-wrap items-center gap-3">
+				<p class="text-surface-700">Couldn't load claims.</p>
+				<button
+					type="button"
+					class="btn preset-outlined-surface-500"
+					onclick={() => invalidateAll()}
+				>
+					Retry
+				</button>
+			</div>
+		{:else if filteredOpenDenials.length > 0}
 			<div class="space-y-4">
 				{#each filteredOpenDenials as denial (denial.id)}
 					<DenialCard
@@ -641,6 +681,7 @@
 						labels={data.allLabels}
 						effectivePermissions={data.effectivePermissions}
 						{searchQuery}
+						{notesFailed}
 						onCloseAsPaid={openCloseAsPaidModal}
 					/>
 				{/each}
@@ -670,7 +711,18 @@
 			{/if}
 		</button>
 
-		{#if showClosed && closedDenials.length > 0}
+		{#if showClosed && claimsFailed}
+			<div role="alert" class="flex flex-wrap items-center gap-3">
+				<p class="text-surface-700">Couldn't load claims.</p>
+				<button
+					type="button"
+					class="btn preset-outlined-surface-500"
+					onclick={() => invalidateAll()}
+				>
+					Retry
+				</button>
+			</div>
+		{:else if showClosed && filteredClosedDenials.length > 0}
 			<div class="space-y-4">
 				{#each filteredClosedDenials as denial (denial.id)}
 					<DenialCard
@@ -680,9 +732,12 @@
 						labels={data.allLabels}
 						effectivePermissions={data.effectivePermissions}
 						{searchQuery}
+						{notesFailed}
 					/>
 				{/each}
 			</div>
+		{:else if showClosed && isFiltering && closedDenials.length > 0}
+			<p class="text-surface-500">No closed claims match your filters.</p>
 		{:else if showClosed}
 			<p class="text-surface-500">No closed claims.</p>
 		{/if}

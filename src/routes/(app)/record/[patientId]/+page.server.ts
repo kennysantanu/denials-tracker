@@ -23,6 +23,7 @@ import { logAudit } from '$lib/server/audit';
 import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 import { logAppEvent } from '$lib/server/appEvents';
+import { failedSecondaryQueries, type SecondaryQueryName } from '$lib/recordPageLoad';
 
 const MAX_PAID_AMOUNT = 999_999_999_999.99;
 
@@ -106,6 +107,13 @@ export const load: PageServerLoad = async (event) => {
 	const allInsurances = insurancesResult.data ?? [];
 	const allLabels = labelsResult.data ?? [];
 
+	const queryErrors: Partial<Record<SecondaryQueryName, unknown>> = {
+		denials: denialsResult.error,
+		insurances: insurancesResult.error,
+		labels: labelsResult.error,
+		files: patientFilesResult.error
+	};
+
 	// Fetch file details for patient files
 	const pfRows = patientFilesResult.data ?? [];
 	let patientFiles: {
@@ -116,10 +124,11 @@ export const load: PageServerLoad = async (event) => {
 	}[] = [];
 	if (pfRows.length > 0) {
 		const fileNames = pfRows.map((pf) => pf.file_name);
-		const { data: filesData } = await supabase
+		const { data: filesData, error: filesError } = await supabase
 			.from('files')
 			.select('name, size, mimetype, created_at')
 			.in('name', fileNames);
+		if (filesError != null) queryErrors.files = queryErrors.files ?? filesError;
 
 		const filesMap = new Map((filesData ?? []).map((f) => [f.name, f]));
 		patientFiles = pfRows.map((pf) => {
@@ -159,6 +168,9 @@ export const load: PageServerLoad = async (event) => {
 		denialInsurances = insResult.data ?? [];
 		denialLabels = lblResult.data ?? [];
 		allNotes = notesResult.data ?? [];
+		if (insResult.error != null) queryErrors.insurances = queryErrors.insurances ?? insResult.error;
+		if (lblResult.error != null) queryErrors.labels = queryErrors.labels ?? lblResult.error;
+		queryErrors.notes = notesResult.error;
 	}
 
 	// Group notes by denial_id
@@ -191,7 +203,8 @@ export const load: PageServerLoad = async (event) => {
 		denials: denialsWithRelations,
 		allInsurances,
 		allLabels,
-		patientFiles
+		patientFiles,
+		failedQueries: failedSecondaryQueries(queryErrors)
 	};
 };
 
