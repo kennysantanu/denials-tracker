@@ -6,6 +6,7 @@
 	import { formatDate } from '$lib/utils';
 	import { marked } from 'marked';
 	import { NoteEditor } from '$lib/components/ui';
+	import { Menu } from '@skeletonlabs/skeleton-svelte';
 
 	type FileRow = Database['public']['Tables']['files']['Row'];
 
@@ -62,9 +63,9 @@
 
 	let renderedNote = $derived(renderNote(note.note, searchQuery, notePrefix));
 
-	let menuOpen = $state(false);
 	let editing = $state(false);
 	let editText = $state('');
+	let deleteForm = $state<HTMLFormElement | null>(null);
 
 	let attachedFiles = $derived(
 		(note.notes_files ?? []).filter((nf) => nf.files).map((nf) => nf.files!)
@@ -72,14 +73,20 @@
 
 	let noteEditor = $state<ReturnType<typeof NoteEditor>>();
 
-	function toggleMenu() {
-		menuOpen = !menuOpen;
-	}
-
 	function startEdit() {
 		editText = note.note;
 		editing = true;
-		menuOpen = false;
+	}
+
+	function selectNoteAction(value: string) {
+		switch (value) {
+			case 'edit':
+				startEdit();
+				break;
+			case 'delete':
+				deleteForm?.requestSubmit();
+				break;
+		}
 	}
 
 	function cancelEdit() {
@@ -150,63 +157,70 @@
 			</div>
 
 			{#if effectivePermissions['note.update'] || effectivePermissions['note.delete']}
-				<div class="relative">
-					<button
-						type="button"
-						class="btn hover:bg-surface-200-800"
-						title="Note actions"
-						onclick={toggleMenu}
+				{#if effectivePermissions['note.delete']}
+					<form
+						bind:this={deleteForm}
+						method="POST"
+						action="?/deleteNote"
+						class="hidden"
+						use:enhance={() => {
+							return async ({ result }) => {
+								if (result.type === 'success') {
+									toastSuccess('Note deleted');
+									await invalidateAll();
+								} else if (result.type === 'failure') {
+									toastError(
+										'Error',
+										(result.data as Record<string, string>)?.error || 'Delete failed'
+									);
+								} else if (result.type === 'error') {
+									toastError('Something went wrong');
+								}
+							};
+						}}
 					>
-						⋮
-					</button>
-
-					{#if menuOpen}
-						<!-- svelte-ignore a11y_no_static_element_interactions -->
-						<div
-							class="absolute right-0 z-10 mt-1 min-w-32 card border border-surface-200 bg-white py-1 shadow-lg"
-							onmouseleave={() => (menuOpen = false)}
-						>
-							{#if effectivePermissions['note.update']}
+						<input type="hidden" name="id" value={note.id} />
+						<button type="submit" class="hidden" tabindex="-1">Delete note</button>
+					</form>
+				{/if}
+				<div class="relative">
+					<Menu
+						onSelect={(details) => selectNoteAction(details.value)}
+						positioning={{ placement: 'bottom-end' }}
+					>
+						<Menu.Trigger>
+							{#snippet element(attributes)}
 								<button
-									type="button"
-									class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
-									onclick={startEdit}
+									{...attributes}
+									class="btn hover:bg-surface-200-800"
+									title="Note actions"
+									aria-label="Note actions"
 								>
-									Edit
+									⋮
 								</button>
-							{/if}
-							{#if effectivePermissions['note.delete']}
-								<form
-									method="POST"
-									action="?/deleteNote"
-									use:enhance={() => {
-										menuOpen = false;
-										return async ({ result }) => {
-											if (result.type === 'success') {
-												toastSuccess('Note deleted');
-												await invalidateAll();
-											} else if (result.type === 'failure') {
-												toastError(
-													'Error',
-													(result.data as Record<string, string>)?.error || 'Delete failed'
-												);
-											} else if (result.type === 'error') {
-												toastError('Something went wrong');
-											}
-										};
-									}}
-								>
-									<input type="hidden" name="id" value={note.id} />
-									<button
-										type="submit"
+							{/snippet}
+						</Menu.Trigger>
+						<Menu.Positioner class="z-50">
+							<Menu.Content class="min-w-32 card border border-surface-200 bg-white py-1 shadow-lg">
+								{#if effectivePermissions['note.update']}
+									<Menu.Item
+										value="edit"
+										class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+									>
+										Edit
+									</Menu.Item>
+								{/if}
+								{#if effectivePermissions['note.delete']}
+									<Menu.Item
+										value="delete"
 										class="w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-surface-100"
 									>
 										Delete
-									</button>
-								</form>
-							{/if}
-						</div>
-					{/if}
+									</Menu.Item>
+								{/if}
+							</Menu.Content>
+						</Menu.Positioner>
+					</Menu>
 				</div>
 			{/if}
 		</div>

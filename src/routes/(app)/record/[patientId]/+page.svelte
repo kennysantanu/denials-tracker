@@ -15,6 +15,7 @@
 		MultiSelectDropdown
 	} from '$lib/components/ui';
 	import { updateChatContext } from '$lib/stores/chatContext.svelte';
+	import { Menu } from '@skeletonlabs/skeleton-svelte';
 	import X from '@lucide/svelte/icons/x';
 	import Plus from '@lucide/svelte/icons/plus';
 
@@ -95,7 +96,6 @@
 
 	let noteEditor = $state<ReturnType<typeof NoteEditor>>();
 	let patientNoteEditor = $state<ReturnType<typeof NoteEditor>>();
-	let patientMenuOpen = $state(false);
 
 	function autoresize(node: HTMLTextAreaElement) {
 		function resize() {
@@ -304,36 +304,40 @@
 				{/if}
 			</div>
 
-			<!-- Kebab menu -->
 			{#if data.effectivePermissions['patient.update'] || data.effectivePermissions['file.upload'] || data.effectivePermissions['file.delete']}
 				<div class="relative shrink-0">
-					<button
-						type="button"
-						class="btn hover:bg-surface-200-800"
-						title="Patient actions"
-						onclick={() => (patientMenuOpen = !patientMenuOpen)}
+					<Menu
+						onSelect={() => {
+							noteText = data.patient.note ?? '';
+							editingNote = true;
+						}}
+						positioning={{ placement: 'bottom-end' }}
 					>
-						⋮
-					</button>
-					{#if patientMenuOpen}
-						<!-- svelte-ignore a11y_no_static_element_interactions -->
-						<div
-							class="absolute right-0 z-10 mt-1 min-w-36 rounded-container border border-surface-200 bg-white py-1 shadow-lg"
-							onmouseleave={() => (patientMenuOpen = false)}
-						>
-							<button
-								type="button"
-								class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
-								onclick={() => {
-									noteText = data.patient.note ?? '';
-									editingNote = true;
-									patientMenuOpen = false;
-								}}
+						<Menu.Trigger>
+							{#snippet element(attributes)}
+								<button
+									{...attributes}
+									class="btn hover:bg-surface-200-800"
+									title="Patient actions"
+									aria-label="Patient actions"
+								>
+									⋮
+								</button>
+							{/snippet}
+						</Menu.Trigger>
+						<Menu.Positioner class="z-50">
+							<Menu.Content
+								class="min-w-36 rounded-container border border-surface-200 bg-white py-1 shadow-lg"
 							>
-								Edit
-							</button>
-						</div>
-					{/if}
+								<Menu.Item
+									value="edit"
+									class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+								>
+									Edit
+								</Menu.Item>
+							</Menu.Content>
+						</Menu.Positioner>
+					</Menu>
 				</div>
 			{/if}
 		</div>

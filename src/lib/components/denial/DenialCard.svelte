@@ -8,6 +8,7 @@
 	import DenialCopyModal from './DenialCopyModal.svelte';
 	import DenialNoteList from './DenialNoteList.svelte';
 	import { InsuranceNoteModal } from '$lib/components/modals';
+	import { Menu } from '@skeletonlabs/skeleton-svelte';
 	import CircleDollarSign from '@lucide/svelte/icons/circle-dollar-sign';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 
@@ -48,8 +49,8 @@
 	let editing = $state(false);
 	let copying = $state(false);
 	let selectedInsurance = $state<InsuranceRow | null>(null);
-	let menuOpen = $state(false);
 	let kebabButton = $state<HTMLButtonElement | null>(null);
+	let deleteForm = $state<HTMLFormElement | null>(null);
 	let canCloseAsPaid = $derived(!denial.is_closed && !!effectivePermissions['denial.close']);
 	let canShowMenu = $derived(
 		canCloseAsPaid ||
@@ -64,6 +65,25 @@
 	let paidDisplay = $derived(
 		denial.paid_amount != null ? `$${denial.paid_amount.toFixed(2)}` : '—'
 	);
+
+	function selectDenialAction(value: string) {
+		switch (value) {
+			case 'close-as-paid':
+				setTimeout(() => onCloseAsPaid?.(denial, kebabButton), 0);
+				break;
+			case 'edit':
+				editing = true;
+				break;
+			case 'copy':
+				copying = true;
+				break;
+			case 'delete':
+				if (confirm('Delete this denial? This cannot be undone.')) {
+					deleteForm?.requestSubmit();
+				}
+				break;
+		}
+	}
 </script>
 
 <div
@@ -183,7 +203,6 @@
 							aria-label="Close as paid"
 							title="Close as paid"
 							onclick={(e) => {
-								menuOpen = false;
 								onCloseAsPaid?.(denial, e.currentTarget);
 							}}
 						>
@@ -192,95 +211,86 @@
 					{/if}
 
 					{#if canShowMenu}
-						<div class="relative shrink-0">
-							<button
-								bind:this={kebabButton}
-								type="button"
-								class="btn hover:bg-surface-200-800"
-								title="Actions"
-								onclick={() => (menuOpen = !menuOpen)}
+						{#if effectivePermissions['denial.delete']}
+							<form
+								bind:this={deleteForm}
+								method="POST"
+								action="?/deleteDenial"
+								class="hidden"
+								use:enhance={() => {
+									return async ({ result }) => {
+										if (result.type === 'success') {
+											toastSuccess('Denial deleted');
+											await invalidateAll();
+										} else if (result.type === 'failure') {
+											toastError((result.data as Record<string, string>)?.error || 'Delete failed');
+										} else if (result.type === 'error') {
+											toastError('Something went wrong');
+										}
+									};
+								}}
 							>
-								⋮
-							</button>
-							{#if menuOpen}
-								<!-- svelte-ignore a11y_no_static_element_interactions -->
-								<div
-									class="absolute right-0 z-10 mt-1 min-w-40 border border-surface-200 bg-white py-1 shadow-lg"
-									onmouseleave={() => (menuOpen = false)}
-								>
-									{#if canCloseAsPaid}
+								<input type="hidden" name="id" value={denial.id} />
+								<input type="hidden" name="patientId" value={patientId} />
+								<button type="submit" class="hidden" tabindex="-1">Delete denial</button>
+							</form>
+						{/if}
+						<div class="relative shrink-0">
+							<Menu
+								onSelect={(details) => selectDenialAction(details.value)}
+								positioning={{ placement: 'bottom-end' }}
+							>
+								<Menu.Trigger>
+									{#snippet element(attributes)}
 										<button
-											type="button"
-											class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
-											onclick={() => {
-												menuOpen = false;
-												onCloseAsPaid?.(denial, kebabButton);
-											}}
+											{...attributes}
+											bind:this={kebabButton}
+											class="btn hover:bg-surface-200-800"
+											title="Actions"
+											aria-label="Actions"
 										>
-											<CircleDollarSign class="h-4 w-4 shrink-0 text-success-600" />
-											<span>Close as paid</span>
+											⋮
 										</button>
-									{/if}
-									{#if effectivePermissions['denial.update']}
-										<button
-											type="button"
-											class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
-											onclick={() => {
-												editing = true;
-												menuOpen = false;
-											}}
-										>
-											Edit
-										</button>
-									{/if}
-									{#if effectivePermissions['denial.create']}
-										<button
-											type="button"
-											class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
-											onclick={() => {
-												copying = true;
-												menuOpen = false;
-											}}
-										>
-											Copy
-										</button>
-									{/if}
-									{#if effectivePermissions['denial.delete']}
-										<form
-											method="POST"
-											action="?/deleteDenial"
-											use:enhance={() => {
-												menuOpen = false;
-												return async ({ result }) => {
-													if (result.type === 'success') {
-														toastSuccess('Denial deleted');
-														await invalidateAll();
-													} else if (result.type === 'failure') {
-														toastError(
-															(result.data as Record<string, string>)?.error || 'Delete failed'
-														);
-													} else if (result.type === 'error') {
-														toastError('Something went wrong');
-													}
-												};
-											}}
-										>
-											<input type="hidden" name="id" value={denial.id} />
-											<input type="hidden" name="patientId" value={patientId} />
-											<button
-												type="submit"
+									{/snippet}
+								</Menu.Trigger>
+								<Menu.Positioner class="z-50">
+									<Menu.Content class="min-w-40 border border-surface-200 bg-white py-1 shadow-lg">
+										{#if canCloseAsPaid}
+											<Menu.Item
+												value="close-as-paid"
+												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
+											>
+												<CircleDollarSign class="h-4 w-4 shrink-0 text-success-600" />
+												<span>Close as paid</span>
+											</Menu.Item>
+										{/if}
+										{#if effectivePermissions['denial.update']}
+											<Menu.Item
+												value="edit"
+												class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+											>
+												Edit
+											</Menu.Item>
+										{/if}
+										{#if effectivePermissions['denial.create']}
+											<Menu.Item
+												value="copy"
+												class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+											>
+												Copy
+											</Menu.Item>
+										{/if}
+										{#if effectivePermissions['denial.delete']}
+											<Menu.Item
+												value="delete"
 												class="w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-surface-100"
-												onclick={(e) => {
-													if (!confirm('Delete this denial? This cannot be undone.'))
-														e.preventDefault();
-												}}
 											>
 												Delete
-											</button>
-										</form>
-									{/if}
-								</div>
-							{/if}
+											</Menu.Item>
+										{/if}
+									</Menu.Content>
+								</Menu.Positioner>
+							</Menu>
 						</div>
 					{/if}
 				</div>
