@@ -33,6 +33,7 @@
 		labels: LabelRow[];
 		searchQuery?: string;
 		onCloseAsPaid?: (denial: DenialRow, trigger?: HTMLElement | null) => void;
+		onReopen?: (denial: DenialRow, trigger?: HTMLElement | null) => void;
 	}
 
 	let {
@@ -42,7 +43,8 @@
 		insurances,
 		labels,
 		searchQuery = '',
-		onCloseAsPaid
+		onCloseAsPaid,
+		onReopen
 	}: Props = $props();
 
 	let editing = $state(false);
@@ -51,8 +53,10 @@
 	let menuOpen = $state(false);
 	let kebabButton = $state<HTMLButtonElement | null>(null);
 	let canCloseAsPaid = $derived(!denial.is_closed && !!effectivePermissions['denial.close']);
+	let canReopen = $derived(denial.is_closed && !!effectivePermissions['denial.reopen']);
 	let canShowMenu = $derived(
-		canCloseAsPaid ||
+		canReopen ||
+			canCloseAsPaid ||
 			effectivePermissions['denial.update'] ||
 			effectivePermissions['denial.delete'] ||
 			effectivePermissions['denial.create']
@@ -208,6 +212,18 @@
 									class="absolute right-0 z-10 mt-1 min-w-40 border border-surface-200 bg-white py-1 shadow-lg"
 									onmouseleave={() => (menuOpen = false)}
 								>
+									{#if canReopen}
+										<button
+											type="button"
+											class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+											onclick={() => {
+												menuOpen = false;
+												onReopen?.(denial, kebabButton);
+											}}
+										>
+											Reopen
+										</button>
+									{/if}
 									{#if canCloseAsPaid}
 										<button
 											type="button"

@@ -146,18 +146,6 @@
 				</button>
 			</div>
 		</div>
-
-		<!-- Is closed -->
-		<label class="flex items-center gap-2 self-end py-2">
-			<input
-				type="checkbox"
-				name="is_closed"
-				class="checkbox"
-				checked={denial.is_closed}
-				value="true"
-			/>
-			<span class="text-sm font-medium">Closed</span>
-		</label>
 	</div>
 
 	<!-- Insurances combobox -->
