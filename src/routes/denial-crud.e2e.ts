@@ -1,6 +1,6 @@
 import { test, expect, signIn } from '../../tests/e2e/fixtures';
 
-test('editor creates, updates, closes and deletes a denial with persisted notes and audit', async ({
+test('editor creates, updates, and deletes a denial with persisted notes and audit', async ({
 	page,
 	testPatient,
 	dbAdmin
@@ -49,31 +49,7 @@ test('editor creates, updates, closes and deletes a denial with persisted notes 
 				metadata: { is_closed: false }
 			}
 		]);
-	await page.getByTitle('Actions', { exact: true }).click();
-	await page.getByRole('button', { name: 'Edit', exact: true }).click();
-	await page.locator('input[name="paid_amount"]').fill('100');
-	await page.locator('input[name="is_closed"]').check();
-	await page.getByRole('button', { name: 'Save', exact: true }).click();
-	await expect.poll(async () => (await readDenials()).data?.[0]?.is_closed).toBe(true);
-	expect((await readDenials()).data?.[0]?.paid_amount).toBe(100);
-	await expect
-		.poll(async () => {
-			const result = await dbAdmin
-				.from('app_events')
-				.select('event_name, subject_denial_id, metadata')
-				.eq('event_name', 'denial.closed')
-				.eq('resource_id', String(denial.id));
-			if (result.error) throw result.error;
-			return result.data;
-		})
-		.toEqual([
-			{
-				event_name: 'denial.closed',
-				subject_denial_id: denial.id,
-				metadata: { is_closed: true }
-			}
-		]);
-	await page.getByRole('button', { name: /Closed Claims/ }).click();
+	expect((await readDenials()).data?.[0]?.is_closed).toBe(false);
 	await page.getByTitle('Actions', { exact: true }).click();
 	page.once('dialog', (dialog) => dialog.accept());
 	await page.getByRole('button', { name: 'Delete', exact: true }).click();

@@ -340,4 +340,65 @@ describe('DenialCard.svelte', () => {
 			.element(page.getByRole('button', { name: 'Close as paid' }))
 			.not.toBeInTheDocument();
 	});
+
+	it('shows Reopen in the menu for a closed denial with denial.reopen and invokes onReopen', async () => {
+		const onReopen = vi.fn();
+		const closedDenial = { ...baseDenial, is_closed: true };
+		const { container } = render(DenialCard, {
+			denial: closedDenial as any,
+			effectivePermissions: { 'denial.reopen': true },
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any,
+			onReopen
+		});
+
+		await page.getByTitle('Actions').click();
+		const menu = container.querySelector('div.absolute');
+		const reopenButtons = Array.from(container.querySelectorAll('button')).filter(
+			(button) => button.textContent?.trim() === 'Reopen'
+		);
+		expect(reopenButtons).toHaveLength(1);
+		expect(menu).not.toBeNull();
+		expect(menu!.contains(reopenButtons[0])).toBe(true);
+		expect(container.querySelector('button[aria-label="Reopen"]')).toBeNull();
+
+		await page.getByRole('button', { name: 'Reopen', exact: true }).click();
+		expect(onReopen).toHaveBeenCalledTimes(1);
+		expect(onReopen).toHaveBeenCalledWith(closedDenial, expect.any(HTMLButtonElement));
+	});
+
+	it('hides Reopen on an open denial even with denial.reopen', async () => {
+		render(DenialCard, {
+			denial: baseDenial as any,
+			effectivePermissions: { 'denial.reopen': true, 'denial.update': true },
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any,
+			onReopen: vi.fn()
+		});
+
+		await page.getByTitle('Actions').click();
+		await expect.element(page.getByText('Edit')).toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Reopen', exact: true }))
+			.not.toBeInTheDocument();
+	});
+
+	it('hides Reopen on a closed denial without denial.reopen', async () => {
+		render(DenialCard, {
+			denial: { ...baseDenial, is_closed: true } as any,
+			effectivePermissions: { 'denial.update': true },
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any,
+			onReopen: vi.fn()
+		});
+
+		await page.getByTitle('Actions').click();
+		await expect.element(page.getByText('Edit')).toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Reopen', exact: true }))
+			.not.toBeInTheDocument();
+	});
 });
