@@ -223,4 +223,15 @@ describe('Patient record page', () => {
 		) as HTMLButtonElement;
 		expect(cancel.disabled).toBe(false);
 	});
+
+	it('does not show a Closed checkbox on the new denial form', async () => {
+		renderPage({
+			failedQueries: [],
+			denials: [],
+			effectivePermissions: { 'denial.create': true }
+		});
+
+		await page.getByRole('button', { name: 'New Denial' }).click();
+		await expect.element(page.getByRole('checkbox', { name: 'Closed' })).not.toBeInTheDocument();
+	});
 });

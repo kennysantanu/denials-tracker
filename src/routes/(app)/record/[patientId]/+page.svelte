@@ -605,16 +605,6 @@
 								</button>
 							</div>
 						</div>
-						<div class="flex items-center gap-2 self-end py-2">
-							<input
-								type="checkbox"
-								id="inline_is_closed"
-								name="is_closed"
-								value="true"
-								class="rounded border-surface-300"
-							/>
-							<label for="inline_is_closed" class="text-sm font-medium">Closed</label>
-						</div>
 					</div>
 
 					<!-- Insurance Combobox -->
