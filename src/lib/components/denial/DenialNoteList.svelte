@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Database } from '$lib/supabase';
+	import { invalidateAll } from '$app/navigation';
 	import DenialNote from './DenialNote.svelte';
 	import NoteForm from './NoteForm.svelte';
 
@@ -16,16 +17,30 @@
 		effectivePermissions: Record<string, boolean>;
 		patientId: number;
 		searchQuery?: string;
+		notesFailed?: boolean;
 	}
 
-	let { notes, denialId, effectivePermissions, patientId, searchQuery = '' }: Props = $props();
+	let {
+		notes,
+		denialId,
+		effectivePermissions,
+		patientId,
+		searchQuery = '',
+		notesFailed = false
+	}: Props = $props();
 
 	let showForm = $state(false);
 </script>
 
 <div class="space-y-3">
 	<div class="flex items-center justify-between">
-		<h4 class="text-sm font-semibold text-surface-700">Notes ({notes.length})</h4>
+		<h4 class="text-sm font-semibold text-surface-700">
+			{#if notesFailed}
+				Notes
+			{:else}
+				Notes ({notes.length})
+			{/if}
+		</h4>
 		{#if effectivePermissions['note.create'] && !showForm}
 			<button
 				type="button"
@@ -41,7 +56,18 @@
 		<NoteForm {denialId} {patientId} oncancel={() => (showForm = false)} />
 	{/if}
 
-	{#if notes.length}
+	{#if notesFailed}
+		<div role="alert" class="flex flex-wrap items-center gap-3">
+			<p class="text-sm text-surface-700">Couldn't load notes.</p>
+			<button
+				type="button"
+				class="btn preset-outlined-surface-500 btn-sm"
+				onclick={() => invalidateAll()}
+			>
+				Retry
+			</button>
+		</div>
+	{:else if notes.length}
 		<div class="space-y-2">
 			{#each notes as note (note.id)}
 				<DenialNote {note} {effectivePermissions} {patientId} {searchQuery} />

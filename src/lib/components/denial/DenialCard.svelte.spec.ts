@@ -1,12 +1,21 @@
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import '../../../routes/layout.css';
 import DenialCard from './DenialCard.svelte';
 
-// Mock SvelteKit modules
 vi.mock('$app/forms', () => ({
-	enhance: () => () => {}
+	enhance: (form: HTMLFormElement) => {
+		const onSubmit = (event: Event) => {
+			event.preventDefault();
+		};
+		form.addEventListener('submit', onSubmit);
+		return {
+			destroy() {
+				form.removeEventListener('submit', onSubmit);
+			}
+		};
+	}
 }));
 
 vi.mock('$app/navigation', () => ({
@@ -136,7 +145,7 @@ describe('DenialCard.svelte', () => {
 		});
 
 		await page.getByTitle('Actions').click();
-		await expect.element(page.getByRole('button', { name: 'Delete' }).first()).toBeInTheDocument();
+		await expect.element(page.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
 	});
 
 	it('hides Delete button when denial.delete permission is false', async () => {
@@ -148,7 +157,7 @@ describe('DenialCard.svelte', () => {
 			labels: allLabels as any
 		});
 
-		await expect.element(page.getByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+		await expect.element(page.getByRole('menuitem', { name: 'Delete' })).not.toBeInTheDocument();
 	});
 
 	it('shows Closed badge for closed denial', async () => {
@@ -245,20 +254,24 @@ describe('DenialCard.svelte', () => {
 			onCloseAsPaid
 		});
 
-		await page.getByTitle('Actions').click();
+		const trigger = page.getByTitle('Actions');
+		await expect.element(trigger).toHaveAttribute('aria-haspopup', 'menu');
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+		await trigger.click();
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
 
-		const menu = container.querySelector('div.absolute');
-		expect(menu).not.toBeNull();
-		const menuLabels = Array.from(menu!.querySelectorAll('button')).map((btn) =>
-			btn.textContent?.trim()
+		const menu = page.getByRole('menu');
+		await expect.element(menu).toBeVisible();
+		const menuLabels = Array.from(document.querySelectorAll('[role="menuitem"]')).map((item) =>
+			item.textContent?.trim()
 		);
 		expect(menuLabels).toEqual(['Close as paid', 'Edit', 'Copy', 'Delete']);
 
-		const menuCloseButton = menu!.querySelector('button') as HTMLButtonElement;
-		menuCloseButton.click();
-		expect(onCloseAsPaid).toHaveBeenCalledTimes(1);
-		expect(onCloseAsPaid).toHaveBeenCalledWith(baseDenial, expect.any(HTMLButtonElement));
-		await expect.element(page.getByText('Edit')).not.toBeInTheDocument();
+		const kebabEl = container.querySelector('button[title="Actions"]');
+		await page.getByRole('menuitem', { name: 'Close as paid' }).click();
+		await expect.poll(() => onCloseAsPaid.mock.calls.length).toBe(1);
+		expect(onCloseAsPaid).toHaveBeenCalledWith(baseDenial, kebabEl);
+		await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
 	});
 
 	it('hides both Close as paid triggers for closed denials even with denial.close', async () => {
@@ -341,12 +354,105 @@ describe('DenialCard.svelte', () => {
 			.not.toBeInTheDocument();
 	});
 
-	it('shows Reopen in the menu for a closed denial with denial.reopen and invokes onReopen', async () => {
+	it('opens from the keyboard, moves the highlight, and returns focus to the trigger on Escape', async () => {
+		render(DenialCard, {
+			denial: baseDenial as any,
+			effectivePermissions: {
+				'denial.close': true,
+				'denial.update': true,
+				'denial.create': true,
+				'denial.delete': true
+			},
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any
+		});
+
+		const trigger = page.getByRole('button', { name: 'Actions' });
+		await expect.element(trigger).toHaveAttribute('aria-haspopup', 'menu');
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+
+		const triggerEl = document.querySelector('button[title="Actions"]') as HTMLButtonElement;
+		const card = document.querySelector('[data-denial-id="1"]');
+		triggerEl.focus();
+		await userEvent.keyboard('{Enter}');
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
+		await expect.element(page.getByRole('menu')).toBeVisible();
+
+		const highlightedValue = () =>
+			document.querySelector('[role="menuitem"][data-highlighted]')?.getAttribute('data-value');
+		await userEvent.keyboard('{ArrowDown}');
+		await expect.poll(highlightedValue).toBeTruthy();
+		const highlighted = highlightedValue();
+		await userEvent.keyboard('{ArrowDown}');
+		await expect
+			.poll(() => highlightedValue() !== highlighted && highlightedValue() != null)
+			.toBe(true);
+
+		await userEvent.keyboard('{Escape}');
+		await expect.poll(() => document.activeElement).toBe(triggerEl);
+		expect(document.activeElement).not.toBe(card);
+		await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
+	});
+
+	it('closes on an outside click and does not show a focus ring on the card after pointer use', async () => {
+		const { container } = render(DenialCard, {
+			denial: baseDenial as any,
+			effectivePermissions: {
+				'denial.update': true,
+				'denial.create': true
+			},
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any
+		});
+
+		document.documentElement.dataset.theme = 'meridian';
+		const card = container.querySelector('[data-denial-id="1"]') as HTMLElement;
+
+		await page.getByTitle('Actions').click();
+		await expect.element(page.getByRole('menu')).toBeVisible();
+		expect(card.matches(':focus-visible')).toBe(false);
+
+		await page.getByText('Service date').click();
+		await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
+		expect(card.matches(':focus-visible')).toBe(false);
+	});
+
+	it('posts denial delete only after the existing confirm', async () => {
+		const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+		const { container } = render(DenialCard, {
+			denial: baseDenial as any,
+			effectivePermissions: { 'denial.delete': true },
+			patientId: 10,
+			insurances: allInsurances as any,
+			labels: allLabels as any
+		});
+
+		const form = container.querySelector('form[action="?/deleteDenial"]') as HTMLFormElement;
+		let submitted = 0;
+		form.addEventListener('submit', () => {
+			submitted += 1;
+		});
+
+		await page.getByTitle('Actions').click();
+		await page.getByRole('menuitem', { name: 'Delete' }).click();
+		expect(confirmSpy).toHaveBeenCalledWith('Delete this denial? This cannot be undone.');
+		expect(submitted).toBe(0);
+
+		confirmSpy.mockReturnValue(true);
+		await page.getByTitle('Actions').click();
+		await page.getByRole('menuitem', { name: 'Delete' }).click();
+		expect(submitted).toBe(1);
+		confirmSpy.mockRestore();
+	});
+
+	it('shows Reopen first in the menu for a closed denial with denial.reopen and invokes onReopen', async () => {
 		const onReopen = vi.fn();
 		const closedDenial = { ...baseDenial, is_closed: true };
 		const { container } = render(DenialCard, {
 			denial: closedDenial as any,
-			effectivePermissions: { 'denial.reopen': true },
+			effectivePermissions: { 'denial.reopen': true, 'denial.update': true },
 			patientId: 10,
 			insurances: allInsurances as any,
 			labels: allLabels as any,
@@ -354,18 +460,17 @@ describe('DenialCard.svelte', () => {
 		});
 
 		await page.getByTitle('Actions').click();
-		const menu = container.querySelector('div.absolute');
-		const reopenButtons = Array.from(container.querySelectorAll('button')).filter(
-			(button) => button.textContent?.trim() === 'Reopen'
+		const menuLabels = Array.from(document.querySelectorAll('[role="menuitem"]')).map((item) =>
+			item.textContent?.trim()
 		);
-		expect(reopenButtons).toHaveLength(1);
-		expect(menu).not.toBeNull();
-		expect(menu!.contains(reopenButtons[0])).toBe(true);
+		expect(menuLabels[0]).toBe('Reopen');
+		expect(menuLabels).toContain('Edit');
 		expect(container.querySelector('button[aria-label="Reopen"]')).toBeNull();
 
-		await page.getByRole('button', { name: 'Reopen', exact: true }).click();
-		expect(onReopen).toHaveBeenCalledTimes(1);
-		expect(onReopen).toHaveBeenCalledWith(closedDenial, expect.any(HTMLButtonElement));
+		const trigger = container.querySelector('button[title="Actions"]');
+		await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click();
+		await expect.poll(() => onReopen.mock.calls.length).toBe(1);
+		expect(onReopen).toHaveBeenCalledWith(closedDenial, trigger);
 	});
 
 	it('hides Reopen on an open denial even with denial.reopen', async () => {
@@ -379,9 +484,9 @@ describe('DenialCard.svelte', () => {
 		});
 
 		await page.getByTitle('Actions').click();
-		await expect.element(page.getByText('Edit')).toBeInTheDocument();
+		await expect.element(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
 		await expect
-			.element(page.getByRole('button', { name: 'Reopen', exact: true }))
+			.element(page.getByRole('menuitem', { name: 'Reopen', exact: true }))
 			.not.toBeInTheDocument();
 	});
 
@@ -396,9 +501,9 @@ describe('DenialCard.svelte', () => {
 		});
 
 		await page.getByTitle('Actions').click();
-		await expect.element(page.getByText('Edit')).toBeInTheDocument();
+		await expect.element(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
 		await expect
-			.element(page.getByRole('button', { name: 'Reopen', exact: true }))
+			.element(page.getByRole('menuitem', { name: 'Reopen', exact: true }))
 			.not.toBeInTheDocument();
 	});
 });

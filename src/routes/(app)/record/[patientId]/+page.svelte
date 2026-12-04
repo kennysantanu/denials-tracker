@@ -16,8 +16,11 @@
 		MultiSelectDropdown
 	} from '$lib/components/ui';
 	import { updateChatContext } from '$lib/stores/chatContext.svelte';
+	import type { SecondaryQueryName } from '$lib/recordPageLoad';
+	import { Menu } from '@skeletonlabs/skeleton-svelte';
 	import X from '@lucide/svelte/icons/x';
 	import Plus from '@lucide/svelte/icons/plus';
+	import Loader2 from '@lucide/svelte/icons/loader-2';
 
 	let { data } = $props();
 
@@ -30,6 +33,7 @@
 
 	let showClosed = $state(false);
 	let showNewDenialForm = $state(false);
+	let creatingDenial = $state(false);
 	let newDenialFollowUpDate = $state('');
 
 	type DenialRow = Database['public']['Tables']['denials']['Row'];
@@ -37,7 +41,6 @@
 	let closeTriggerEl = $state<HTMLElement | null>(null);
 	let reopeningDenial = $state<DenialRow | null>(null);
 	let reopenTriggerEl = $state<HTMLElement | null>(null);
-	// Pointer input until the next keyboard event. A mouse close must not paint the card ring.
 	let lastInputWasPointer = false;
 
 	function notePointerInput() {
@@ -121,7 +124,6 @@
 
 	let noteEditor = $state<ReturnType<typeof NoteEditor>>();
 	let patientNoteEditor = $state<ReturnType<typeof NoteEditor>>();
-	let patientMenuOpen = $state(false);
 
 	function autoresize(node: HTMLTextAreaElement) {
 		function resize() {
@@ -171,6 +173,24 @@
 
 	let filteredOpenDenials = $derived(openDenials.filter(matchesDenial));
 	let filteredClosedDenials = $derived(closedDenials.filter(matchesDenial));
+	let failedQueries = $derived((data.failedQueries ?? []) as SecondaryQueryName[]);
+	let claimsFailed = $derived(failedQueries.includes('denials'));
+	let notesFailed = $derived(failedQueries.includes('notes'));
+	const secondaryLoadLabels = {
+		insurances: 'insurers',
+		labels: 'labels',
+		files: 'files'
+	} as const;
+	let secondaryLoadFailures = $derived(
+		(['insurances', 'labels', 'files'] as const).filter((name) => failedQueries.includes(name))
+	);
+	let secondaryLoadMessage = $derived.by(() => {
+		const words = secondaryLoadFailures.map((name) => secondaryLoadLabels[name]);
+		if (words.length === 0) return '';
+		if (words.length === 1) return `Couldn't load ${words[0]}.`;
+		if (words.length === 2) return `Couldn't load ${words[0]} and ${words[1]}.`;
+		return `Couldn't load ${words[0]}, ${words[1]}, and ${words[2]}.`;
+	});
 	let isFiltering = $derived(
 		searchQuery.trim().length > 0 ||
 			filterLabelIds.length > 0 ||
@@ -178,7 +198,6 @@
 			filterServiceDates.length > 0
 	);
 
-	// Only show labels/insurances that exist on this patient's denials
 	let usedLabels = $derived(
 		[
 			...new Map(
@@ -325,41 +344,44 @@
 				{/if}
 			</div>
 
-			<!-- Kebab menu -->
 			{#if data.effectivePermissions['patient.update'] || data.effectivePermissions['file.upload'] || data.effectivePermissions['file.delete']}
 				<div class="relative shrink-0">
-					<button
-						type="button"
-						class="btn hover:bg-surface-200-800"
-						title="Patient actions"
-						onclick={() => (patientMenuOpen = !patientMenuOpen)}
+					<Menu
+						onSelect={() => {
+							noteText = data.patient.note ?? '';
+							editingNote = true;
+						}}
+						positioning={{ placement: 'bottom-end' }}
 					>
-						⋮
-					</button>
-					{#if patientMenuOpen}
-						<!-- svelte-ignore a11y_no_static_element_interactions -->
-						<div
-							class="absolute right-0 z-10 mt-1 min-w-36 rounded-container border border-surface-200 bg-white py-1 shadow-lg"
-							onmouseleave={() => (patientMenuOpen = false)}
-						>
-							<button
-								type="button"
-								class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
-								onclick={() => {
-									noteText = data.patient.note ?? '';
-									editingNote = true;
-									patientMenuOpen = false;
-								}}
+						<Menu.Trigger>
+							{#snippet element(attributes)}
+								<button
+									{...attributes}
+									class="btn hover:bg-surface-200-800"
+									title="Patient actions"
+									aria-label="Patient actions"
+								>
+									⋮
+								</button>
+							{/snippet}
+						</Menu.Trigger>
+						<Menu.Positioner class="z-50">
+							<Menu.Content
+								class="min-w-36 rounded-container border border-surface-200 bg-white py-1 shadow-lg"
 							>
-								Edit
-							</button>
-						</div>
-					{/if}
+								<Menu.Item
+									value="edit"
+									class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+								>
+									Edit
+								</Menu.Item>
+							</Menu.Content>
+						</Menu.Positioner>
+					</Menu>
 				</div>
 			{/if}
 		</div>
 
-		<!-- Patient Files Panel: only shown when files exist -->
 		{#if data.patientFiles.length > 0}
 			<div class="mt-4 border-t border-surface-200 pt-3">
 				<div class="flex flex-wrap items-center gap-1.5">
@@ -409,6 +431,7 @@
 		<input
 			type="search"
 			placeholder="Search notes…"
+			aria-label="Search notes"
 			bind:value={searchQuery}
 			class="input min-w-24 flex-1 self-stretch hover:ring-surface-500"
 		/>
@@ -429,7 +452,15 @@
 		{/if}
 	</div>
 
-	<!-- Open Denials -->
+	{#if secondaryLoadFailures.length > 0}
+		<div role="alert" class="mb-4 flex flex-wrap items-center gap-3">
+			<p class="text-surface-700">{secondaryLoadMessage}</p>
+			<button type="button" class="btn preset-outlined-surface-500" onclick={() => invalidateAll()}>
+				Retry
+			</button>
+		</div>
+	{/if}
+
 	<section class="mb-8">
 		<div class="mb-4 flex items-center justify-between">
 			{#if !showNewDenialForm}
@@ -474,8 +505,14 @@
 					method="POST"
 					action="?/createDenial"
 					enctype="multipart/form-data"
-					use:enhance={() => {
+					use:enhance={({ cancel }) => {
+						if (creatingDenial) {
+							cancel();
+							return;
+						}
+						creatingDenial = true;
 						return async ({ result, update }) => {
+							creatingDenial = false;
 							if (result.type === 'success') {
 								toastSuccess('Denial created');
 								showNewDenialForm = false;
@@ -585,19 +622,8 @@
 								</button>
 							</div>
 						</div>
-						<div class="flex items-center gap-2 self-end py-2">
-							<input
-								type="checkbox"
-								id="inline_is_closed"
-								name="is_closed"
-								value="true"
-								class="rounded border-surface-300"
-							/>
-							<label for="inline_is_closed" class="text-sm font-medium">Closed</label>
-						</div>
 					</div>
 
-					<!-- Insurance Combobox -->
 					{#if data.allInsurances.length > 0}
 						<div class="mt-4">
 							<InsuranceCombobox insurances={data.allInsurances} />
@@ -622,7 +648,19 @@
 					</div>
 
 					<div class="mt-6 flex gap-2">
-						<button type="submit" class="btn preset-filled-primary-500"> Create Denial </button>
+						<button
+							type="submit"
+							class="btn inline-flex items-center gap-2 preset-filled-primary-500"
+							disabled={creatingDenial}
+							aria-busy={creatingDenial}
+						>
+							{#if creatingDenial}
+								<Loader2 class="h-4 w-4 animate-spin" aria-hidden="true" />
+								Creating…
+							{:else}
+								Create Denial
+							{/if}
+						</button>
 						<button
 							type="button"
 							class="btn preset-outlined-surface-500"
@@ -648,7 +686,18 @@
 			</h2>
 		{/if}
 
-		{#if filteredOpenDenials.length > 0}
+		{#if claimsFailed}
+			<div role="alert" class="flex flex-wrap items-center gap-3">
+				<p class="text-surface-700">Couldn't load claims.</p>
+				<button
+					type="button"
+					class="btn preset-outlined-surface-500"
+					onclick={() => invalidateAll()}
+				>
+					Retry
+				</button>
+			</div>
+		{:else if filteredOpenDenials.length > 0}
 			<div class="space-y-4">
 				{#each filteredOpenDenials as denial (denial.id)}
 					<DenialCard
@@ -658,6 +707,7 @@
 						labels={data.allLabels}
 						effectivePermissions={data.effectivePermissions}
 						{searchQuery}
+						{notesFailed}
 						onCloseAsPaid={openCloseAsPaidModal}
 						onReopen={openReopenModal}
 					/>
@@ -688,7 +738,18 @@
 			{/if}
 		</button>
 
-		{#if showClosed && closedDenials.length > 0}
+		{#if showClosed && claimsFailed}
+			<div role="alert" class="flex flex-wrap items-center gap-3">
+				<p class="text-surface-700">Couldn't load claims.</p>
+				<button
+					type="button"
+					class="btn preset-outlined-surface-500"
+					onclick={() => invalidateAll()}
+				>
+					Retry
+				</button>
+			</div>
+		{:else if showClosed && filteredClosedDenials.length > 0}
 			<div class="space-y-4">
 				{#each filteredClosedDenials as denial (denial.id)}
 					<DenialCard
@@ -698,10 +759,13 @@
 						labels={data.allLabels}
 						effectivePermissions={data.effectivePermissions}
 						{searchQuery}
+						{notesFailed}
 						onReopen={openReopenModal}
 					/>
 				{/each}
 			</div>
+		{:else if showClosed && isFiltering && closedDenials.length > 0}
+			<p class="text-surface-500">No closed claims match your filters.</p>
 		{:else if showClosed}
 			<p class="text-surface-500">No closed claims.</p>
 		{/if}

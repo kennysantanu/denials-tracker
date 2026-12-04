@@ -108,7 +108,7 @@ test('reopens a closed paid denial from the menu and keeps the paid amount, labe
 
 	const card = page.locator(`[data-denial-id="${denial!.id}"]`);
 	await card.getByTitle('Actions', { exact: true }).click();
-	await card.getByRole('button', { name: 'Reopen', exact: true }).click();
+	await card.getByRole('menuitem', { name: 'Reopen', exact: true }).click();
 
 	const dialog = page.getByRole('dialog');
 	await expect(dialog).toBeVisible();
@@ -197,7 +197,7 @@ test('disables submit for an empty reason and rejects a blank reopen post', asyn
 
 	const card = page.locator(`[data-denial-id="${denial!.id}"]`);
 	await card.getByTitle('Actions', { exact: true }).click();
-	await card.getByRole('button', { name: 'Reopen', exact: true }).click();
+	await card.getByRole('menuitem', { name: 'Reopen', exact: true }).click();
 
 	const dialog = page.getByRole('dialog');
 	const submit = dialog.getByRole('button', { name: 'Reopen denial' });
@@ -238,8 +238,8 @@ test('open denial menu has no Reopen item', async ({ page, testPatient, dbAdmin 
 	await page.goto(`/record/${testPatient.id}`);
 	const card = page.locator(`[data-denial-id="${denial!.id}"]`);
 	await card.getByTitle('Actions', { exact: true }).click();
-	await expect(card.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
-	await expect(card.getByRole('button', { name: 'Reopen', exact: true })).toHaveCount(0);
+	await expect(card.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+	await expect(card.getByRole('menuitem', { name: 'Reopen', exact: true })).toHaveCount(0);
 });
 
 test('a user without denial.reopen cannot reopen from the menu or a direct post', async ({
@@ -276,8 +276,8 @@ test('a user without denial.reopen cannot reopen from the menu or a direct post'
 
 		const card = page.locator(`[data-denial-id="${denial!.id}"]`);
 		await card.getByTitle('Actions', { exact: true }).click();
-		await expect(card.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
-		await expect(card.getByRole('button', { name: 'Reopen', exact: true })).toHaveCount(0);
+		await expect(card.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+		await expect(card.getByRole('menuitem', { name: 'Reopen', exact: true })).toHaveCount(0);
 
 		const response = await page.request.post(`/record/${testPatient.id}?/reopenDenial`, {
 			form: { id: String(denial!.id), reason: 'Should be forbidden' },
@@ -383,7 +383,7 @@ test('edit cannot change is_closed, and a direct update post leaves the stored f
 	await page.goto(`/record/${testPatient.id}`);
 	const openCard = page.locator(`[data-denial-id="${openDenial.id}"]`);
 	await openCard.getByTitle('Actions', { exact: true }).click();
-	await openCard.getByRole('button', { name: 'Edit', exact: true }).click();
+	await openCard.getByRole('menuitem', { name: 'Edit', exact: true }).click();
 	await expect(openCard.locator('input[name="is_closed"]')).toHaveCount(0);
 
 	const closeAttempt = await page.request.post(`/record/${testPatient.id}?/updateDenial`, {

@@ -26,7 +26,7 @@ test('editor creates, updates, and deletes a denial with persisted notes and aud
 	expect(notes.error).toBeNull();
 	expect(notes.data).toEqual([{ note: 'Synthetic denial reason for automated testing' }]);
 	await page.getByTitle('Actions', { exact: true }).click();
-	await page.getByRole('button', { name: 'Edit', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
 	await page.locator('input[name="paid_amount"]').fill('50');
 	await page.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect(page.getByRole('button', { name: 'Save', exact: true })).not.toBeVisible();
@@ -52,7 +52,7 @@ test('editor creates, updates, and deletes a denial with persisted notes and aud
 	expect((await readDenials()).data?.[0]?.is_closed).toBe(false);
 	await page.getByTitle('Actions', { exact: true }).click();
 	page.once('dialog', (dialog) => dialog.accept());
-	await page.getByRole('button', { name: 'Delete', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
 	await expect.poll(async () => (await readDenials()).data?.length).toBe(0);
 	await expect
 		.poll(async () => {
