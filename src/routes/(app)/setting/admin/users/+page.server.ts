@@ -4,6 +4,7 @@ import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { z } from 'zod';
 import { createClient } from '@supabase/supabase-js';
 import { env } from '$env/dynamic/private';
+import { passwordSchema } from '$lib/schemas/auth';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import { logAudit } from '$lib/server/audit';
 import { logAppEvent } from '$lib/server/appEvents';
@@ -16,7 +17,7 @@ import type { PageServerLoad, Actions } from './$types';
 
 const createUserSchema = z.object({
 	email: z.string().email('Valid email is required'),
-	password: z.string().min(8, 'Password must be at least 8 characters'),
+	password: passwordSchema,
 	role_id: z.coerce.number().optional()
 });
 
@@ -27,7 +28,7 @@ const updateUserSchema = z.object({
 
 const resetPasswordSchema = z.object({
 	id: z.string().min(1, 'User ID is required'),
-	password: z.string().min(8, 'Password must be at least 8 characters')
+	password: passwordSchema
 });
 
 const updateEmailSchema = z.object({
