@@ -10,6 +10,10 @@
 	import { InsuranceNoteModal } from '$lib/components/modals';
 	import { Menu } from '@skeletonlabs/skeleton-svelte';
 	import CircleDollarSign from '@lucide/svelte/icons/circle-dollar-sign';
+	import Copy from '@lucide/svelte/icons/copy';
+	import Pencil from '@lucide/svelte/icons/pencil';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 
 	type DenialRow = Database['public']['Tables']['denials']['Row'];
@@ -103,108 +107,35 @@
 	{#if editing}
 		<DenialEditForm {denial} {insurances} {labels} {patientId} oncancel={() => (editing = false)} />
 	{:else}
-		<div class="flex items-start justify-between gap-3">
-			<div class="min-w-0 flex-1 space-y-3">
-				<!-- Primary details -->
-				<div class="grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] sm:gap-4">
-					<div class="min-w-0">
-						<p class="text-sm text-surface-600">Service date</p>
-						<p class="font-bold text-surface-700">
-							{formatDate(denial.service_start_date)}
-							{#if denial.service_end_date}
-								- {formatDate(denial.service_end_date)}
-							{/if}
-						</p>
-					</div>
-
-					<div class="grid grid-cols-2 gap-2 sm:contents">
-						<div>
-							<p class="text-sm text-surface-600">Billed</p>
-							<p class="font-bold text-surface-900">{billedDisplay}</p>
-						</div>
-						<div>
-							<p class="text-sm text-surface-600">Paid</p>
-							<p class="font-bold text-surface-900">{paidDisplay}</p>
-						</div>
-					</div>
-				</div>
-
-				<div class="grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] sm:gap-4">
-					<!-- Status badge -->
-					<div class="flex flex-wrap items-center gap-2">
-						{#if denial.is_closed}
-							<span
-								class="rounded-full bg-surface-300 px-2 py-0.5 text-xs font-medium text-surface-700"
-							>
-								Closed
-							</span>
-						{:else}
-							<span
-								class="rounded-full bg-success-200 px-2 py-0.5 text-xs font-medium text-success-800"
-							>
-								Open
-							</span>
-						{/if}
-
-						<!-- Labels -->
-						{#if denial.labels?.length}
-							{#each denial.labels as label (label.id)}
-								<span
-									class="rounded-full px-2 py-0.5 text-xs font-medium"
-									style="background-color: {label.bg_color}; color: {label.txt_color};"
-								>
-									{label.label_name}
-								</span>
-							{/each}
-						{/if}
-					</div>
-
-					<!-- Insurances -->
-					{#if denial.insurances?.length}
-						<div class="col-span-2 text-sm text-surface-600">
-							Insurance:
-							{#each denial.insurances as ins, i (ins.id)}
-								{#if i > 0},
-								{/if}
-								<button
-									type="button"
-									class="text-primary-600 underline hover:text-primary-800"
-									onclick={() => (selectedInsurance = ins)}
-								>
-									{ins.name}
-								</button>
-							{/each}
-						</div>
+		<div
+			class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:gap-x-4 sm:gap-y-3"
+		>
+			<!-- Primary details -->
+			<div class="col-start-1 row-start-1 min-w-0">
+				<p class="text-sm text-surface-600">Service date</p>
+				<p class="font-bold text-surface-700">
+					{formatDate(denial.service_start_date)}
+					{#if denial.service_end_date}
+						- {formatDate(denial.service_end_date)}
 					{/if}
-				</div>
+				</p>
+			</div>
 
-				{#if denial.follow_up_date}
-					{@const today = new Date()}
-					{@const followUp = new Date(denial.follow_up_date + 'T00:00:00')}
-					{@const isOverdue = followUp < today && !denial.is_closed}
-					{@const diffDays = Math.ceil(
-						(followUp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)
-					)}
-					<span
-						class={isOverdue
-							? 'font-medium text-red-600'
-							: diffDays <= 7 && !denial.is_closed
-								? 'font-medium text-warning-600'
-								: 'text-warning-600'}
-					>
-						{#if isOverdue}
-							<TriangleAlert class="inline-block h-3.5 w-3.5 -translate-y-px" />
-							Overdue ·
-						{:else if diffDays <= 7 && !denial.is_closed}
-							<TriangleAlert class="inline-block h-3.5 w-3.5 -translate-y-px" />
-						{/if}
-						Follow-up: {formatDate(denial.follow_up_date)}
-					</span>
-				{/if}
+			<div class="col-start-1 row-start-2 grid grid-cols-2 gap-2 sm:contents">
+				<div>
+					<p class="text-sm text-surface-600">Billed</p>
+					<p class="font-bold text-surface-900">{billedDisplay}</p>
+				</div>
+				<div>
+					<p class="text-sm text-surface-600">Paid</p>
+					<p class="font-bold text-surface-900">{paidDisplay}</p>
+				</div>
 			</div>
 
 			{#if canCloseAsPaid || canShowMenu}
-				<div class="flex shrink-0 items-center gap-1">
+				<div
+					class="col-start-2 row-start-1 flex shrink-0 items-start gap-1 sm:col-start-4 sm:row-start-1"
+				>
 					{#if canCloseAsPaid}
 						<button
 							type="button"
@@ -267,9 +198,19 @@
 										{#if canReopen}
 											<Menu.Item
 												value="reopen"
-												class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
 											>
-												Reopen
+												<RotateCcw class="h-4 w-4 shrink-0" aria-hidden="true" />
+												<span>Reopen</span>
+											</Menu.Item>
+										{/if}
+										{#if effectivePermissions['denial.update']}
+											<Menu.Item
+												value="edit"
+												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
+											>
+												<Pencil class="h-4 w-4 shrink-0" aria-hidden="true" />
+												<span>Edit</span>
 											</Menu.Item>
 										{/if}
 										{#if canCloseAsPaid}
@@ -277,32 +218,26 @@
 												value="close-as-paid"
 												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
 											>
-												<CircleDollarSign class="h-4 w-4 shrink-0 text-success-600" />
+												<CircleDollarSign class="h-4 w-4 shrink-0" aria-hidden="true" />
 												<span>Close as paid</span>
-											</Menu.Item>
-										{/if}
-										{#if effectivePermissions['denial.update']}
-											<Menu.Item
-												value="edit"
-												class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
-											>
-												Edit
 											</Menu.Item>
 										{/if}
 										{#if effectivePermissions['denial.create']}
 											<Menu.Item
 												value="copy"
-												class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
 											>
-												Copy
+												<Copy class="h-4 w-4 shrink-0" aria-hidden="true" />
+												<span>Copy</span>
 											</Menu.Item>
 										{/if}
 										{#if effectivePermissions['denial.delete']}
 											<Menu.Item
 												value="delete"
-												class="w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-surface-100"
+												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-red-600 hover:bg-surface-100"
 											>
-												Delete
+												<Trash2 class="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+												<span>Delete</span>
 											</Menu.Item>
 										{/if}
 									</Menu.Content>
@@ -311,6 +246,81 @@
 						</div>
 					{/if}
 				</div>
+			{/if}
+
+			<!-- Status badge -->
+			<div
+				class="col-span-2 col-start-1 row-start-3 flex flex-wrap items-center gap-2 sm:col-span-1 sm:col-start-1 sm:row-start-2"
+			>
+				{#if denial.is_closed}
+					<span
+						class="rounded-full bg-surface-300 px-2 py-0.5 text-xs font-medium text-surface-700"
+					>
+						Closed
+					</span>
+				{:else}
+					<span
+						class="rounded-full bg-success-200 px-2 py-0.5 text-xs font-medium text-success-800"
+					>
+						Open
+					</span>
+				{/if}
+
+				<!-- Labels -->
+				{#if denial.labels?.length}
+					{#each denial.labels as label (label.id)}
+						<span
+							class="rounded-full px-2 py-0.5 text-xs font-medium"
+							style="background-color: {label.bg_color}; color: {label.txt_color};"
+						>
+							{label.label_name}
+						</span>
+					{/each}
+				{/if}
+			</div>
+
+			<!-- Insurances -->
+			{#if denial.insurances?.length}
+				<div
+					class="col-span-2 col-start-1 row-start-4 min-w-0 text-sm text-surface-600 sm:col-span-3 sm:col-start-2 sm:row-start-2"
+				>
+					Insurance:
+					{#each denial.insurances as ins, i (ins.id)}
+						{#if i > 0},
+						{/if}
+						<button
+							type="button"
+							class="text-primary-600 underline hover:text-primary-800"
+							onclick={() => (selectedInsurance = ins)}
+						>
+							{ins.name}
+						</button>
+					{/each}
+				</div>
+			{/if}
+
+			{#if denial.follow_up_date}
+				{@const today = new Date()}
+				{@const followUp = new Date(denial.follow_up_date + 'T00:00:00')}
+				{@const isOverdue = followUp < today && !denial.is_closed}
+				{@const diffDays = Math.ceil(
+					(followUp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)
+				)}
+				<span
+					class={isOverdue
+						? 'col-span-2 col-start-1 row-start-5 min-w-0 font-medium text-red-600 sm:col-span-4 sm:col-start-1 sm:row-start-3'
+						: diffDays <= 7 && !denial.is_closed
+							? 'col-span-2 col-start-1 row-start-5 min-w-0 font-medium text-warning-600 sm:col-span-4 sm:col-start-1 sm:row-start-3'
+							: 'col-span-2 col-start-1 row-start-5 min-w-0 text-warning-600 sm:col-span-4 sm:col-start-1 sm:row-start-3'}
+				>
+					{#if isOverdue}
+						<TriangleAlert class="inline-block h-3.5 w-3.5 -translate-y-px" />
+						Overdue ·
+					{:else if diffDays <= 7 && !denial.is_closed}
+						<TriangleAlert class="inline-block h-3.5 w-3.5 -translate-y-px" />
+					{/if}
+					Follow-up: {formatDate(denial.follow_up_date)}
+				</span>
 			{/if}
 		</div>
 	{/if}
