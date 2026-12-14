@@ -193,12 +193,14 @@
 										</button>
 									{/snippet}
 								</Menu.Trigger>
-								<Menu.Positioner class="z-50">
-									<Menu.Content class="min-w-40 border border-surface-200 bg-white py-1 shadow-lg">
+								<Menu.Positioner>
+									<Menu.Content
+										class="z-50 min-w-40 border border-surface-200 bg-white py-1 shadow-lg outline-none"
+									>
 										{#if canReopen}
 											<Menu.Item
 												value="reopen"
-												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
+												class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
 											>
 												<RotateCcw class="h-4 w-4 shrink-0" aria-hidden="true" />
 												<span>Reopen</span>
@@ -207,7 +209,7 @@
 										{#if effectivePermissions['denial.update']}
 											<Menu.Item
 												value="edit"
-												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
+												class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
 											>
 												<Pencil class="h-4 w-4 shrink-0" aria-hidden="true" />
 												<span>Edit</span>
@@ -216,7 +218,7 @@
 										{#if canCloseAsPaid}
 											<Menu.Item
 												value="close-as-paid"
-												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
+												class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
 											>
 												<CircleDollarSign class="h-4 w-4 shrink-0" aria-hidden="true" />
 												<span>Close as paid</span>
@@ -225,7 +227,7 @@
 										{#if effectivePermissions['denial.create']}
 											<Menu.Item
 												value="copy"
-												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
+												class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
 											>
 												<Copy class="h-4 w-4 shrink-0" aria-hidden="true" />
 												<span>Copy</span>
@@ -234,7 +236,7 @@
 										{#if effectivePermissions['denial.delete']}
 											<Menu.Item
 												value="delete"
-												class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-red-600 hover:bg-surface-100"
+												class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm text-red-600 hover:bg-surface-100"
 											>
 												<Trash2 class="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
 												<span>Delete</span>

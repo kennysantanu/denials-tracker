@@ -56,6 +56,16 @@ describe('DenialNote.svelte', () => {
 		await userEvent.keyboard('{Enter}');
 		await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
 		await expect.element(page.getByRole('menu')).toBeVisible();
+		const menuEl = document.querySelector('[role="menu"]') as HTMLElement | null;
+		expect(menuEl).not.toBeNull();
+		await expect.poll(() => document.activeElement).toBe(menuEl);
+		expect(menuEl!.matches(':focus-visible')).toBe(true);
+		expect(getComputedStyle(menuEl!).outlineStyle).toBe('none');
+		expect(menuEl!.classList.contains('z-50')).toBe(true);
+		const positioner = menuEl!.parentElement as HTMLElement | null;
+		expect(positioner).not.toBeNull();
+		expect(positioner!.getAttribute('data-part')).toBe('positioner');
+		await expect.poll(() => getComputedStyle(positioner!).zIndex).toBe('50');
 
 		const labels = Array.from(document.querySelectorAll('[role="menuitem"]')).map((item) =>
 			item.textContent?.trim()
@@ -77,6 +87,16 @@ describe('DenialNote.svelte', () => {
 		const trigger = page.getByTitle('Note actions');
 		await trigger.click();
 		await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
+		await expect.element(page.getByRole('menu')).toBeVisible();
+		const menuEl = document.querySelector('[role="menu"]') as HTMLElement | null;
+		expect(menuEl).not.toBeNull();
+		await expect.poll(() => document.activeElement).toBe(menuEl);
+		expect(menuEl!.classList.contains('z-50')).toBe(true);
+		const positioner = menuEl!.parentElement as HTMLElement | null;
+		expect(positioner).not.toBeNull();
+		expect(positioner!.getAttribute('data-part')).toBe('positioner');
+		await expect.poll(() => getComputedStyle(positioner!).zIndex).toBe('50');
+
 		await expect.element(page.getByRole('menuitem', { name: 'Edit' })).toBeVisible();
 		await expect.element(page.getByRole('menuitem', { name: 'Delete' })).not.toBeInTheDocument();
 	});

@@ -1,4 +1,4 @@
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import type { SubmitFunction } from '@sveltejs/kit';
@@ -233,5 +233,33 @@ describe('Patient record page', () => {
 
 		await page.getByRole('button', { name: 'New Denial' }).click();
 		await expect.element(page.getByRole('checkbox', { name: 'Closed' })).not.toBeInTheDocument();
+	});
+
+	it('opens the patient actions menu from the keyboard without a focus ring and stacks above page content', async () => {
+		renderPage({
+			failedQueries: [],
+			denials: [],
+			effectivePermissions: { 'patient.update': true }
+		});
+
+		const trigger = page.getByRole('button', { name: 'Patient actions' });
+		await expect.element(trigger).toHaveAttribute('aria-haspopup', 'menu');
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+		(trigger.element() as HTMLElement).focus();
+		await userEvent.keyboard('{Enter}');
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
+
+		await expect.element(page.getByRole('menu')).toBeVisible();
+		const menuEl = document.querySelector('[role="menu"]') as HTMLElement | null;
+		expect(menuEl).not.toBeNull();
+		await expect.poll(() => document.activeElement).toBe(menuEl);
+		expect(menuEl!.getAttribute('tabindex')).not.toBeNull();
+		expect(menuEl!.matches(':focus-visible')).toBe(true);
+		expect(getComputedStyle(menuEl!).outlineStyle).toBe('none');
+		expect(menuEl!.classList.contains('z-50')).toBe(true);
+		const positioner = menuEl!.parentElement as HTMLElement | null;
+		expect(positioner).not.toBeNull();
+		expect(positioner!.getAttribute('data-part')).toBe('positioner');
+		await expect.poll(() => getComputedStyle(positioner!).zIndex).toBe('50');
 	});
 });

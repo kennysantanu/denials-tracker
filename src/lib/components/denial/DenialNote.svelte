@@ -199,8 +199,10 @@
 								</button>
 							{/snippet}
 						</Menu.Trigger>
-						<Menu.Positioner class="z-50">
-							<Menu.Content class="min-w-32 card border border-surface-200 bg-white py-1 shadow-lg">
+						<Menu.Positioner>
+							<Menu.Content
+								class="z-50 min-w-32 card border border-surface-200 bg-white py-1 shadow-lg outline-none"
+							>
 								{#if effectivePermissions['note.update']}
 									<Menu.Item
 										value="edit"

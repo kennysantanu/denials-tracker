@@ -262,19 +262,38 @@ describe('DenialCard.svelte', () => {
 		const trigger = page.getByTitle('Actions');
 		await expect.element(trigger).toHaveAttribute('aria-haspopup', 'menu');
 		await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
-		await trigger.click();
+		(trigger.element() as HTMLElement).focus();
+		await userEvent.keyboard('{Enter}');
 		await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
 
 		const menu = page.getByRole('menu');
 		await expect.element(menu).toBeVisible();
+		const menuEl = document.querySelector('[role="menu"]') as HTMLElement | null;
+		expect(menuEl).not.toBeNull();
+		await expect.poll(() => document.activeElement).toBe(menuEl);
+		expect(menuEl!.getAttribute('tabindex')).not.toBeNull();
+		expect(menuEl!.matches(':focus-visible')).toBe(true);
+		expect(getComputedStyle(menuEl!).outlineStyle).toBe('none');
+		expect(menuEl!.classList.contains('z-50')).toBe(true);
+		const positioner = menuEl!.parentElement as HTMLElement | null;
+		expect(positioner).not.toBeNull();
+		expect(positioner!.getAttribute('data-part')).toBe('positioner');
+		await expect.poll(() => getComputedStyle(positioner!).zIndex).toBe('50');
+
 		const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]'));
 		const menuLabels = menuItems.map((item) => item.textContent?.trim());
 		expect(menuLabels).toEqual(['Edit', 'Close as paid', 'Copy', 'Delete']);
 
 		for (const item of menuItems) {
+			expect(getComputedStyle(item).justifyContent).toBe('flex-start');
 			const svgs = item.querySelectorAll('svg');
 			expect(svgs).toHaveLength(1);
 			expect(svgs[0].getAttribute('aria-hidden')).toBe('true');
+			const label = item.querySelector('span');
+			expect(label).not.toBeNull();
+			const gap = label!.getBoundingClientRect().left - svgs[0].getBoundingClientRect().right;
+			expect(gap).toBeGreaterThanOrEqual(0);
+			expect(gap).toBeLessThanOrEqual(12);
 		}
 
 		const closeItem = document.querySelector('[role="menuitem"][data-value="close-as-paid"]');
@@ -489,15 +508,32 @@ describe('DenialCard.svelte', () => {
 		});
 
 		await page.getByTitle('Actions').click();
+		await expect.element(page.getByRole('menu')).toBeVisible();
+		const menuEl = document.querySelector('[role="menu"]') as HTMLElement | null;
+		expect(menuEl).not.toBeNull();
+		await expect.poll(() => document.activeElement).toBe(menuEl);
+		expect(menuEl!.getAttribute('tabindex')).not.toBeNull();
+		expect(menuEl!.classList.contains('z-50')).toBe(true);
+		const positioner = menuEl!.parentElement as HTMLElement | null;
+		expect(positioner).not.toBeNull();
+		expect(positioner!.getAttribute('data-part')).toBe('positioner');
+		await expect.poll(() => getComputedStyle(positioner!).zIndex).toBe('50');
+
 		const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]'));
 		const menuLabels = menuItems.map((item) => item.textContent?.trim());
 		expect(menuLabels).toEqual(['Reopen', 'Edit', 'Copy', 'Delete']);
 		expect(container.querySelector('button[aria-label="Reopen"]')).toBeNull();
 
 		for (const item of menuItems) {
+			expect(getComputedStyle(item).justifyContent).toBe('flex-start');
 			const svgs = item.querySelectorAll('svg');
 			expect(svgs).toHaveLength(1);
 			expect(svgs[0].getAttribute('aria-hidden')).toBe('true');
+			const label = item.querySelector('span');
+			expect(label).not.toBeNull();
+			const gap = label!.getBoundingClientRect().left - svgs[0].getBoundingClientRect().right;
+			expect(gap).toBeGreaterThanOrEqual(0);
+			expect(gap).toBeLessThanOrEqual(12);
 		}
 
 		const deleteItem = document.querySelector('[role="menuitem"][data-value="delete"]');
