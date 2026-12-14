@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
 
 	interface Props {
@@ -8,11 +9,12 @@
 
 	// Idle timeout in ms — driven by server config (env cap + admin preference)
 	const TIMEOUT_MS = $derived(timeoutMinutes * 60 * 1000);
-	const WARNING_MS = 2 * 60 * 1000; // 2-minute warning
+	const warningMs = $derived(Math.min(2 * 60 * 1000, TIMEOUT_MS / 2));
+	const warningDelayMs = $derived(Math.max(0, TIMEOUT_MS - warningMs));
 	const STORAGE_KEY = 'denials_tracker_last_activity';
 
 	let showWarning = $state(false);
-	let secondsLeft = $state(120);
+	let secondsLeft = $state(0);
 	let warningInterval: ReturnType<typeof setInterval> | null = null;
 	let idleTimer: ReturnType<typeof setTimeout> | null = null;
 	let warningTimer: ReturnType<typeof setTimeout> | null = null;
@@ -34,33 +36,68 @@
 		}
 	}
 
+	function clearTimers() {
+		if (warningInterval !== null) {
+			clearInterval(warningInterval);
+			warningInterval = null;
+		}
+		if (idleTimer !== null) {
+			clearTimeout(idleTimer);
+			idleTimer = null;
+		}
+		if (warningTimer !== null) {
+			clearTimeout(warningTimer);
+			warningTimer = null;
+		}
+	}
+
+	function computeSecondsLeft(expiresAt: number, maxSeconds: number): number {
+		return Math.max(0, Math.min(maxSeconds, Math.ceil((expiresAt - Date.now()) / 1000)));
+	}
+
+	function scheduleDeadlineTimeout(
+		expiresAt: number,
+		delayMs = Math.max(0, expiresAt - Date.now())
+	) {
+		idleTimer = setTimeout(() => {
+			idleTimer = null;
+			const remainingMs = expiresAt - Date.now();
+			if (remainingMs > 0) {
+				scheduleDeadlineTimeout(expiresAt, remainingMs);
+				return;
+			}
+
+			secondsLeft = 0;
+			clearTimers();
+			triggerSignOut();
+		}, delayMs);
+	}
+
 	function resetTimers() {
 		showWarning = false;
-		secondsLeft = 120;
-
-		if (warningInterval) clearInterval(warningInterval);
-		if (idleTimer) clearTimeout(idleTimer);
-		if (warningTimer) clearTimeout(warningTimer);
+		secondsLeft = 0;
+		clearTimers();
 
 		setLastActivity();
 
-		// Schedule warning at TIMEOUT_MS - WARNING_MS
+		const expiresAt = Date.now() + TIMEOUT_MS;
+		const maxSeconds = Math.floor(warningMs / 1000);
+
 		warningTimer = setTimeout(() => {
+			warningTimer = null;
+			if (Date.now() >= expiresAt) {
+				return;
+			}
+
 			showWarning = true;
-			secondsLeft = Math.floor(WARNING_MS / 1000);
+			secondsLeft = computeSecondsLeft(expiresAt, maxSeconds);
 
 			warningInterval = setInterval(() => {
-				secondsLeft--;
-				if (secondsLeft <= 0) {
-					triggerSignOut();
-				}
+				secondsLeft = computeSecondsLeft(expiresAt, maxSeconds);
 			}, 1000);
-		}, TIMEOUT_MS - WARNING_MS);
+		}, warningDelayMs);
 
-		// Schedule auto-signout at TIMEOUT_MS
-		idleTimer = setTimeout(() => {
-			triggerSignOut();
-		}, TIMEOUT_MS);
+		scheduleDeadlineTimeout(expiresAt);
 	}
 
 	function triggerSignOut() {
@@ -76,7 +113,7 @@
 		const lastActivity = getLastActivity();
 		const elapsed = Date.now() - lastActivity;
 
-		if (elapsed < TIMEOUT_MS - WARNING_MS) {
+		if (elapsed < warningDelayMs) {
 			resetTimers();
 		}
 	}
@@ -92,8 +129,6 @@
 		}
 	}
 
-	import { onMount } from 'svelte';
-
 	onMount(() => {
 		resetTimers();
 
@@ -104,9 +139,7 @@
 		return () => {
 			events.forEach((event) => document.removeEventListener(event, handleActivity));
 			window.removeEventListener('storage', handleStorageEvent);
-			if (warningInterval) clearInterval(warningInterval);
-			if (idleTimer) clearTimeout(idleTimer);
-			if (warningTimer) clearTimeout(warningTimer);
+			clearTimers();
 		};
 	});
 </script>
