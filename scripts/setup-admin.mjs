@@ -91,9 +91,29 @@ if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
 	process.exit(1);
 }
 
+function getPasswordError(password) {
+	if (typeof password !== 'string' || password.length < 12) {
+		return 'Password must be at least 12 characters';
+	}
+	if (!/[A-Z]/.test(password)) {
+		return 'Password must contain at least one uppercase letter';
+	}
+	if (!/[a-z]/.test(password)) {
+		return 'Password must contain at least one lowercase letter';
+	}
+	if (!/[0-9]/.test(password)) {
+		return 'Password must contain at least one number';
+	}
+	if (!/[^A-Za-z0-9]/.test(password)) {
+		return 'Password must contain at least one special character';
+	}
+	return null;
+}
+
 const password = values.password ?? (await prompt('Admin password: ', { silent: true }));
-if (!password || password.length < 8) {
-	console.error('[setup-admin] Password must be at least 8 characters.');
+const passwordError = getPasswordError(password);
+if (passwordError) {
+	console.error(`[setup-admin] ${passwordError}`);
 	process.exit(1);
 }
 
@@ -146,10 +166,7 @@ const { error: assignError } = await supabase
 	.eq('id', created.user.id);
 
 if (assignError) {
-	console.error(
-		'[setup-admin] User created but role assignment failed:',
-		assignError.message
-	);
+	console.error('[setup-admin] User created but role assignment failed:', assignError.message);
 	await supabase.auth.admin.deleteUser(created.user.id).catch(() => {});
 	process.exit(1);
 }

@@ -81,7 +81,10 @@
 				changeEmailId = null;
 				changeUsernameId = null;
 			} else if (result.type === 'failure') {
-				const message = result.data?.error ?? `Failed to ${action} user`;
+				const passwordError =
+					result.data?.createForm?.errors?.password?.[0] ??
+					result.data?.form?.errors?.password?.[0];
+				const message = result.data?.error ?? passwordError ?? `Failed to ${action} user`;
 				actionError = message;
 				toastError(message);
 			}
@@ -141,13 +144,15 @@
 					<input id="email" name="email" type="email" required class="input" />
 				</label>
 				<label class="label">
-					<span class="label-text">Password</span>
+					<span class="label-text"
+						>Password (12+ characters, uppercase, lowercase, number, special character)</span
+					>
 					<input
 						id="password"
 						name="password"
 						type="password"
 						required
-						minlength="8"
+						minlength="12"
 						class="input"
 					/>
 				</label>
@@ -251,11 +256,11 @@
 											type="password"
 											name="password"
 											required
-											minlength="8"
-											placeholder="New password (min 8 chars)"
+											minlength="12"
+											placeholder="New password (12+ characters, uppercase, lowercase, number, special character)"
 											bind:value={resetPasswordValue}
 											class="input"
-											aria-label="New password"
+											aria-label="New password (12+ characters, uppercase, lowercase, number, special character)"
 										/>
 									</form>
 								</td>
