@@ -45,7 +45,7 @@
 			{/if}
 
 			<label class="label">
-				<span class="label-text">Email</span>
+				<span id="signin-email-label" class="label-text">Email</span>
 				<input
 					type="email"
 					name="email"
@@ -53,16 +53,19 @@
 					class="input"
 					placeholder="you@example.com"
 					autocomplete="email"
+					aria-labelledby="signin-email-label"
+					aria-invalid={$errors.email ? 'true' : undefined}
+					aria-describedby={$errors.email ? 'signin-email-error' : undefined}
 					disabled={$delayed}
 					required
 				/>
 				{#if $errors.email}
-					<p class="text-xs text-error-500">{$errors.email}</p>
+					<p id="signin-email-error" class="text-xs text-error-500">{$errors.email}</p>
 				{/if}
 			</label>
 
 			<label class="label">
-				<span class="label-text">Password</span>
+				<span id="signin-password-label" class="label-text">Password</span>
 				<div class="relative">
 					<input
 						type={showPassword ? 'text' : 'password'}
@@ -71,12 +74,14 @@
 						class="input w-full pr-10"
 						placeholder="••••••••"
 						autocomplete="current-password"
+						aria-labelledby="signin-password-label"
+						aria-invalid={$errors.password ? 'true' : undefined}
+						aria-describedby={$errors.password ? 'signin-password-error' : undefined}
 						disabled={$delayed}
 						required
 					/>
 					<button
 						type="button"
-						tabindex="-1"
 						aria-label={showPassword ? 'Hide password' : 'Show password'}
 						aria-pressed={showPassword}
 						onclick={() => (showPassword = !showPassword)}
@@ -126,7 +131,7 @@
 					</button>
 				</div>
 				{#if $errors.password}
-					<p class="text-xs text-error-500">{$errors.password}</p>
+					<p id="signin-password-error" class="text-xs text-error-500">{$errors.password}</p>
 				{/if}
 			</label>
 
