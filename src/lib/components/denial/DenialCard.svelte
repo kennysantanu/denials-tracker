@@ -282,7 +282,7 @@
 			<!-- Insurances -->
 			{#if denial.insurances?.length}
 				<div
-					class="col-span-2 col-start-1 row-start-4 min-w-0 text-sm text-surface-600 sm:col-span-1 sm:col-start-2 sm:row-start-2"
+					class="col-span-2 col-start-1 row-start-4 min-w-0 text-sm text-surface-600 sm:col-span-3 sm:col-start-2 sm:row-start-2"
 				>
 					Insurance:
 					{#each denial.insurances as ins, i (ins.id)}
@@ -308,10 +308,10 @@
 				)}
 				<span
 					class={isOverdue
-						? 'col-span-2 col-start-1 row-start-5 min-w-0 font-medium text-red-600 sm:col-span-2 sm:col-start-3 sm:row-start-2'
+						? 'col-span-2 col-start-1 row-start-5 min-w-0 font-medium text-red-600 sm:col-span-4 sm:col-start-1 sm:row-start-3'
 						: diffDays <= 7 && !denial.is_closed
-							? 'col-span-2 col-start-1 row-start-5 min-w-0 font-medium text-warning-600 sm:col-span-2 sm:col-start-3 sm:row-start-2'
-							: 'col-span-2 col-start-1 row-start-5 min-w-0 text-warning-600 sm:col-span-2 sm:col-start-3 sm:row-start-2'}
+							? 'col-span-2 col-start-1 row-start-5 min-w-0 font-medium text-warning-600 sm:col-span-4 sm:col-start-1 sm:row-start-3'
+							: 'col-span-2 col-start-1 row-start-5 min-w-0 text-warning-600 sm:col-span-4 sm:col-start-1 sm:row-start-3'}
 				>
 					{#if isOverdue}
 						<TriangleAlert class="inline-block h-3.5 w-3.5 -translate-y-px" />

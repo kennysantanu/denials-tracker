@@ -553,6 +553,14 @@ describe('DenialCard.svelte', () => {
 		'denial.create': true,
 		'denial.delete': true
 	};
+	const layoutInsurances = [
+		{ id: 1, name: 'Blue Cross', created_at: '2024-01-01' },
+		{ id: 2, name: 'Aetna', created_at: '2024-01-01' }
+	];
+	const layoutDenial = {
+		...baseDenial,
+		insurances: layoutInsurances
+	};
 
 	function stylePageContainer(container: HTMLElement) {
 		container.style.boxSizing = 'border-box';
@@ -662,10 +670,10 @@ describe('DenialCard.svelte', () => {
 		await withViewport(390, 900, async () => {
 			document.documentElement.dataset.theme = 'meridian';
 			const { container } = render(DenialCard, {
-				denial: baseDenial as any,
+				denial: layoutDenial as any,
 				effectivePermissions: layoutPermissions,
 				patientId: 10,
-				insurances: allInsurances as any,
+				insurances: layoutInsurances as any,
 				labels: allLabels as any,
 				onCloseAsPaid: vi.fn()
 			});
@@ -686,6 +694,7 @@ describe('DenialCard.svelte', () => {
 			expect(statusCell.textContent).toContain('Urgent');
 			expect(insuranceCell.textContent).toContain('Insurance:');
 			expect(insuranceCell.textContent).toContain('Blue Cross');
+			expect(insuranceCell.textContent).toContain('Aetna');
 			expect(followUpCell.textContent).toContain('Follow-up:');
 
 			const { cardRect, contentLeft, contentRight } = getContentBounds(card);
@@ -728,14 +737,14 @@ describe('DenialCard.svelte', () => {
 		});
 	});
 
-	it('aligns row one and row two columns at 1440px', async () => {
+	it('aligns row one, row two, and full-width follow-up row at 1440px', async () => {
 		await withViewport(1440, 900, async () => {
 			document.documentElement.dataset.theme = 'meridian';
 			const { container } = render(DenialCard, {
-				denial: baseDenial as any,
+				denial: layoutDenial as any,
 				effectivePermissions: layoutPermissions,
 				patientId: 10,
-				insurances: allInsurances as any,
+				insurances: layoutInsurances as any,
 				labels: allLabels as any,
 				onCloseAsPaid: vi.fn()
 			});
@@ -753,6 +762,10 @@ describe('DenialCard.svelte', () => {
 			} = getLayoutNodes(container);
 			expect(trailingCells).toHaveLength(2);
 			const [insuranceCell, followUpCell] = trailingCells;
+			expect(insuranceCell.textContent).toContain('Insurance:');
+			expect(insuranceCell.textContent).toContain('Blue Cross');
+			expect(insuranceCell.textContent).toContain('Aetna');
+			expect(followUpCell.textContent).toContain('Follow-up:');
 
 			const { cardRect, contentLeft, contentRight } = getContentBounds(card);
 			expect(cardRect.width).toBeGreaterThanOrEqual(1018);
@@ -766,6 +779,7 @@ describe('DenialCard.svelte', () => {
 			const insuranceRect = insuranceCell.getBoundingClientRect();
 			const followUpRect = followUpCell.getBoundingClientRect();
 			const gap = parseFloat(getComputedStyle(grid).columnGap);
+			const contentWidth = contentRight - contentLeft;
 
 			expect(Math.abs(billedRect.top - dateRect.top)).toBeLessThanOrEqual(1);
 			expect(Math.abs(paidRect.top - dateRect.top)).toBeLessThanOrEqual(1);
@@ -776,22 +790,27 @@ describe('DenialCard.svelte', () => {
 
 			expect(statusRect.top).toBeGreaterThanOrEqual(dateRect.bottom - 1);
 			expect(Math.abs(insuranceRect.top - statusRect.top)).toBeLessThanOrEqual(1);
-			expect(Math.abs(followUpRect.top - statusRect.top)).toBeLessThanOrEqual(1);
 			expect(insuranceRect.left).toBeGreaterThan(statusRect.right - 1);
-			expect(followUpRect.left).toBeGreaterThan(insuranceRect.right - 1);
 
 			expect(Math.abs(dateRect.left - statusRect.left)).toBeLessThanOrEqual(1);
 			expect(Math.abs(statusRect.left - contentLeft)).toBeLessThanOrEqual(1);
 			expect(Math.abs(billedRect.left - insuranceRect.left)).toBeLessThanOrEqual(1);
-			expect(Math.abs(paidRect.left - followUpRect.left)).toBeLessThanOrEqual(1);
-			expect(Math.abs(followUpRect.right - contentRight)).toBeLessThanOrEqual(1);
+			expect(Math.abs(insuranceRect.right - contentRight)).toBeLessThanOrEqual(1);
 			expect(
-				Math.abs(followUpRect.width - (paidRect.width + actionRect.width + gap))
-			).toBeLessThanOrEqual(1);
+				Math.abs(
+					insuranceRect.width - (billedRect.width + paidRect.width + actionRect.width + gap * 2)
+				)
+			).toBeLessThanOrEqual(2);
 
-			expect(Math.abs(statusRect.width - insuranceRect.width * 2)).toBeLessThanOrEqual(2);
-			expect(Math.abs(insuranceRect.width - paidRect.width)).toBeLessThanOrEqual(1);
-			expect(Math.abs(insuranceRect.width - billedRect.width)).toBeLessThanOrEqual(1);
+			expect(Math.abs(statusRect.width - billedRect.width * 2)).toBeLessThanOrEqual(2);
+			expect(Math.abs(billedRect.width - paidRect.width)).toBeLessThanOrEqual(1);
+
+			expect(followUpRect.top).toBeGreaterThanOrEqual(
+				Math.max(statusRect.bottom, insuranceRect.bottom) - 1
+			);
+			expect(Math.abs(followUpRect.left - contentLeft)).toBeLessThanOrEqual(1);
+			expect(Math.abs(followUpRect.right - contentRight)).toBeLessThanOrEqual(1);
+			expect(Math.abs(followUpRect.width - contentWidth)).toBeLessThanOrEqual(1);
 
 			await page
 				.elementLocator(card)
@@ -799,20 +818,19 @@ describe('DenialCard.svelte', () => {
 		});
 	});
 
-	it('keeps follow-up aligned to the Paid column at 1440px when insurance is omitted', async () => {
+	it('keeps follow-up on its own full-width line below status at 1440px when insurance is omitted', async () => {
 		await withViewport(1440, 900, async () => {
 			const { container } = render(DenialCard, {
 				denial: { ...baseDenial, insurances: [] } as any,
 				effectivePermissions: layoutPermissions,
 				patientId: 10,
-				insurances: allInsurances as any,
+				insurances: layoutInsurances as any,
 				labels: allLabels as any,
 				onCloseAsPaid: vi.fn()
 			});
 			stylePageContainer(container);
 
-			const { card, grid, dateCell, paidCell, actionCluster, statusCell, trailingCells } =
-				getLayoutNodes(container);
+			const { card, dateCell, paidCell, statusCell, trailingCells } = getLayoutNodes(container);
 			expect(trailingCells).toHaveLength(1);
 			const [followUpCell] = trailingCells;
 			expect(followUpCell.textContent).toContain('Follow-up:');
@@ -823,20 +841,18 @@ describe('DenialCard.svelte', () => {
 
 			const dateRect = dateCell.getBoundingClientRect();
 			const paidRect = paidCell.getBoundingClientRect();
-			const actionRect = actionCluster.getBoundingClientRect();
 			const statusRect = statusCell.getBoundingClientRect();
 			const followUpRect = followUpCell.getBoundingClientRect();
-			const gap = parseFloat(getComputedStyle(grid).columnGap);
+			const contentWidth = contentRight - contentLeft;
 
-			expect(Math.abs(followUpRect.top - statusRect.top)).toBeLessThanOrEqual(1);
+			expect(statusRect.top).toBeGreaterThanOrEqual(dateRect.bottom - 1);
 			expect(Math.abs(dateRect.left - statusRect.left)).toBeLessThanOrEqual(1);
 			expect(Math.abs(statusRect.left - contentLeft)).toBeLessThanOrEqual(1);
 			expect(Math.abs(statusRect.width - paidRect.width * 2)).toBeLessThanOrEqual(2);
-			expect(Math.abs(followUpRect.left - paidRect.left)).toBeLessThanOrEqual(1);
+			expect(followUpRect.top).toBeGreaterThanOrEqual(statusRect.bottom - 1);
+			expect(Math.abs(followUpRect.left - contentLeft)).toBeLessThanOrEqual(1);
 			expect(Math.abs(followUpRect.right - contentRight)).toBeLessThanOrEqual(1);
-			expect(
-				Math.abs(followUpRect.width - (paidRect.width + actionRect.width + gap))
-			).toBeLessThanOrEqual(1);
+			expect(Math.abs(followUpRect.width - contentWidth)).toBeLessThanOrEqual(1);
 		});
 	});
 });
