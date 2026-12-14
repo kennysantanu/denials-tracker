@@ -1,4 +1,4 @@
-import { page, userEvent } from 'vitest/browser';
+import { cdp, page, userEvent } from 'vitest/browser';
 import { describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import '../../../routes/layout.css';
@@ -238,7 +238,7 @@ describe('DenialCard.svelte', () => {
 		expect(onCloseAsPaid).toHaveBeenCalledWith(baseDenial, quickEl);
 	});
 
-	it('places Close as paid first in the kebab menu before Edit, Copy, and Delete and invokes the shared handler', async () => {
+	it('orders open denial kebab items as Edit, Close as paid, Copy, Delete with icons, neutral colors, and invokes the shared handler', async () => {
 		const onCloseAsPaid = vi.fn();
 		const { container } = render(DenialCard, {
 			denial: baseDenial as any,
@@ -254,6 +254,11 @@ describe('DenialCard.svelte', () => {
 			onCloseAsPaid
 		});
 
+		const quickButton = container.querySelector('button[aria-label="Close as paid"]');
+		expect(quickButton).not.toBeNull();
+		expect(quickButton!.classList.contains('hover:bg-success-100')).toBe(true);
+		expect(quickButton!.classList.contains('hover:text-success-700')).toBe(true);
+
 		const trigger = page.getByTitle('Actions');
 		await expect.element(trigger).toHaveAttribute('aria-haspopup', 'menu');
 		await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
@@ -262,10 +267,28 @@ describe('DenialCard.svelte', () => {
 
 		const menu = page.getByRole('menu');
 		await expect.element(menu).toBeVisible();
-		const menuLabels = Array.from(document.querySelectorAll('[role="menuitem"]')).map((item) =>
-			item.textContent?.trim()
-		);
-		expect(menuLabels).toEqual(['Close as paid', 'Edit', 'Copy', 'Delete']);
+		const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]'));
+		const menuLabels = menuItems.map((item) => item.textContent?.trim());
+		expect(menuLabels).toEqual(['Edit', 'Close as paid', 'Copy', 'Delete']);
+
+		for (const item of menuItems) {
+			const svgs = item.querySelectorAll('svg');
+			expect(svgs).toHaveLength(1);
+			expect(svgs[0].getAttribute('aria-hidden')).toBe('true');
+		}
+
+		const closeItem = document.querySelector('[role="menuitem"][data-value="close-as-paid"]');
+		expect(closeItem).not.toBeNull();
+		for (const el of [closeItem!, ...Array.from(closeItem!.querySelectorAll('*'))]) {
+			expect(el.getAttribute('class') ?? '').not.toContain('text-success');
+		}
+
+		const deleteItem = document.querySelector('[role="menuitem"][data-value="delete"]');
+		expect(deleteItem).not.toBeNull();
+		expect(deleteItem!.classList.contains('text-red-600')).toBe(true);
+		const deleteSvg = deleteItem!.querySelector('svg');
+		expect(deleteSvg).not.toBeNull();
+		expect(deleteSvg!.classList.contains('text-red-600')).toBe(true);
 
 		const kebabEl = container.querySelector('button[title="Actions"]');
 		await page.getByRole('menuitem', { name: 'Close as paid' }).click();
@@ -447,12 +470,18 @@ describe('DenialCard.svelte', () => {
 		confirmSpy.mockRestore();
 	});
 
-	it('shows Reopen first in the menu for a closed denial with denial.reopen and invokes onReopen', async () => {
+	it('shows Reopen, Edit, Copy, Delete with icons for a closed denial with permissions and invokes onReopen', async () => {
 		const onReopen = vi.fn();
 		const closedDenial = { ...baseDenial, is_closed: true };
 		const { container } = render(DenialCard, {
 			denial: closedDenial as any,
-			effectivePermissions: { 'denial.reopen': true, 'denial.update': true },
+			effectivePermissions: {
+				'denial.reopen': true,
+				'denial.close': true,
+				'denial.update': true,
+				'denial.create': true,
+				'denial.delete': true
+			},
 			patientId: 10,
 			insurances: allInsurances as any,
 			labels: allLabels as any,
@@ -460,12 +489,23 @@ describe('DenialCard.svelte', () => {
 		});
 
 		await page.getByTitle('Actions').click();
-		const menuLabels = Array.from(document.querySelectorAll('[role="menuitem"]')).map((item) =>
-			item.textContent?.trim()
-		);
-		expect(menuLabels[0]).toBe('Reopen');
-		expect(menuLabels).toContain('Edit');
+		const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]'));
+		const menuLabels = menuItems.map((item) => item.textContent?.trim());
+		expect(menuLabels).toEqual(['Reopen', 'Edit', 'Copy', 'Delete']);
 		expect(container.querySelector('button[aria-label="Reopen"]')).toBeNull();
+
+		for (const item of menuItems) {
+			const svgs = item.querySelectorAll('svg');
+			expect(svgs).toHaveLength(1);
+			expect(svgs[0].getAttribute('aria-hidden')).toBe('true');
+		}
+
+		const deleteItem = document.querySelector('[role="menuitem"][data-value="delete"]');
+		expect(deleteItem).not.toBeNull();
+		expect(deleteItem!.classList.contains('text-red-600')).toBe(true);
+		const deleteSvg = deleteItem!.querySelector('svg');
+		expect(deleteSvg).not.toBeNull();
+		expect(deleteSvg!.classList.contains('text-red-600')).toBe(true);
 
 		const trigger = container.querySelector('button[title="Actions"]');
 		await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click();
@@ -505,5 +545,298 @@ describe('DenialCard.svelte', () => {
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Reopen', exact: true }))
 			.not.toBeInTheDocument();
+	});
+
+	const layoutPermissions = {
+		'denial.close': true,
+		'denial.update': true,
+		'denial.create': true,
+		'denial.delete': true
+	};
+
+	function stylePageContainer(container: HTMLElement) {
+		container.style.boxSizing = 'border-box';
+		container.style.width = '100%';
+		container.className = 'w-full p-4 lg:p-8';
+		const wrapper = document.createElement('div');
+		wrapper.className = 'mx-auto max-w-5xl';
+		while (container.firstChild) {
+			wrapper.appendChild(container.firstChild);
+		}
+		container.appendChild(wrapper);
+	}
+
+	async function withViewport(width: number, height: number, run: () => Promise<void>) {
+		const previousWidth = window.innerWidth;
+		const previousHeight = window.innerHeight;
+		const iframeHost = window.frameElement?.parentElement as HTMLElement | null;
+		const previousHostStyle = iframeHost?.style.cssText ?? '';
+		const previousHostScale = iframeHost?.getAttribute('data-scale') ?? null;
+
+		try {
+			await cdp().send('Emulation.setDeviceMetricsOverride', {
+				width,
+				height,
+				deviceScaleFactor: 1,
+				mobile: false
+			});
+			await page.viewport(width, height);
+			await expect.poll(() => window.innerWidth).toBe(width);
+
+			if (iframeHost) {
+				await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+				iframeHost.style.position = 'fixed';
+				iframeHost.style.top = '0';
+				iframeHost.style.left = '0';
+				iframeHost.style.width = `${width}px`;
+				iframeHost.style.height = `${height}px`;
+				iframeHost.style.margin = '0';
+				iframeHost.style.transform = 'none';
+				iframeHost.style.zIndex = '2147483647';
+				iframeHost.style.setProperty('--tester-transform', 'none');
+				iframeHost.style.setProperty('--tester-margin-left', '0px');
+				iframeHost.setAttribute('data-scale', '1');
+				await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+			}
+
+			await run();
+		} finally {
+			if (iframeHost) {
+				iframeHost.style.cssText = previousHostStyle;
+				if (previousHostScale === null) {
+					iframeHost.removeAttribute('data-scale');
+				} else {
+					iframeHost.setAttribute('data-scale', previousHostScale);
+				}
+			}
+			await cdp().send('Emulation.clearDeviceMetricsOverride');
+			await page.viewport(previousWidth, previousHeight);
+			await expect.poll(() => window.innerWidth).toBe(previousWidth);
+		}
+	}
+
+	function getLayoutNodes(container: HTMLElement) {
+		const card = container.querySelector('[data-denial-id="1"]') as HTMLElement | null;
+		expect(card).not.toBeNull();
+		const grid = card!.firstElementChild as HTMLElement | null;
+		expect(grid).not.toBeNull();
+
+		const children = Array.from(grid!.children) as HTMLElement[];
+		expect(children.length).toBeGreaterThanOrEqual(4);
+		const [dateCell, amountsWrapper, actionCluster, statusCell, ...trailingCells] = children;
+
+		expect(dateCell.textContent).toContain('Service date');
+		const amountCells = Array.from(amountsWrapper.children) as HTMLElement[];
+		expect(amountCells).toHaveLength(2);
+		const [billedCell, paidCell] = amountCells;
+		expect(billedCell.textContent).toContain('Billed');
+		expect(paidCell.textContent).toContain('Paid');
+		expect(actionCluster.querySelector('button[aria-label="Close as paid"]')).not.toBeNull();
+		expect(actionCluster.querySelector('button[title="Actions"]')).not.toBeNull();
+		expect(statusCell.textContent).toContain('Open');
+
+		return {
+			card: card!,
+			grid: grid!,
+			dateCell,
+			amountsWrapper,
+			billedCell,
+			paidCell,
+			actionCluster,
+			statusCell,
+			trailingCells
+		};
+	}
+
+	function getContentBounds(card: HTMLElement) {
+		const cardRect = card.getBoundingClientRect();
+		const cardStyle = getComputedStyle(card);
+		const contentLeft =
+			cardRect.left + parseFloat(cardStyle.borderLeftWidth) + parseFloat(cardStyle.paddingLeft);
+		const contentRight =
+			cardRect.right - parseFloat(cardStyle.borderRightWidth) - parseFloat(cardStyle.paddingRight);
+		return { cardRect, contentLeft, contentRight };
+	}
+
+	it('stacks secondary details full-width below the action cluster at 390px', async () => {
+		await withViewport(390, 900, async () => {
+			document.documentElement.dataset.theme = 'meridian';
+			const { container } = render(DenialCard, {
+				denial: baseDenial as any,
+				effectivePermissions: layoutPermissions,
+				patientId: 10,
+				insurances: allInsurances as any,
+				labels: allLabels as any,
+				onCloseAsPaid: vi.fn()
+			});
+			stylePageContainer(container);
+
+			const {
+				card,
+				dateCell,
+				amountsWrapper,
+				billedCell,
+				paidCell,
+				actionCluster,
+				statusCell,
+				trailingCells
+			} = getLayoutNodes(container);
+			expect(trailingCells).toHaveLength(2);
+			const [insuranceCell, followUpCell] = trailingCells;
+			expect(statusCell.textContent).toContain('Urgent');
+			expect(insuranceCell.textContent).toContain('Insurance:');
+			expect(insuranceCell.textContent).toContain('Blue Cross');
+			expect(followUpCell.textContent).toContain('Follow-up:');
+
+			const { cardRect, contentLeft, contentRight } = getContentBounds(card);
+			expect(cardRect.width).toBeGreaterThanOrEqual(354);
+			expect(cardRect.width).toBeLessThanOrEqual(362);
+
+			const dateRect = dateCell.getBoundingClientRect();
+			const amountsRect = amountsWrapper.getBoundingClientRect();
+			const billedRect = billedCell.getBoundingClientRect();
+			const paidRect = paidCell.getBoundingClientRect();
+			const actionRect = actionCluster.getBoundingClientRect();
+			const statusRect = statusCell.getBoundingClientRect();
+			const insuranceRect = insuranceCell.getBoundingClientRect();
+			const followUpRect = followUpCell.getBoundingClientRect();
+
+			expect(Math.abs(dateRect.top - actionRect.top)).toBeLessThanOrEqual(1);
+			expect(actionRect.left).toBeGreaterThanOrEqual(dateRect.right - 1);
+
+			expect(amountsRect.top).toBeGreaterThanOrEqual(dateRect.bottom - 1);
+			expect(Math.abs(billedRect.top - paidRect.top)).toBeLessThanOrEqual(1);
+			expect(paidRect.left).toBeGreaterThanOrEqual(billedRect.right - 1);
+			expect(actionRect.left).toBeGreaterThanOrEqual(amountsRect.right - 1);
+
+			expect(statusRect.top).toBeGreaterThanOrEqual(
+				Math.max(amountsRect.bottom, actionRect.bottom) - 1
+			);
+			expect(insuranceRect.top).toBeGreaterThanOrEqual(statusRect.bottom - 1);
+			expect(followUpRect.top).toBeGreaterThanOrEqual(insuranceRect.bottom - 1);
+
+			const contentWidth = contentRight - contentLeft;
+			for (const cellRect of [statusRect, insuranceRect, followUpRect]) {
+				expect(Math.abs(cellRect.left - contentLeft)).toBeLessThanOrEqual(1);
+				expect(Math.abs(cellRect.right - contentRight)).toBeLessThanOrEqual(1);
+				expect(Math.abs(cellRect.width - contentWidth)).toBeLessThanOrEqual(1);
+			}
+
+			await page
+				.elementLocator(card)
+				.screenshot({ path: '../../../../test-results/denial-card-390.png' });
+		});
+	});
+
+	it('aligns row one and row two columns at 1440px', async () => {
+		await withViewport(1440, 900, async () => {
+			document.documentElement.dataset.theme = 'meridian';
+			const { container } = render(DenialCard, {
+				denial: baseDenial as any,
+				effectivePermissions: layoutPermissions,
+				patientId: 10,
+				insurances: allInsurances as any,
+				labels: allLabels as any,
+				onCloseAsPaid: vi.fn()
+			});
+			stylePageContainer(container);
+
+			const {
+				card,
+				grid,
+				dateCell,
+				billedCell,
+				paidCell,
+				actionCluster,
+				statusCell,
+				trailingCells
+			} = getLayoutNodes(container);
+			expect(trailingCells).toHaveLength(2);
+			const [insuranceCell, followUpCell] = trailingCells;
+
+			const { cardRect, contentLeft, contentRight } = getContentBounds(card);
+			expect(cardRect.width).toBeGreaterThanOrEqual(1018);
+			expect(cardRect.width).toBeLessThanOrEqual(1030);
+
+			const dateRect = dateCell.getBoundingClientRect();
+			const billedRect = billedCell.getBoundingClientRect();
+			const paidRect = paidCell.getBoundingClientRect();
+			const actionRect = actionCluster.getBoundingClientRect();
+			const statusRect = statusCell.getBoundingClientRect();
+			const insuranceRect = insuranceCell.getBoundingClientRect();
+			const followUpRect = followUpCell.getBoundingClientRect();
+			const gap = parseFloat(getComputedStyle(grid).columnGap);
+
+			expect(Math.abs(billedRect.top - dateRect.top)).toBeLessThanOrEqual(1);
+			expect(Math.abs(paidRect.top - dateRect.top)).toBeLessThanOrEqual(1);
+			expect(Math.abs(actionRect.top - dateRect.top)).toBeLessThanOrEqual(1);
+			expect(billedRect.left).toBeGreaterThanOrEqual(dateRect.right - 1);
+			expect(paidRect.left).toBeGreaterThanOrEqual(billedRect.right - 1);
+			expect(actionRect.left).toBeGreaterThanOrEqual(paidRect.right - 1);
+
+			expect(statusRect.top).toBeGreaterThanOrEqual(dateRect.bottom - 1);
+			expect(Math.abs(insuranceRect.top - statusRect.top)).toBeLessThanOrEqual(1);
+			expect(Math.abs(followUpRect.top - statusRect.top)).toBeLessThanOrEqual(1);
+			expect(insuranceRect.left).toBeGreaterThan(statusRect.right - 1);
+			expect(followUpRect.left).toBeGreaterThan(insuranceRect.right - 1);
+
+			expect(Math.abs(dateRect.left - statusRect.left)).toBeLessThanOrEqual(1);
+			expect(Math.abs(statusRect.left - contentLeft)).toBeLessThanOrEqual(1);
+			expect(Math.abs(billedRect.left - insuranceRect.left)).toBeLessThanOrEqual(1);
+			expect(Math.abs(paidRect.left - followUpRect.left)).toBeLessThanOrEqual(1);
+			expect(Math.abs(followUpRect.right - contentRight)).toBeLessThanOrEqual(1);
+			expect(
+				Math.abs(followUpRect.width - (paidRect.width + actionRect.width + gap))
+			).toBeLessThanOrEqual(1);
+
+			expect(Math.abs(statusRect.width - insuranceRect.width * 2)).toBeLessThanOrEqual(2);
+			expect(Math.abs(insuranceRect.width - paidRect.width)).toBeLessThanOrEqual(1);
+			expect(Math.abs(insuranceRect.width - billedRect.width)).toBeLessThanOrEqual(1);
+
+			await page
+				.elementLocator(card)
+				.screenshot({ path: '../../../../test-results/denial-card-1440.png' });
+		});
+	});
+
+	it('keeps follow-up aligned to the Paid column at 1440px when insurance is omitted', async () => {
+		await withViewport(1440, 900, async () => {
+			const { container } = render(DenialCard, {
+				denial: { ...baseDenial, insurances: [] } as any,
+				effectivePermissions: layoutPermissions,
+				patientId: 10,
+				insurances: allInsurances as any,
+				labels: allLabels as any,
+				onCloseAsPaid: vi.fn()
+			});
+			stylePageContainer(container);
+
+			const { card, grid, dateCell, paidCell, actionCluster, statusCell, trailingCells } =
+				getLayoutNodes(container);
+			expect(trailingCells).toHaveLength(1);
+			const [followUpCell] = trailingCells;
+			expect(followUpCell.textContent).toContain('Follow-up:');
+
+			const { cardRect, contentLeft, contentRight } = getContentBounds(card);
+			expect(cardRect.width).toBeGreaterThanOrEqual(1018);
+			expect(cardRect.width).toBeLessThanOrEqual(1030);
+
+			const dateRect = dateCell.getBoundingClientRect();
+			const paidRect = paidCell.getBoundingClientRect();
+			const actionRect = actionCluster.getBoundingClientRect();
+			const statusRect = statusCell.getBoundingClientRect();
+			const followUpRect = followUpCell.getBoundingClientRect();
+			const gap = parseFloat(getComputedStyle(grid).columnGap);
+
+			expect(Math.abs(followUpRect.top - statusRect.top)).toBeLessThanOrEqual(1);
+			expect(Math.abs(dateRect.left - statusRect.left)).toBeLessThanOrEqual(1);
+			expect(Math.abs(statusRect.left - contentLeft)).toBeLessThanOrEqual(1);
+			expect(Math.abs(statusRect.width - paidRect.width * 2)).toBeLessThanOrEqual(2);
+			expect(Math.abs(followUpRect.left - paidRect.left)).toBeLessThanOrEqual(1);
+			expect(Math.abs(followUpRect.right - contentRight)).toBeLessThanOrEqual(1);
+			expect(
+				Math.abs(followUpRect.width - (paidRect.width + actionRect.width + gap))
+			).toBeLessThanOrEqual(1);
+		});
 	});
 });
