@@ -5,6 +5,18 @@ import { logAudit } from '$lib/server/audit';
 import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 
+const CSV_FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
+
+function serializeAuditCsvCell(value: unknown): string {
+	if (value === null || value === undefined) return '';
+	const raw = typeof value === 'object' ? JSON.stringify(value) : String(value);
+	const safe = CSV_FORMULA_TRIGGER_RE.test(raw) ? `'${raw}` : raw;
+	if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+		return `"${safe.replace(/"/g, '""')}"`;
+	}
+	return safe;
+}
+
 export const GET: RequestHandler = async (event) => {
 	const { locals, url } = event;
 	const user = await locals.getUser();
@@ -40,18 +52,7 @@ export const GET: RequestHandler = async (event) => {
 		'details'
 	];
 	const rows = (logs ?? []).map((log) =>
-		headers
-			.map((h) => {
-				const val = (log as Record<string, unknown>)[h];
-				if (val === null || val === undefined) return '';
-				const str = typeof val === 'object' ? JSON.stringify(val) : String(val);
-				// Escape CSV: wrap in quotes if contains comma, quote, or newline
-				if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-					return `"${str.replace(/"/g, '""')}"`;
-				}
-				return str;
-			})
-			.join(',')
+		headers.map((h) => serializeAuditCsvCell((log as Record<string, unknown>)[h])).join(',')
 	);
 
 	const csv = [headers.join(','), ...rows].join('\n');
