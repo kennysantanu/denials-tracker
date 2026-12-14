@@ -41,7 +41,11 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	if (user) redirect(303, redirectTo);
 
 	const form = await superValidate(zod(signInSchema));
-	return { form, redirectTo };
+	return {
+		form,
+		redirectTo,
+		logoutFailed: url.searchParams.get('logout') === 'failed'
+	};
 };
 
 export const actions: Actions = {

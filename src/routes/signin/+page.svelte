@@ -32,6 +32,15 @@
 			<p class="mt-2 text-sm text-surface-500">Sign in to your account</p>
 		</div>
 
+		{#if data.logoutFailed}
+			<div
+				role="status"
+				class="rounded-md border border-surface-200 bg-surface-50 px-3 py-2 text-sm text-surface-700"
+			>
+				You’re signed out on this device. The server couldn’t confirm the sign-out.
+			</div>
+		{/if}
+
 		<form method="POST" use:enhance class="space-y-4" aria-busy={$delayed}>
 			<input type="hidden" name="redirectTo" value={data.redirectTo} />
 
