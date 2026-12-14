@@ -1,5 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
+import type { Database } from '../../src/lib/supabase';
 import { test, expect, credentials, userClient } from './fixtures';
+
+function anonClient() {
+	return createClient<Database>(
+		process.env.PUBLIC_SUPABASE_URL!,
+		process.env.PUBLIC_SUPABASE_ANON_KEY!,
+		{
+			auth: { persistSession: false, autoRefreshToken: false }
+		}
+	);
+}
 
 test('service client writes audit and app events via write_event and persists correlation and actor columns', async ({
 	dbAdmin
@@ -182,7 +194,10 @@ test('write_event rejects invalid stream, oversized payload, missing action, and
 	expect(badOutcome.error?.code).toBe('22023');
 });
 
-test('authenticated user clients cannot execute write_event', async ({ editorDb }) => {
+test('anonymous and authenticated user clients cannot execute write_event', async ({
+	editorDb
+}) => {
+	const anonDb = anonClient();
 	const adminDb = await userClient('admin');
 	const requestId = randomUUID();
 	const args = {
@@ -194,6 +209,9 @@ test('authenticated user clients cannot execute write_event', async ({ editorDb 
 		p_payload: { action: 'view', resource_type: 'patient' }
 	};
 
+	const anonResult = await anonDb.rpc('write_event', args);
+	expect(anonResult.error?.code).toBe('42501');
+
 	const editorResult = await editorDb.rpc('write_event', args);
 	expect(editorResult.error?.code).toBe('42501');
 
@@ -201,54 +219,197 @@ test('authenticated user clients cannot execute write_event', async ({ editorDb 
 	expect(adminResult.error?.code).toBe('42501');
 });
 
-test('authenticated direct insert cannot forge actor_ref but succeeds with null identity columns', async ({
+test('direct inserts into audit_log and app_events are denied with 42501 for anon, authenticated, and service_role', async ({
 	editorDb,
 	dbAdmin
 }) => {
+	const anonDb = anonClient();
 	const editorId = credentials('editor').id;
-	const adminId = credentials('admin').id;
-	const marker = `rls-self-${randomUUID()}`;
+	const marker = `direct-insert-denied-${randomUUID()}`;
+	const auditMarkers = [`${marker}-audit-anon`, `${marker}-audit-auth`, `${marker}-audit-service`];
+	const appMarkers = [`${marker}-app-anon`, `${marker}-app-auth`, `${marker}-app-service`];
 
 	try {
-		const forged = await editorDb.from('audit_log').insert({
-			user_id: editorId,
-			actor_ref: adminId,
+		// 1. anon direct insert into audit_log (without .select())
+		const anonAudit = await anonDb.from('audit_log').insert({
+			user_id: null,
+			actor_ref: null,
+			request_id: null,
+			ip_address: null,
 			action: 'view',
 			resource_type: 'patient',
-			resource_id: `${marker}-forged`
+			resource_id: auditMarkers[0]
 		});
-		expect(forged.error?.code).toBe('42501');
+		expect(anonAudit.error?.code).toBe('42501');
 
-		const allowed = await editorDb.from('audit_log').insert({
+		// 2. authenticated (editor) direct insert into audit_log with payload valid under old policy
+		const authAudit = await editorDb.from('audit_log').insert({
 			user_id: editorId,
 			actor_ref: null,
 			request_id: null,
 			ip_address: null,
 			action: 'view',
 			resource_type: 'patient',
-			resource_id: marker
+			resource_id: auditMarkers[1]
 		});
-		expect(allowed.error).toBeNull();
+		expect(authAudit.error?.code).toBe('42501');
 
-		const persisted = await dbAdmin
+		// 3. service_role direct insert into audit_log
+		const serviceAudit = await dbAdmin.from('audit_log').insert({
+			user_id: editorId,
+			actor_ref: null,
+			request_id: null,
+			ip_address: null,
+			action: 'view',
+			resource_type: 'patient',
+			resource_id: auditMarkers[2]
+		});
+		expect(serviceAudit.error?.code).toBe('42501');
+
+		// 4. anon direct insert into app_events (without .select())
+		const anonApp = await anonDb.from('app_events').insert({
+			event_name: 'denial.updated',
+			feature_area: 'denial',
+			outcome: 'success',
+			actor_user_id: null,
+			actor_ref: null,
+			request_id: null,
+			ip_address: null,
+			resource_type: 'denial',
+			resource_id: appMarkers[0]
+		});
+		expect(anonApp.error?.code).toBe('42501');
+
+		// 5. authenticated (editor) direct insert into app_events with payload valid under old policy
+		const authApp = await editorDb.from('app_events').insert({
+			event_name: 'denial.updated',
+			feature_area: 'denial',
+			outcome: 'success',
+			actor_user_id: editorId,
+			actor_ref: null,
+			request_id: null,
+			ip_address: null,
+			resource_type: 'denial',
+			resource_id: appMarkers[1]
+		});
+		expect(authApp.error?.code).toBe('42501');
+
+		// 6. service_role direct insert into app_events
+		const serviceApp = await dbAdmin.from('app_events').insert({
+			event_name: 'denial.updated',
+			feature_area: 'denial',
+			outcome: 'success',
+			actor_user_id: editorId,
+			actor_ref: null,
+			request_id: null,
+			ip_address: null,
+			resource_type: 'denial',
+			resource_id: appMarkers[2]
+		});
+		expect(serviceApp.error?.code).toBe('42501');
+
+		// Verify zero rows persisted on either table for all markers
+		const persistedAudit = await dbAdmin
 			.from('audit_log')
-			.select('user_id, actor_ref, request_id, ip_address, resource_id')
-			.eq('resource_id', marker)
-			.single();
-		expect(persisted.error).toBeNull();
-		expect(persisted.data).toEqual({
-			user_id: editorId,
-			actor_ref: null,
-			request_id: null,
-			ip_address: null,
-			resource_id: marker
-		});
+			.select('id, resource_id')
+			.in('resource_id', auditMarkers);
+		expect(persistedAudit.error).toBeNull();
+		expect(persistedAudit.data).toEqual([]);
+
+		const persistedApp = await dbAdmin
+			.from('app_events')
+			.select('id, resource_id')
+			.in('resource_id', appMarkers);
+		expect(persistedApp.error).toBeNull();
+		expect(persistedApp.data).toEqual([]);
 	} finally {
-		const cleanup = await dbAdmin
+		const auditCleanup = await dbAdmin.from('audit_log').delete().in('resource_id', auditMarkers);
+		if (auditCleanup.error) throw auditCleanup.error;
+
+		const appCleanup = await dbAdmin.from('app_events').delete().in('resource_id', appMarkers);
+		if (appCleanup.error) throw appCleanup.error;
+	}
+});
+
+test('service role can delete audit_log and app_events rows seeded via write_event', async ({
+	dbAdmin
+}) => {
+	const editorId = credentials('editor').id;
+	const auditRequestId = randomUUID();
+	const appRequestId = randomUUID();
+
+	try {
+		const auditWrite = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: auditRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'view',
+				resource_type: 'patient',
+				resource_id: '42',
+				details: { endpoint: '/api/patients/42', resultCount: 1 }
+			}
+		});
+		expect(auditWrite.error).toBeNull();
+
+		const appWrite = await dbAdmin.rpc('write_event', {
+			p_stream: 'app',
+			p_actor_ref: editorId,
+			p_request_id: appRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				event_name: 'denial.updated',
+				feature_area: 'denial',
+				outcome: 'success',
+				resource_type: 'denial',
+				resource_id: '101',
+				metadata: { is_closed: false }
+			}
+		});
+		expect(appWrite.error).toBeNull();
+
+		const seededAudit = await dbAdmin
 			.from('audit_log')
-			.delete()
-			.in('resource_id', [marker, `${marker}-forged`]);
-		if (cleanup.error) throw cleanup.error;
+			.select('id, request_id')
+			.eq('request_id', auditRequestId);
+		expect(seededAudit.error).toBeNull();
+		expect(seededAudit.data).toHaveLength(1);
+
+		const seededApp = await dbAdmin
+			.from('app_events')
+			.select('id, request_id')
+			.eq('request_id', appRequestId);
+		expect(seededApp.error).toBeNull();
+		expect(seededApp.data).toHaveLength(1);
+
+		const deleteAudit = await dbAdmin.from('audit_log').delete().eq('request_id', auditRequestId);
+		expect(deleteAudit.error).toBeNull();
+
+		const deleteApp = await dbAdmin.from('app_events').delete().eq('request_id', appRequestId);
+		expect(deleteApp.error).toBeNull();
+
+		const remainingAudit = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.eq('request_id', auditRequestId);
+		expect(remainingAudit.error).toBeNull();
+		expect(remainingAudit.data).toEqual([]);
+
+		const remainingApp = await dbAdmin
+			.from('app_events')
+			.select('id')
+			.eq('request_id', appRequestId);
+		expect(remainingApp.error).toBeNull();
+		expect(remainingApp.data).toEqual([]);
+	} finally {
+		const auditCleanup = await dbAdmin.from('audit_log').delete().eq('request_id', auditRequestId);
+		if (auditCleanup.error) throw auditCleanup.error;
+
+		const appCleanup = await dbAdmin.from('app_events').delete().eq('request_id', appRequestId);
+		if (appCleanup.error) throw appCleanup.error;
 	}
 });
 
