@@ -84,4 +84,29 @@ describe('renderNoteMarkdown', () => {
 		expectNoActiveHtml(http);
 		expectNoActiveHtml(mailto);
 	});
+
+	it('renders a single newline as a line break', () => {
+		const html = renderNoteMarkdown('line one\nline two');
+
+		expect(html).toMatch(/<p>line one<br\s*\/?>line two<\/p>/);
+	});
+
+	it('renders blank lines as separate paragraphs', () => {
+		const html = renderNoteMarkdown('para one\n\npara two');
+
+		expect(html).toContain('<p>para one</p>');
+		expect(html).toContain('<p>para two</p>');
+		expect(html).not.toMatch(/<br\s*\/?>/);
+	});
+
+	it('preserves list and code block structure with single newlines', () => {
+		const listHtml = renderNoteMarkdown('- first line\n  second line\n- next item');
+		expect(listHtml).toContain('<ul>');
+		expect(listHtml).toMatch(/<li>first line<br\s*\/?>\s*second line<\/li>/);
+		expect(listHtml).toContain('<li>next item</li>');
+
+		const codeHtml = renderNoteMarkdown('```\nfirst line\nsecond line\n```');
+		expect(codeHtml).toContain('<pre><code>first line\nsecond line\n</code></pre>');
+		expect(codeHtml).not.toMatch(/<br\s*\/?>/);
+	});
 });
