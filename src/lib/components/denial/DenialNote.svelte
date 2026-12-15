@@ -7,6 +7,8 @@
 	import { renderNoteMarkdown } from '$lib/renderNoteMarkdown';
 	import { NoteEditor } from '$lib/components/ui';
 	import { Menu } from '@skeletonlabs/skeleton-svelte';
+	import Pencil from '@lucide/svelte/icons/pencil';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
 
 	type FileRow = Database['public']['Tables']['files']['Row'];
 
@@ -206,17 +208,19 @@
 								{#if effectivePermissions['note.update']}
 									<Menu.Item
 										value="edit"
-										class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
+										class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
 									>
-										Edit
+										<Pencil class="h-4 w-4 shrink-0" aria-hidden="true" />
+										<span>Edit</span>
 									</Menu.Item>
 								{/if}
 								{#if effectivePermissions['note.delete']}
 									<Menu.Item
 										value="delete"
-										class="w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-surface-100"
+										class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm text-red-600 hover:bg-surface-100"
 									>
-										Delete
+										<Trash2 class="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+										<span>Delete</span>
 									</Menu.Item>
 								{/if}
 							</Menu.Content>
