@@ -4,7 +4,7 @@ import sanitizeHtml from 'sanitize-html';
 const allowedSchemes = ['http', 'https', 'mailto'];
 
 export function renderNoteMarkdown(markdown: string): string {
-	const raw = marked.parse(markdown, { async: false });
+	const raw = marked.parse(markdown, { async: false, breaks: true });
 	return sanitizeHtml(raw, {
 		allowedTags: [
 			'p',
