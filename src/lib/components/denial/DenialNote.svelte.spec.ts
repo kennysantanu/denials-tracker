@@ -39,6 +39,18 @@ const note = {
 	notes_files: []
 };
 
+function colorToRgb(color: string): [number, number, number] {
+	const canvas = document.createElement('canvas');
+	canvas.width = 1;
+	canvas.height = 1;
+	const ctx = canvas.getContext('2d');
+	if (!ctx) throw new Error('2d canvas context unavailable');
+	ctx.fillStyle = color;
+	ctx.fillRect(0, 0, 1, 1);
+	const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+	return [r, g, b];
+}
+
 describe('DenialNote.svelte', () => {
 	it('opens note actions from the keyboard and returns focus to the trigger on Escape', async () => {
 		render(DenialNote, {
@@ -67,10 +79,47 @@ describe('DenialNote.svelte', () => {
 		expect(positioner!.getAttribute('data-part')).toBe('positioner');
 		await expect.poll(() => getComputedStyle(positioner!).zIndex).toBe('50');
 
-		const labels = Array.from(document.querySelectorAll('[role="menuitem"]')).map((item) =>
-			item.textContent?.trim()
-		);
+		const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]'));
+		const labels = menuItems.map((item) => item.textContent?.trim());
 		expect(labels).toEqual(['Edit', 'Delete']);
+
+		for (const item of menuItems) {
+			expect(getComputedStyle(item).justifyContent).toBe('flex-start');
+			const svgs = item.querySelectorAll('svg');
+			expect(svgs).toHaveLength(1);
+			expect(svgs[0].getAttribute('aria-hidden')).toBe('true');
+			const iconRect = svgs[0].getBoundingClientRect();
+			expect(iconRect.width).toBe(16);
+			expect(iconRect.height).toBe(16);
+			const label = item.querySelector('span');
+			expect(label).not.toBeNull();
+			const gap = label!.getBoundingClientRect().left - iconRect.right;
+			expect(gap).toBeGreaterThanOrEqual(4);
+			expect(gap).toBeLessThanOrEqual(12);
+		}
+
+		const editItem = document.querySelector('[role="menuitem"][data-value="edit"]');
+		expect(editItem).not.toBeNull();
+		const editSvg = editItem!.querySelector('svg');
+		expect(editSvg).not.toBeNull();
+		expect(editSvg!.classList.contains('text-red-600')).toBe(false);
+
+		const deleteItem = document.querySelector('[role="menuitem"][data-value="delete"]');
+		expect(deleteItem).not.toBeNull();
+		expect(deleteItem!.classList.contains('text-red-600')).toBe(true);
+		const deleteSvg = deleteItem!.querySelector('svg');
+		expect(deleteSvg).not.toBeNull();
+		expect(deleteSvg!.classList.contains('text-red-600')).toBe(true);
+
+		const editColor = getComputedStyle(editItem!).color;
+		const deleteColor = getComputedStyle(deleteItem!).color;
+		expect(deleteColor).not.toBe(editColor);
+		const [r, g, b] = colorToRgb(deleteColor);
+		expect(r).toBeGreaterThan(150);
+		expect(g).toBeLessThan(100);
+		expect(b).toBeLessThan(100);
+		expect(getComputedStyle(deleteSvg!).color).toBe(deleteColor);
+		expect(getComputedStyle(editSvg!).color).not.toBe(deleteColor);
 
 		await userEvent.keyboard('{Escape}');
 		await expect.poll(() => document.activeElement).toBe(triggerEl);
