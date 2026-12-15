@@ -29,6 +29,8 @@
 		attachedFiles?: FileRow[];
 		/** Show the file upload input (default: true) */
 		showUpload?: boolean;
+		/** Show remove/undo controls for attached files (default: true) */
+		showRemove?: boolean;
 		/** Field name for new file uploads (default: "files") */
 		uploadName?: string;
 		/** Field name for existing file hidden inputs (default: "existing_files") */
@@ -49,6 +51,7 @@
 		rows = 3,
 		attachedFiles = [],
 		showUpload = true,
+		showRemove = true,
 		uploadName = 'files',
 		existingName = 'existing_files',
 		removeName = 'remove_files',
@@ -66,6 +69,7 @@
 
 	// Edit mode: files to remove from already-attached
 	let filesToRemove = $state<string[]>([]);
+	let fileInput = $state<HTMLInputElement | null>(null);
 
 	let isEditMode = $derived(attachedFiles.length > 0);
 
@@ -185,6 +189,9 @@
 		selectedExistingFiles = [];
 		filesToRemove = [];
 		showExistingPicker = false;
+		if (fileInput) {
+			fileInput.value = '';
+		}
 	}
 
 	const autoresize: Attachment<HTMLTextAreaElement> = (node) => {
@@ -202,9 +209,11 @@
 
 <!-- Hidden inputs for form submission -->
 {#if isEditMode}
-	{#each filesToRemove as fileName (fileName)}
-		<input type="hidden" name={removeName} value={fileName} />
-	{/each}
+	{#if showRemove}
+		{#each filesToRemove as fileName (fileName)}
+			<input type="hidden" name={removeName} value={fileName} />
+		{/each}
+	{/if}
 	{#each selectedExistingFiles as file (file.name)}
 		<input type="hidden" name={addName} value={file.name} />
 	{/each}
@@ -239,27 +248,29 @@
 		<p class="mb-1 text-xs font-medium text-surface-600">Attached files:</p>
 		<div class="flex flex-wrap gap-1.5">
 			{#each attachedFiles as file (file.name)}
-				{@const isRemoved = filesToRemove.includes(file.name)}
+				{@const isRemoved = showRemove && filesToRemove.includes(file.name)}
 				<span
 					class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs {isRemoved
 						? 'bg-red-100 text-red-600 line-through'
 						: 'bg-surface-100 text-surface-700'}"
 				>
 					{displayFileName(file.name)}
-					{#if isRemoved}
-						<button
-							type="button"
-							class="ml-0.5 inline-flex items-center text-red-500 hover:text-red-800"
-							onclick={() => unmarkFileForRemoval(file.name)}
-							aria-label="Undo remove"><Undo2 class="h-3 w-3" /></button
-						>
-					{:else}
-						<button
-							type="button"
-							class="ml-0.5 inline-flex items-center text-surface-400 hover:text-red-600"
-							onclick={() => markFileForRemoval(file.name)}
-							aria-label="Remove file"><X class="h-3 w-3" /></button
-						>
+					{#if showRemove}
+						{#if isRemoved}
+							<button
+								type="button"
+								class="ml-0.5 inline-flex items-center text-red-500 hover:text-red-800"
+								onclick={() => unmarkFileForRemoval(file.name)}
+								aria-label="Undo remove"><Undo2 class="h-3 w-3" /></button
+							>
+						{:else}
+							<button
+								type="button"
+								class="ml-0.5 inline-flex items-center text-surface-400 hover:text-red-600"
+								onclick={() => markFileForRemoval(file.name)}
+								aria-label="Remove file"><X class="h-3 w-3" /></button
+							>
+						{/if}
 					{/if}
 				</span>
 			{/each}
@@ -274,6 +285,7 @@
 			Upload New Files (optional)
 		</label>
 		<input
+			bind:this={fileInput}
 			type="file"
 			id="note-editor-files"
 			name={uploadName}
@@ -372,17 +384,17 @@
 										>
 											<td class="px-2 py-2">
 												<div class="flex items-center gap-1.5">
-												<span class="shrink-0">
-													{#if alreadyAttached || isSelected}
-														<Check
-															class="h-3.5 w-3.5 {alreadyAttached
-																? 'text-surface-400'
-																: 'text-primary-600'}"
-														/>
-													{:else}
-														<span class="block h-3.5 w-3.5"></span>
-													{/if}
-												</span>
+													<span class="shrink-0">
+														{#if alreadyAttached || isSelected}
+															<Check
+																class="h-3.5 w-3.5 {alreadyAttached
+																	? 'text-surface-400'
+																	: 'text-primary-600'}"
+															/>
+														{:else}
+															<span class="block h-3.5 w-3.5"></span>
+														{/if}
+													</span>
 													<span
 														class="min-w-0 truncate {isSelected
 															? 'font-medium text-primary-800'
@@ -399,7 +411,7 @@
 														}}
 														class="shrink-0 rounded p-0.5 text-surface-400 hover:bg-surface-200 hover:text-surface-700"
 													>
-													<Eye class="h-3.5 w-3.5" />
+														<Eye class="h-3.5 w-3.5" />
 													</button>
 												</div>
 											</td>

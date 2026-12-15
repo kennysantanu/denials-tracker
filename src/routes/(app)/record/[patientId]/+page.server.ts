@@ -1,7 +1,7 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
 import type { Database } from '$lib/supabase';
-import { getPatientById, updatePatient } from '$lib/server/db/patients';
+import { getPatientById, updatePatient, normalizeOfficeAllyPid } from '$lib/server/db/patients';
 import {
 	getDenialsByPatient,
 	findExactDenialByServiceDates,
@@ -36,6 +36,19 @@ function parsePositiveInt(raw: FormDataEntryValue | string | null | undefined): 
 	if (!/^[1-9]\d*$/.test(trimmed)) return null;
 	const value = Number(trimmed);
 	return Number.isSafeInteger(value) ? value : null;
+}
+
+function isValidIsoDate(value: string): boolean {
+	const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+	if (!match) return false;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+	const date = new Date(Date.UTC(year, month - 1, day));
+	return (
+		date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+	);
 }
 
 function parseStrictPaidAmount(
@@ -1264,13 +1277,13 @@ export const actions: Actions = {
 		return { success: true };
 	},
 
-	updatePatientNote: async (event) => {
+	updatePatient: async (event) => {
 		const { locals, params, request } = event;
 		const user = await locals.getUser();
 		if (!user) redirect(303, '/signin');
 
-		const patientId = parseInt(params.patientId, 10);
-		if (isNaN(patientId)) return fail(400, { error: 'Invalid patient ID' });
+		const patientId = parsePositiveInt(params.patientId);
+		if (!patientId) return fail(400, { error: 'Invalid patient ID' });
 
 		await requirePermission(event, 'patient.update', {
 			resourceType: 'patient',
@@ -1279,73 +1292,66 @@ export const actions: Actions = {
 		});
 
 		const formData = await request.formData();
-		const note = (formData.get('note') as string)?.trim() || null;
-		const filesToRemove = formData.getAll('remove_files').map(String).filter(Boolean);
-		const newFiles = formData.getAll('files') as File[];
+		const rawFirstName = formData.get('first_name');
+		const rawLastName = formData.get('last_name');
+		const rawDateOfBirth = formData.get('date_of_birth');
+		const rawOaPid = formData.get('oa_pid');
+		const rawNote = formData.get('note');
+
+		const first_name = typeof rawFirstName === 'string' ? rawFirstName.trim() : '';
+		const last_name = typeof rawLastName === 'string' ? rawLastName.trim() : '';
+		const date_of_birth = typeof rawDateOfBirth === 'string' ? rawDateOfBirth.trim() : '';
+		const oa_pid = normalizeOfficeAllyPid(typeof rawOaPid === 'string' ? rawOaPid : null);
+		const note = typeof rawNote === 'string' ? rawNote.trim() || null : null;
+
+		const filesToRemove = formData
+			.getAll('remove_files')
+			.filter((value): value is string => typeof value === 'string')
+			.map((value) => value.trim())
+			.filter(Boolean);
+		const newFiles = formData
+			.getAll('files')
+			.filter(
+				(value): value is File => value instanceof File && value.size > 0 && Boolean(value.name)
+			);
+
+		if (newFiles.length > 0) {
+			await requirePermission(event, 'file.upload', {
+				resourceType: 'patient_file',
+				resourceId: String(patientId),
+				subjectPatientId: patientId
+			});
+		}
+
+		if (filesToRemove.length > 0) {
+			await requirePermission(event, 'file.delete', {
+				resourceType: 'patient_file',
+				resourceId: String(patientId),
+				subjectPatientId: patientId
+			});
+		}
+
+		if (!first_name) return fail(400, { error: 'First name is required' });
+		if (!last_name) return fail(400, { error: 'Last name is required' });
+		if (!isValidIsoDate(date_of_birth)) {
+			return fail(400, { error: 'A valid date of birth is required' });
+		}
 
 		const supabase = locals.supabase;
 
-		const { error: updateError } = await updatePatient(supabase, patientId, { note });
+		const { error: updateError } = await updatePatient(supabase, patientId, {
+			first_name,
+			last_name,
+			date_of_birth,
+			note,
+			oa_pid
+		});
 		if (updateError) {
-			return fail(400, { error: updateError.message });
-		}
-
-		// Remove files marked for deletion (verify they belong to this patient first)
-		for (const fileName of filesToRemove) {
-			const { data: pf } = await supabase
-				.from('patients_files')
-				.select('file_name')
-				.eq('patient_id', patientId)
-				.eq('file_name', fileName)
-				.maybeSingle();
-			if (!pf) continue;
-
-			await supabase.storage.from('files').remove([fileName]);
-			await supabase
-				.from('patients_files')
-				.delete()
-				.eq('patient_id', patientId)
-				.eq('file_name', fileName);
-			await supabase.from('files').delete().eq('name', fileName);
-		}
-
-		// Upload new files and link existing library files
-		const uploadedFilePaths: string[] = [];
-		try {
-			for (const file of newFiles) {
-				if (!file.size || !file.name) continue;
-
-				const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-				const storagePath = await getPatientFilePath(supabase, patientId, safeName);
-
-				const { error: uploadError } = await uploadFile(supabase, storagePath, file, {
-					contentType: file.type
-				});
-				if (uploadError) throw new Error(`Failed to upload ${file.name}: ${uploadError.message}`);
-
-				uploadedFilePaths.push(storagePath);
-
-				await supabase
-					.from('files')
-					.insert({ name: storagePath, size: file.size, mimetype: file.type || null });
-				await supabase
-					.from('patients_files')
-					.insert({ patient_id: patientId, file_name: storagePath });
-			}
-		} catch (err) {
-			if (uploadedFilePaths.length > 0) {
-				await supabase.storage.from('files').remove(uploadedFilePaths);
-				for (const fp of uploadedFilePaths) {
-					await supabase.from('files').delete().eq('name', fp);
-					await supabase.from('patients_files').delete().eq('file_name', fp);
-				}
-			}
-			const message = err instanceof Error ? err.message : 'Failed to save files';
-			return fail(400, { error: message });
+			return fail(500, { error: 'Failed to update patient' });
 		}
 
 		const eventContext = buildEventContext(locals, user.id);
-		logAudit(eventContext, 'update', 'patient', String(patientId), { field: 'note' });
+		logAudit(eventContext, 'update', 'patient', String(patientId), { field: 'patient' });
 		logAppEvent(eventContext, {
 			eventName: 'patient.updated',
 			featureArea: 'patient',
@@ -1354,8 +1360,93 @@ export const actions: Actions = {
 			resourceType: 'patient',
 			resourceId: String(patientId),
 			subjectPatientId: patientId,
-			metadata: { field: 'note' }
+			metadata: { field: 'patient' }
 		});
+
+		const uploadedFilePaths: string[] = [];
+		try {
+			// Remove files marked for deletion (verify they belong to this patient first)
+			for (const fileName of filesToRemove) {
+				const { data: pf, error: ownershipError } = await supabase
+					.from('patients_files')
+					.select('file_name')
+					.eq('patient_id', patientId)
+					.eq('file_name', fileName)
+					.maybeSingle();
+				if (ownershipError) {
+					throw new Error(`Failed to verify ${fileName}: ${ownershipError.message}`);
+				}
+				if (!pf) continue;
+
+				const { error: storageDeleteError } = await supabase.storage
+					.from('files')
+					.remove([fileName]);
+				if (storageDeleteError) {
+					throw new Error(`Failed to remove ${fileName}: ${storageDeleteError.message}`);
+				}
+
+				const { error: unlinkError } = await supabase
+					.from('patients_files')
+					.delete()
+					.eq('patient_id', patientId)
+					.eq('file_name', fileName);
+				if (unlinkError) {
+					throw new Error(`Failed to unlink ${fileName}: ${unlinkError.message}`);
+				}
+
+				const { error: fileDeleteError } = await supabase
+					.from('files')
+					.delete()
+					.eq('name', fileName);
+				if (fileDeleteError) {
+					throw new Error(
+						`Failed to delete file record for ${fileName}: ${fileDeleteError.message}`
+					);
+				}
+			}
+
+			// Upload new files and link them to this patient
+			for (const file of newFiles) {
+				const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+				const storagePath = await getPatientFilePath(supabase, patientId, safeName);
+
+				const { error: uploadError } = await uploadFile(supabase, storagePath, file, {
+					contentType: file.type
+				});
+				if (uploadError) {
+					throw new Error(`Failed to upload ${file.name}: ${uploadError.message}`);
+				}
+
+				uploadedFilePaths.push(storagePath);
+
+				const { error: fileDbError } = await supabase
+					.from('files')
+					.insert({ name: storagePath, size: file.size, mimetype: file.type || null });
+				if (fileDbError) {
+					throw new Error(`Failed to save file record for ${file.name}: ${fileDbError.message}`);
+				}
+
+				const { error: linkError } = await supabase
+					.from('patients_files')
+					.insert({ patient_id: patientId, file_name: storagePath });
+				if (linkError) {
+					throw new Error(`Failed to link ${file.name}: ${linkError.message}`);
+				}
+			}
+		} catch (err) {
+			if (uploadedFilePaths.length > 0) {
+				await supabase.storage.from('files').remove(uploadedFilePaths);
+				for (const fp of uploadedFilePaths) {
+					await supabase.from('patients_files').delete().eq('file_name', fp);
+					await supabase.from('files').delete().eq('name', fp);
+				}
+			}
+			const detail = err instanceof Error ? err.message : 'Failed to save files';
+			return fail(400, {
+				patientSaved: true,
+				error: `Patient details were saved, but file changes failed: ${detail}`
+			});
+		}
 
 		return { success: true };
 	},

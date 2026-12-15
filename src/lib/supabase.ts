@@ -658,6 +658,7 @@ export type Database = {
 					is_active: boolean;
 					last_name: string;
 					note: string | null;
+					oa_pid: string | null;
 					updated_at: string | null;
 				};
 				Insert: {
@@ -668,6 +669,7 @@ export type Database = {
 					is_active?: boolean;
 					last_name: string;
 					note?: string | null;
+					oa_pid?: string | null;
 					updated_at?: string | null;
 				};
 				Update: {
@@ -678,6 +680,7 @@ export type Database = {
 					is_active?: boolean;
 					last_name?: string;
 					note?: string | null;
+					oa_pid?: string | null;
 					updated_at?: string | null;
 				};
 				Relationships: [];

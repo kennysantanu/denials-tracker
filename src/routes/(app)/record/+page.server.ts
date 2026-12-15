@@ -1,6 +1,10 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
-import { getPatientsPaginated, createPatient } from '$lib/server/db/patients';
+import {
+	getPatientsPaginated,
+	createPatient,
+	normalizeOfficeAllyPid
+} from '$lib/server/db/patients';
 import { logAudit } from '$lib/server/audit';
 import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
@@ -67,6 +71,8 @@ export const actions: Actions = {
 		const last_name = String(formData.get('last_name') ?? '').trim();
 		const date_of_birth = String(formData.get('date_of_birth') ?? '').trim();
 		const note = String(formData.get('note') ?? '').trim() || undefined;
+		const rawOaPid = formData.get('oa_pid');
+		const oa_pid = normalizeOfficeAllyPid(typeof rawOaPid === 'string' ? rawOaPid : null);
 
 		if (!first_name || !last_name || !date_of_birth) {
 			return fail(400, { error: 'First name, last name, and date of birth are required' });
@@ -76,11 +82,12 @@ export const actions: Actions = {
 			first_name,
 			last_name,
 			date_of_birth,
-			note
+			note,
+			oa_pid
 		});
 
 		if (error || !patient) {
-			return fail(500, { error: error?.message ?? 'Failed to create patient' });
+			return fail(500, { error: 'Failed to create patient' });
 		}
 
 		logAudit(buildEventContext(locals, user.id), 'create', 'patient', String(patient.id), {

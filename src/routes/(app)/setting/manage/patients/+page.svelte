@@ -13,18 +13,26 @@
 	let editFirst = $state('');
 	let editLast = $state('');
 	let editDob = $state('');
+	let editOaPid = $state('');
 	let editNote = $state('');
 
 	let permissions = $derived((page.data as any).effectivePermissions ?? {});
-	let canCreate = $derived(permissions['patient.create'] === true || permissions['break_glass.admin'] === true);
-	let canUpdate = $derived(permissions['patient.update'] === true || permissions['break_glass.admin'] === true);
-	let canDelete = $derived(permissions['patient.archive'] === true || permissions['break_glass.admin'] === true);
+	let canCreate = $derived(
+		permissions['patient.create'] === true || permissions['break_glass.admin'] === true
+	);
+	let canUpdate = $derived(
+		permissions['patient.update'] === true || permissions['break_glass.admin'] === true
+	);
+	let canDelete = $derived(
+		permissions['patient.archive'] === true || permissions['break_glass.admin'] === true
+	);
 
 	function startEdit(patient: any) {
 		editingId = patient.id;
 		editFirst = patient.first_name ?? '';
 		editLast = patient.last_name ?? '';
 		editDob = patient.date_of_birth ?? '';
+		editOaPid = patient.oa_pid ?? '';
 		editNote = patient.note ?? '';
 	}
 
@@ -50,7 +58,9 @@
 
 	function confirmDelete() {
 		if (!deleteId) return;
-		(document.getElementById(`delete-patient-${deleteId}`) as HTMLFormElement | null)?.requestSubmit();
+		(
+			document.getElementById(`delete-patient-${deleteId}`) as HTMLFormElement | null
+		)?.requestSubmit();
 	}
 </script>
 
@@ -78,7 +88,10 @@
 	</header>
 
 	{#if actionError}
-		<div class="rounded-base border-l-4 border-error-500 bg-error-50 p-4 text-sm text-error-700" role="alert">
+		<div
+			class="rounded-base border-l-4 border-error-500 bg-error-50 p-4 text-sm text-error-700"
+			role="alert"
+		>
 			{actionError}
 		</div>
 	{/if}
@@ -94,7 +107,7 @@
 				}}
 			class="card bg-surface-50 p-4"
 		>
-			<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+			<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
 				<label class="label">
 					<span class="label-text">First name</span>
 					<input id="first_name" name="first_name" type="text" required class="input" />
@@ -108,6 +121,10 @@
 					<input id="date_of_birth" name="date_of_birth" type="date" required class="input" />
 				</label>
 				<label class="label">
+					<span class="label-text">OA PID</span>
+					<input id="oa_pid" name="oa_pid" type="text" class="input" />
+				</label>
+				<label class="label sm:col-span-2 lg:col-span-2">
 					<span class="label-text">Note</span>
 					<input id="note" name="note" type="text" class="input" />
 				</label>
@@ -137,7 +154,7 @@
 					{#each data.patients as patient (patient.id)}
 						{#if editingId === patient.id}
 							<tr>
-								<td>
+								<td colspan="5" class="bg-surface-50 p-4">
 									<form
 										method="POST"
 										action="?/updatePatient"
@@ -146,60 +163,63 @@
 												handleResult('updated')({ result });
 												await update();
 											}}
-										class="contents"
+										class="space-y-4"
 										id="edit-form-{patient.id}"
 									>
 										<input type="hidden" name="id" value={patient.id} />
-										<input name="last_name" type="text" bind:value={editLast} class="input" aria-label="Last name" />
+										<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+											<label class="label">
+												<span class="label-text">Last name</span>
+												<input
+													name="last_name"
+													type="text"
+													required
+													bind:value={editLast}
+													class="input"
+												/>
+											</label>
+											<label class="label">
+												<span class="label-text">First name</span>
+												<input
+													name="first_name"
+													type="text"
+													required
+													bind:value={editFirst}
+													class="input"
+												/>
+											</label>
+											<label class="label">
+												<span class="label-text">Date of birth</span>
+												<input
+													name="date_of_birth"
+													type="date"
+													required
+													bind:value={editDob}
+													class="input"
+												/>
+											</label>
+											<label class="label">
+												<span class="label-text">OA PID</span>
+												<input name="oa_pid" type="text" bind:value={editOaPid} class="input" />
+											</label>
+											<label class="label sm:col-span-2 lg:col-span-2">
+												<span class="label-text">Note</span>
+												<input name="note" type="text" bind:value={editNote} class="input" />
+											</label>
+										</div>
+										<div class="flex justify-end gap-2">
+											<button
+												type="button"
+												onclick={() => cancelEdit()}
+												class="btn preset-tonal btn-sm"
+											>
+												Cancel
+											</button>
+											<button type="submit" class="btn preset-filled-primary-500 btn-sm">
+												Save
+											</button>
+										</div>
 									</form>
-								</td>
-								<td>
-									<input
-										form="edit-form-{patient.id}"
-										name="first_name"
-										type="text"
-										bind:value={editFirst}
-										class="input"
-										aria-label="First name"
-									/>
-								</td>
-								<td>
-									<input
-										form="edit-form-{patient.id}"
-										name="date_of_birth"
-										type="date"
-										bind:value={editDob}
-										class="input"
-										aria-label="Date of birth"
-									/>
-								</td>
-								<td>
-									<input
-										form="edit-form-{patient.id}"
-										name="note"
-										type="text"
-										bind:value={editNote}
-										class="input"
-										aria-label="Note"
-									/>
-								</td>
-								<td>
-									<div class="flex justify-end gap-2">
-										<button
-											type="button"
-											onclick={() => cancelEdit()}
-											class="btn preset-tonal btn-sm"
-										>
-											Cancel
-										</button>
-										<button
-											form="edit-form-{patient.id}"
-											type="submit"
-											class="btn preset-filled-primary-500 btn-sm"
-										>
-											Save
-										</button>
-									</div>
 								</td>
 							</tr>
 						{:else}
@@ -220,25 +240,25 @@
 											</button>
 										{/if}
 										{#if canDelete}
-										<form
-											id="delete-patient-{patient.id}"
-											method="POST"
-											action="?/deletePatient"
-											use:enhance={() =>
-												async ({ result, update }) => {
-													handleResult('deleted')({ result });
-													await update();
-												}}
-										>
-											<input type="hidden" name="id" value={patient.id} />
-											<button
-												type="button"
-												onclick={() => (deleteId = patient.id)}
-												class="btn preset-tonal-error btn-sm"
+											<form
+												id="delete-patient-{patient.id}"
+												method="POST"
+												action="?/deletePatient"
+												use:enhance={() =>
+													async ({ result, update }) => {
+														handleResult('deleted')({ result });
+														await update();
+													}}
 											>
-												Delete
-											</button>
-										</form>
+												<input type="hidden" name="id" value={patient.id} />
+												<button
+													type="button"
+													onclick={() => (deleteId = patient.id)}
+													class="btn preset-tonal-error btn-sm"
+												>
+													Delete
+												</button>
+											</form>
 										{/if}
 									</div>
 								</td>

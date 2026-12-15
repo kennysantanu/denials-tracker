@@ -4,6 +4,14 @@ import type { Database } from '$lib/supabase';
 type PatientsRow = Database['public']['Tables']['patients']['Row'];
 type PatientsInsert = Database['public']['Tables']['patients']['Insert'];
 type PatientsUpdate = Database['public']['Tables']['patients']['Update'];
+export type PatientListRow = Omit<PatientsRow, 'oa_pid'>;
+
+const PATIENT_LIST_COLUMNS =
+	'id, first_name, last_name, date_of_birth, note, is_active, created_at, updated_at' as const;
+
+export function normalizeOfficeAllyPid(value: string | null | undefined): string | null {
+	return value?.trim() || null;
+}
 
 export async function getPatients(
 	supabase: SupabaseClient<Database>,
@@ -26,7 +34,7 @@ export interface PatientListParams {
 }
 
 export interface PatientListResult {
-	patients: PatientsRow[];
+	patients: PatientListRow[];
 	total: number;
 }
 
@@ -58,7 +66,7 @@ export async function getPatientsPaginated(
 	const from = (page - 1) * pageSize;
 	const to = from + pageSize - 1;
 
-	let query = supabase.from('patients').select('*', { count: 'exact' });
+	let query = supabase.from('patients').select(PATIENT_LIST_COLUMNS, { count: 'exact' });
 
 	if (!includeInactive) {
 		query = query.eq('is_active', true);
