@@ -22,6 +22,7 @@
 	import Plus from '@lucide/svelte/icons/plus';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import Pencil from '@lucide/svelte/icons/pencil';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
 
 	let { data } = $props();
 
@@ -113,15 +114,59 @@
 		d.setDate(d.getDate() + days);
 		return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 	}
-	let editingNote = $state(false);
+	function hasEffectivePermission(permission: string): boolean {
+		return (
+			data.effectivePermissions[permission] === true ||
+			data.effectivePermissions['break_glass.admin'] === true
+		);
+	}
+
+	let canReadPatient = $derived(hasEffectivePermission('patient.read'));
+	let canUpdatePatient = $derived(hasEffectivePermission('patient.update'));
+	let canUploadFile = $derived(hasEffectivePermission('file.upload'));
+	let canDeleteFile = $derived(hasEffectivePermission('file.delete'));
+	let savedOfficeAllyPid = $derived(data.patient.oa_pid?.trim() || null);
+	let officeAllyUrl = $derived(
+		savedOfficeAllyPid
+			? `https://pm.officeally.com/pm/ManagePatients/EditPatient.aspx?Tab=P&PageAction=edit&PID=${encodeURIComponent(savedOfficeAllyPid)}`
+			: null
+	);
+	let showOfficeAllyLink = $derived(canReadPatient && officeAllyUrl !== null);
+	let showPatientMenu = $derived(canUpdatePatient || showOfficeAllyLink);
+
+	let editingPatient = $state(false);
+	let savingPatient = $state(false);
+	let editFirstName = $state('');
+	let editLastName = $state('');
+	let editDateOfBirth = $state('');
+	let editOaPid = $state('');
 	let noteText = $state('');
 	$effect(() => {
-		if (!editingNote) noteText = data.patient.note ?? '';
+		if (!editingPatient) {
+			editFirstName = data.patient.first_name ?? '';
+			editLastName = data.patient.last_name ?? '';
+			editDateOfBirth = data.patient.date_of_birth ?? '';
+			editOaPid = data.patient.oa_pid ?? '';
+			noteText = data.patient.note ?? '';
+		}
 	});
-	function startEditingNote() {
-		if (editingNote) return;
+	function startEditingPatient() {
+		if (editingPatient) return;
+		editFirstName = data.patient.first_name ?? '';
+		editLastName = data.patient.last_name ?? '';
+		editDateOfBirth = data.patient.date_of_birth ?? '';
+		editOaPid = data.patient.oa_pid ?? '';
 		noteText = data.patient.note ?? '';
-		editingNote = true;
+		editingPatient = true;
+	}
+	function cancelEditingPatient() {
+		editingPatient = false;
+		editFirstName = data.patient.first_name ?? '';
+		editLastName = data.patient.last_name ?? '';
+		editDateOfBirth = data.patient.date_of_birth ?? '';
+		editOaPid = data.patient.oa_pid ?? '';
+		noteText = data.patient.note ?? '';
+		patientNoteEditor?.reset();
 	}
 	let searchQuery = $state('');
 	let filterLabelIds = $state<number[]>([]);
@@ -304,20 +349,30 @@
 				)})
 			</h1>
 
-			{#if data.effectivePermissions['patient.update'] || data.effectivePermissions['file.upload'] || data.effectivePermissions['file.delete']}
+			{#if showPatientMenu}
 				<div class="flex shrink-0 items-center gap-1">
-					<button
-						type="button"
-						class="inline-flex h-8 w-8 items-center justify-center rounded-md text-surface-600 transition-colors hover:bg-surface-100 hover:text-surface-900"
-						title="Edit patient note"
-						aria-label="Edit patient note"
-						onclick={startEditingNote}
-					>
-						<Pencil class="h-4 w-4" aria-hidden="true" />
-					</button>
+					{#if showOfficeAllyLink && officeAllyUrl}
+						<a
+							href={officeAllyUrl}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="inline-flex h-8 w-8 items-center justify-center rounded-md text-surface-600 transition-colors hover:bg-surface-100 hover:text-surface-900"
+							title="Open in Office Ally"
+							aria-label="Open in Office Ally"
+						>
+							<ExternalLink class="h-4 w-4" aria-hidden="true" />
+						</a>
+					{/if}
 
 					<div class="relative shrink-0">
-						<Menu onSelect={startEditingNote} positioning={{ placement: 'bottom-end' }}>
+						<Menu
+							onSelect={(details) => {
+								if (details.value === 'edit') {
+									startEditingPatient();
+								}
+							}}
+							positioning={{ placement: 'bottom-end' }}
+						>
 							<Menu.Trigger>
 								{#snippet element(attributes)}
 									<button
@@ -332,15 +387,35 @@
 							</Menu.Trigger>
 							<Menu.Positioner>
 								<Menu.Content
-									class="z-50 min-w-36 rounded-container border border-surface-200 bg-white py-1 shadow-lg outline-none"
+									class="z-50 min-w-44 rounded-container border border-surface-200 bg-white py-1 shadow-lg outline-none"
 								>
-									<Menu.Item
-										value="edit"
-										class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
-									>
-										<Pencil class="h-4 w-4 shrink-0" aria-hidden="true" />
-										<span>Edit</span>
-									</Menu.Item>
+									{#if canUpdatePatient}
+										<Menu.Item
+											value="edit"
+											class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
+										>
+											<Pencil class="h-4 w-4 shrink-0" aria-hidden="true" />
+											<span>Edit</span>
+										</Menu.Item>
+									{/if}
+									{#if showOfficeAllyLink && officeAllyUrl}
+										<Menu.Item
+											value="open-office-ally"
+											class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm whitespace-nowrap hover:bg-surface-100"
+										>
+											{#snippet element(attributes)}
+												<a
+													{...attributes as any}
+													href={officeAllyUrl}
+													target="_blank"
+													rel="noopener noreferrer"
+												>
+													<ExternalLink class="h-4 w-4 shrink-0" aria-hidden="true" />
+													<span>Open in Office Ally</span>
+												</a>
+											{/snippet}
+										</Menu.Item>
+									{/if}
 								</Menu.Content>
 							</Menu.Positioner>
 						</Menu>
@@ -349,44 +424,110 @@
 			{/if}
 		</div>
 
-		{#if editingNote}
+		{#if editingPatient}
 			<form
 				method="POST"
-				action="?/updatePatientNote"
+				action="?/updatePatient"
 				enctype="multipart/form-data"
-				class="mt-3 space-y-3"
-				use:enhance={() => {
+				class="mt-4 space-y-4"
+				use:enhance={({ cancel }) => {
+					if (savingPatient) {
+						cancel();
+						return;
+					}
+					savingPatient = true;
 					return async ({ result, update }) => {
+						savingPatient = false;
 						if (result.type === 'success') {
 							toastSuccess('Patient updated');
-							editingNote = false;
+							editingPatient = false;
 							patientNoteEditor?.reset();
 							await update();
 						} else if (result.type === 'failure') {
-							toastError('Error', String(result.data?.error ?? 'Failed to update'));
+							toastError('Error', String(result.data?.error ?? 'Failed to update patient'));
 							await update({ reset: false });
+							if (result.data?.patientSaved) {
+								patientNoteEditor?.reset();
+								await invalidateAll();
+							}
+						} else if (result.type === 'error') {
+							toastError('Error', 'Failed to update patient');
 						}
 					};
 				}}
 			>
+				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+					<label class="label">
+						<span class="label-text">First name</span>
+						<input
+							id="patient_first_name"
+							name="first_name"
+							type="text"
+							required
+							bind:value={editFirstName}
+							class="input"
+						/>
+					</label>
+					<label class="label">
+						<span class="label-text">Last name</span>
+						<input
+							id="patient_last_name"
+							name="last_name"
+							type="text"
+							required
+							bind:value={editLastName}
+							class="input"
+						/>
+					</label>
+					<label class="label">
+						<span class="label-text">Date of birth</span>
+						<input
+							id="patient_date_of_birth"
+							name="date_of_birth"
+							type="date"
+							required
+							bind:value={editDateOfBirth}
+							class="input"
+						/>
+					</label>
+					<label class="label">
+						<span class="label-text">OA PID</span>
+						<input
+							id="patient_oa_pid"
+							name="oa_pid"
+							type="text"
+							bind:value={editOaPid}
+							class="input"
+						/>
+					</label>
+				</div>
 				<NoteEditor
 					bind:this={patientNoteEditor}
 					bind:value={noteText}
 					placeholder="Patient note…"
 					attachedFiles={data.patientFiles as any}
-					showUpload={data.effectivePermissions['file.upload']}
+					showUpload={canUploadFile}
+					showRemove={canDeleteFile}
 					allowExistingFiles={false}
 				/>
 				<div class="flex gap-2">
-					<button type="submit" class="btn preset-filled-primary-500">Save</button>
+					<button
+						type="submit"
+						class="btn inline-flex items-center gap-2 preset-filled-primary-500"
+						disabled={savingPatient}
+						aria-busy={savingPatient}
+					>
+						{#if savingPatient}
+							<Loader2 class="h-4 w-4 animate-spin" aria-hidden="true" />
+							Saving…
+						{:else}
+							Save
+						{/if}
+					</button>
 					<button
 						type="button"
 						class="btn preset-outlined-surface-500"
-						onclick={() => {
-							editingNote = false;
-							noteText = data.patient.note ?? '';
-							patientNoteEditor?.reset();
-						}}>Cancel</button
+						onclick={cancelEditingPatient}>Cancel</button
 					>
 				</div>
 			</form>

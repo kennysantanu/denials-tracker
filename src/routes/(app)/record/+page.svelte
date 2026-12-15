@@ -22,6 +22,7 @@
 	let addFirst = $state('');
 	let addLast = $state('');
 	let addDob = $state('');
+	let addOaPid = $state('');
 	let duplicates = $state<
 		{ id: number; first_name: string; last_name: string; date_of_birth: string | null }[]
 	>([]);
@@ -32,6 +33,7 @@
 		addFirst = '';
 		addLast = '';
 		addDob = '';
+		addOaPid = '';
 		duplicates = [];
 	}
 
@@ -165,7 +167,7 @@
 				}}
 			class="card bg-surface-50 p-4"
 		>
-			<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+			<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
 				<label class="label">
 					<span class="label-text">Date of birth</span>
 					<input
@@ -200,6 +202,10 @@
 					/>
 				</label>
 				<label class="label">
+					<span class="label-text">OA PID</span>
+					<input name="oa_pid" type="text" class="input" bind:value={addOaPid} />
+				</label>
+				<label class="label sm:col-span-2 lg:col-span-2">
 					<span class="label-text">Note</span>
 					<input name="note" type="text" class="input" />
 				</label>

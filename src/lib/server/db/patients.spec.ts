@@ -1,10 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
 	getPatients,
+	getPatientsPaginated,
 	getPatientById,
 	createPatient,
 	updatePatient,
-	deletePatient
+	deletePatient,
+	normalizeOfficeAllyPid
 } from './patients';
 
 const mockPatient = {
@@ -102,6 +104,59 @@ describe('updatePatient', () => {
 		expect(sb._chain.update).toHaveBeenCalledWith(data);
 		expect(sb._chain.eq).toHaveBeenCalledWith('id', 1);
 		expect(sb._chain.single).toHaveBeenCalled();
+	});
+});
+
+describe('normalizeOfficeAllyPid', () => {
+	it('trims populated values', () => {
+		expect(normalizeOfficeAllyPid('OA-12345')).toBe('OA-12345');
+		expect(normalizeOfficeAllyPid('  OA-12345  ')).toBe('OA-12345');
+	});
+
+	it('returns null for blank values', () => {
+		expect(normalizeOfficeAllyPid('')).toBeNull();
+		expect(normalizeOfficeAllyPid('   \t\n  ')).toBeNull();
+	});
+
+	it('returns null when omitted', () => {
+		expect(normalizeOfficeAllyPid(null)).toBeNull();
+		expect(normalizeOfficeAllyPid(undefined)).toBeNull();
+	});
+});
+
+describe('getPatientsPaginated', () => {
+	it('selects an explicit column list that excludes oa_pid', async () => {
+		const mockChain: Record<string, ReturnType<typeof vi.fn>> = {
+			select: vi.fn().mockReturnThis(),
+			eq: vi.fn().mockReturnThis(),
+			or: vi.fn().mockReturnThis(),
+			order: vi.fn().mockReturnThis(),
+			range: vi.fn().mockResolvedValue({ data: [mockPatient], error: null, count: 1 })
+		};
+		const sb = { from: vi.fn().mockReturnValue(mockChain) };
+
+		const result = await getPatientsPaginated(sb as any, { page: 1, pageSize: 25 });
+
+		expect(sb.from).toHaveBeenCalledWith('patients');
+		expect(mockChain.select).toHaveBeenCalledTimes(1);
+		const [selectedColumns, options] = mockChain.select.mock.calls[0];
+		expect(options).toEqual({ count: 'exact' });
+		expect(selectedColumns).not.toBe('*');
+		expect(selectedColumns).not.toContain('oa_pid');
+		expect(selectedColumns.split(',').map((column: string) => column.trim())).toEqual([
+			'id',
+			'first_name',
+			'last_name',
+			'date_of_birth',
+			'note',
+			'is_active',
+			'created_at',
+			'updated_at'
+		]);
+		expect(result).toEqual({
+			data: { patients: [mockPatient], total: 1 },
+			error: null
+		});
 	});
 });
 
