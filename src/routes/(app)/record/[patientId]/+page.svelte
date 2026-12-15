@@ -21,6 +21,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
+	import Pencil from '@lucide/svelte/icons/pencil';
 
 	let { data } = $props();
 
@@ -117,6 +118,11 @@
 	$effect(() => {
 		if (!editingNote) noteText = data.patient.note ?? '';
 	});
+	function startEditingNote() {
+		if (editingNote) return;
+		noteText = data.patient.note ?? '';
+		editingNote = true;
+	}
 	let searchQuery = $state('');
 	let filterLabelIds = $state<number[]>([]);
 	let filterInsuranceIds = $state<number[]>([]);
@@ -292,95 +298,101 @@
 	<!-- Patient Header -->
 	<div class="mb-8 card border border-surface-200 bg-surface-50 p-6">
 		<div class="flex items-start justify-between gap-3">
-			<div class="min-w-0 flex-1">
-				<h1 class="text-2xl font-bold tracking-tight text-surface-900">
-					{data.patient.last_name}, {data.patient.first_name} ({formatDate(
-						data.patient.date_of_birth
-					)})
-				</h1>
-				{#if editingNote}
-					<form
-						method="POST"
-						action="?/updatePatientNote"
-						enctype="multipart/form-data"
-						class="mt-3 space-y-3"
-						use:enhance={() => {
-							return async ({ result, update }) => {
-								if (result.type === 'success') {
-									toastSuccess('Patient updated');
-									editingNote = false;
-									patientNoteEditor?.reset();
-									await update();
-								} else if (result.type === 'failure') {
-									toastError('Error', String(result.data?.error ?? 'Failed to update'));
-									await update({ reset: false });
-								}
-							};
-						}}
-					>
-						<NoteEditor
-							bind:this={patientNoteEditor}
-							bind:value={noteText}
-							placeholder="Patient note…"
-							attachedFiles={data.patientFiles as any}
-							showUpload={data.effectivePermissions['file.upload']}
-							allowExistingFiles={false}
-						/>
-						<div class="flex gap-2">
-							<button type="submit" class="btn preset-filled-primary-500">Save</button>
-							<button
-								type="button"
-								class="btn preset-outlined-surface-500"
-								onclick={() => {
-									editingNote = false;
-									noteText = data.patient.note ?? '';
-									patientNoteEditor?.reset();
-								}}>Cancel</button
-							>
-						</div>
-					</form>
-				{:else if data.patient.note}
-					<div class="prose prose-sm mt-2 max-w-none">{@html renderedPatientNote}</div>
-				{/if}
-			</div>
+			<h1 class="min-w-0 flex-1 text-2xl font-bold tracking-tight wrap-anywhere text-surface-900">
+				{data.patient.last_name}, {data.patient.first_name} ({formatDate(
+					data.patient.date_of_birth
+				)})
+			</h1>
 
 			{#if data.effectivePermissions['patient.update'] || data.effectivePermissions['file.upload'] || data.effectivePermissions['file.delete']}
-				<div class="relative shrink-0">
-					<Menu
-						onSelect={() => {
-							noteText = data.patient.note ?? '';
-							editingNote = true;
-						}}
-						positioning={{ placement: 'bottom-end' }}
+				<div class="flex shrink-0 items-center gap-1">
+					<button
+						type="button"
+						class="inline-flex h-8 w-8 items-center justify-center rounded-md text-surface-600 transition-colors hover:bg-surface-100 hover:text-surface-900"
+						title="Edit patient note"
+						aria-label="Edit patient note"
+						onclick={startEditingNote}
 					>
-						<Menu.Trigger>
-							{#snippet element(attributes)}
-								<button
-									{...attributes}
-									class="btn hover:bg-surface-200-800"
-									title="Patient actions"
-									aria-label="Patient actions"
+						<Pencil class="h-4 w-4" aria-hidden="true" />
+					</button>
+
+					<div class="relative shrink-0">
+						<Menu onSelect={startEditingNote} positioning={{ placement: 'bottom-end' }}>
+							<Menu.Trigger>
+								{#snippet element(attributes)}
+									<button
+										{...attributes}
+										class="btn hover:bg-surface-200-800"
+										title="Patient actions"
+										aria-label="Patient actions"
+									>
+										⋮
+									</button>
+								{/snippet}
+							</Menu.Trigger>
+							<Menu.Positioner>
+								<Menu.Content
+									class="z-50 min-w-36 rounded-container border border-surface-200 bg-white py-1 shadow-lg outline-none"
 								>
-									⋮
-								</button>
-							{/snippet}
-						</Menu.Trigger>
-						<Menu.Positioner>
-							<Menu.Content
-								class="z-50 min-w-36 rounded-container border border-surface-200 bg-white py-1 shadow-lg outline-none"
-							>
-								<Menu.Item
-									value="edit"
-									class="w-full px-4 py-2 text-left text-sm hover:bg-surface-100"
-								>
-									Edit
-								</Menu.Item>
-							</Menu.Content>
-						</Menu.Positioner>
-					</Menu>
+									<Menu.Item
+										value="edit"
+										class="flex w-full items-center justify-start gap-2 px-4 py-2 text-left text-sm hover:bg-surface-100"
+									>
+										<Pencil class="h-4 w-4 shrink-0" aria-hidden="true" />
+										<span>Edit</span>
+									</Menu.Item>
+								</Menu.Content>
+							</Menu.Positioner>
+						</Menu>
+					</div>
 				</div>
 			{/if}
 		</div>
+
+		{#if editingNote}
+			<form
+				method="POST"
+				action="?/updatePatientNote"
+				enctype="multipart/form-data"
+				class="mt-3 space-y-3"
+				use:enhance={() => {
+					return async ({ result, update }) => {
+						if (result.type === 'success') {
+							toastSuccess('Patient updated');
+							editingNote = false;
+							patientNoteEditor?.reset();
+							await update();
+						} else if (result.type === 'failure') {
+							toastError('Error', String(result.data?.error ?? 'Failed to update'));
+							await update({ reset: false });
+						}
+					};
+				}}
+			>
+				<NoteEditor
+					bind:this={patientNoteEditor}
+					bind:value={noteText}
+					placeholder="Patient note…"
+					attachedFiles={data.patientFiles as any}
+					showUpload={data.effectivePermissions['file.upload']}
+					allowExistingFiles={false}
+				/>
+				<div class="flex gap-2">
+					<button type="submit" class="btn preset-filled-primary-500">Save</button>
+					<button
+						type="button"
+						class="btn preset-outlined-surface-500"
+						onclick={() => {
+							editingNote = false;
+							noteText = data.patient.note ?? '';
+							patientNoteEditor?.reset();
+						}}>Cancel</button
+					>
+				</div>
+			</form>
+		{:else if data.patient.note}
+			<div class="prose prose-sm mt-2 max-w-none">{@html renderedPatientNote}</div>
+		{/if}
 
 		{#if data.patientFiles.length > 0}
 			<div class="mt-4 border-t border-surface-200 pt-3">
