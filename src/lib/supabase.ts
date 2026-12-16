@@ -1261,9 +1261,60 @@ export type Database = {
 				};
 				Returns: Json;
 			};
+			create_authorization: {
+				Args: {
+					p_patient_id: number | null;
+					p_new_patient: Json | null;
+					p_fields: Json;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
+				};
+				Returns: number;
+			};
 			current_user_has_permission: {
 				Args: { perm_key: string };
 				Returns: boolean;
+			};
+			delete_authorization: {
+				Args: {
+					p_id: number;
+					p_expected_updated_at: string;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
+				};
+				Returns: number;
+			};
+			get_authorization_detail: {
+				Args: {
+					p_id: number;
+					p_today: string;
+				};
+				Returns: Json | null;
+			};
+			list_authorization_renewals: {
+				Args: {
+					p_month_start: string;
+					p_next_month_start: string;
+					p_facility_id?: number | null;
+					p_insurance_id?: number | null;
+					p_progress?: string | null;
+					p_status?: string | null;
+					p_today: string;
+					p_include_earlier?: boolean;
+					p_limit?: number;
+					p_offset?: number;
+				};
+				Returns: Json;
+			};
+			receive_authorization_renewal: {
+				Args: {
+					p_id: number;
+					p_expected_updated_at: string;
+					p_fields: Json;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
+				};
+				Returns: number;
 			};
 			replace_denial_labels: {
 				Args: { p_denial_id: number; p_label_ids?: number[] };
@@ -1275,6 +1326,72 @@ export type Database = {
 					p_keys: string[];
 					p_actor_user_id?: string;
 					p_operation?: string;
+				};
+				Returns: number;
+			};
+			request_authorization_renewal: {
+				Args: {
+					p_id: number;
+					p_expected_updated_at: string;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
+				};
+				Returns: number;
+			};
+			search_authorizations: {
+				Args: {
+					p_search?: string | null;
+					p_patient_id?: number | null;
+					p_facility_id?: number | null;
+					p_insurance_id?: number | null;
+					p_closed?: string | null;
+					p_status?: string | null;
+					p_progress?: string | null;
+					p_renew_from?: string | null;
+					p_renew_before?: string | null;
+					p_today: string;
+					p_limit?: number;
+					p_offset?: number;
+				};
+				Returns: Json;
+			};
+			set_authorization_closed: {
+				Args: {
+					p_id: number;
+					p_expected_updated_at: string;
+					p_closed: boolean;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
+				};
+				Returns: number;
+			};
+			undo_authorization_receipt: {
+				Args: {
+					p_id: number;
+					p_expected_updated_at: string;
+					p_successor_id: number;
+					p_successor_expected_updated_at: string;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
+				};
+				Returns: number;
+			};
+			undo_authorization_request: {
+				Args: {
+					p_id: number;
+					p_expected_updated_at: string;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
+				};
+				Returns: number;
+			};
+			update_authorization: {
+				Args: {
+					p_id: number;
+					p_expected_updated_at: string;
+					p_fields: Json;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
 				};
 				Returns: number;
 			};
