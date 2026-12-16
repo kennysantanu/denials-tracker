@@ -47,12 +47,22 @@ describe('hasPermission', () => {
 			'user.read': true,
 			'audit.read': true,
 			'break_glass.admin': false,
-			'report.export': true
+			'report.export': true,
+			'authorization.read': true,
+			'authorization.create': true,
+			'authorization.update': false,
+			'authorization.delete': false,
+			'facility.manage': true
 		};
 
 		expect(hasPermission(perms, 'user.read')).toBe(true);
 		expect(hasPermission(perms, 'audit.read')).toBe(true);
 		expect(hasPermission(perms, 'break_glass.admin')).toBe(false);
 		expect(hasPermission(perms, 'report.export')).toBe(true);
+		expect(hasPermission(perms, 'authorization.read')).toBe(true);
+		expect(hasPermission(perms, 'authorization.create')).toBe(true);
+		expect(hasPermission(perms, 'authorization.update')).toBe(false);
+		expect(hasPermission(perms, 'authorization.delete')).toBe(false);
+		expect(hasPermission(perms, 'facility.manage')).toBe(true);
 	});
 });

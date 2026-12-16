@@ -249,6 +249,97 @@ export type Database = {
 					}
 				];
 			};
+			authorizations: {
+				Row: {
+					auth_number: string | null;
+					created_at: string;
+					deleted_at: string | null;
+					end_date: string | null;
+					facility_id: number;
+					id: number;
+					insurance_id: number;
+					is_closed: boolean;
+					member_id: string | null;
+					notes: string | null;
+					patient_id: number;
+					qty: number | null;
+					renew_on: string | null;
+					renewal_received_at: string | null;
+					renewal_requested_at: string | null;
+					renewed_from_id: number | null;
+					request_method: string | null;
+					start_date: string | null;
+					updated_at: string;
+				};
+				Insert: {
+					auth_number?: string | null;
+					created_at?: string;
+					deleted_at?: string | null;
+					end_date?: string | null;
+					facility_id: number;
+					id?: number;
+					insurance_id: number;
+					is_closed?: boolean;
+					member_id?: string | null;
+					notes?: string | null;
+					patient_id: number;
+					qty?: number | null;
+					renew_on?: string | null;
+					renewal_received_at?: string | null;
+					renewal_requested_at?: string | null;
+					renewed_from_id?: number | null;
+					request_method?: string | null;
+					start_date?: string | null;
+					updated_at?: string;
+				};
+				Update: {
+					auth_number?: string | null;
+					created_at?: string;
+					deleted_at?: string | null;
+					end_date?: string | null;
+					facility_id?: number;
+					id?: number;
+					insurance_id?: number;
+					is_closed?: boolean;
+					member_id?: string | null;
+					notes?: string | null;
+					patient_id?: number;
+					qty?: number | null;
+					renew_on?: string | null;
+					renewal_received_at?: string | null;
+					renewal_requested_at?: string | null;
+					renewed_from_id?: number | null;
+					request_method?: string | null;
+					start_date?: string | null;
+					updated_at?: string;
+				};
+				Relationships: [
+					{
+						foreignKeyName: 'authorizations_facility_id_fkey';
+						columns: ['facility_id'];
+						referencedRelation: 'facilities';
+						referencedColumns: ['id'];
+					},
+					{
+						foreignKeyName: 'authorizations_insurance_id_fkey';
+						columns: ['insurance_id'];
+						referencedRelation: 'insurances';
+						referencedColumns: ['id'];
+					},
+					{
+						foreignKeyName: 'authorizations_patient_id_fkey';
+						columns: ['patient_id'];
+						referencedRelation: 'patients';
+						referencedColumns: ['id'];
+					},
+					{
+						foreignKeyName: 'authorizations_previous_same_patient';
+						columns: ['renewed_from_id', 'patient_id'];
+						referencedRelation: 'authorizations';
+						referencedColumns: ['id', 'patient_id'];
+					}
+				];
+			};
 			backup_runs: {
 				Row: {
 					archive_name: string | null;
@@ -493,6 +584,27 @@ export type Database = {
 						referencedColumns: ['id'];
 					}
 				];
+			};
+			facilities: {
+				Row: {
+					created_at: string;
+					id: number;
+					name: string;
+					updated_at: string;
+				};
+				Insert: {
+					created_at?: string;
+					id?: number;
+					name: string;
+					updated_at?: string;
+				};
+				Update: {
+					created_at?: string;
+					id?: number;
+					name?: string;
+					updated_at?: string;
+				};
+				Relationships: [];
 			};
 			files: {
 				Row: {
