@@ -50,6 +50,16 @@ export function canDeleteAuthorization(
 	);
 }
 
+export function canReceiveRenewal(
+	permissions: Record<string, boolean> | null | undefined
+): boolean {
+	return canUpdateAuthorization(permissions) && canCreateAuthorization(permissions);
+}
+
+export function canUndoReceipt(permissions: Record<string, boolean> | null | undefined): boolean {
+	return canUpdateAuthorization(permissions) && canDeleteAuthorization(permissions);
+}
+
 export function canCreatePatientInline(
 	permissions: Record<string, boolean> | null | undefined
 ): boolean {

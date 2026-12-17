@@ -12,6 +12,7 @@
 	import { canCreateAuthorization } from '$lib/authorization/permissions';
 	import AuthorizationCard from '$lib/components/authorization/AuthorizationCard.svelte';
 	import AuthorizationFilters from '$lib/components/authorization/AuthorizationFilters.svelte';
+	import AuthorizationSubNav from '$lib/components/authorization/AuthorizationSubNav.svelte';
 	import AuthorizationTable from '$lib/components/authorization/AuthorizationTable.svelte';
 
 	let { data } = $props();
@@ -111,6 +112,8 @@
 			</a>
 		{/if}
 	</header>
+
+	<AuthorizationSubNav active="all" />
 
 	<AuthorizationFilters
 		filters={data.filters}

@@ -1,10 +1,10 @@
 <script lang="ts">
 	import {
 		AUTHORIZATION_STATUS_LABELS,
-		RENEWAL_PROGRESS_LABELS,
 		type AuthorizationStatus,
 		type RenewalProgress
 	} from '$lib/authorization/types';
+	import RenewalProgressBadge from './RenewalProgressBadge.svelte';
 
 	let {
 		status,
@@ -29,12 +29,6 @@
 		renewal_due: 'border-orange-300 bg-orange-100 text-orange-950',
 		expired: 'border-red-300 bg-red-100 text-red-900',
 		closed: 'border-surface-300 bg-surface-200 text-surface-700'
-	};
-
-	const PROGRESS_CLASSES: Record<RenewalProgress, string> = {
-		not_requested: 'border-surface-200 bg-surface-50 text-surface-600',
-		requested: 'border-blue-200 bg-blue-50 text-blue-800',
-		received: 'border-emerald-200 bg-emerald-50 text-emerald-800'
 	};
 
 	let pillSize = $derived(compact ? 'px-2 py-0.5 text-xs' : 'px-2.5 py-0.5 text-xs');
@@ -70,14 +64,6 @@
 	{/if}
 
 	{#if showProgress && progress}
-		<span
-			data-testid="renewal-progress-badge"
-			data-progress={progress}
-			class="inline-flex items-center rounded-full border font-medium whitespace-nowrap {pillSize} {PROGRESS_CLASSES[
-				progress
-			]}"
-		>
-			{RENEWAL_PROGRESS_LABELS[progress]}
-		</span>
+		<RenewalProgressBadge {progress} {compact} />
 	{/if}
 </div>

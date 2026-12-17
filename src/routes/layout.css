@@ -87,4 +87,58 @@
 	@page {
 		margin: 1cm;
 	}
+
+	/* Scoped DIALYSIS AUTH printable document styles */
+	.dialysis-auth-toolbar {
+		display: none !important;
+	}
+
+	.dialysis-auth-document {
+		display: block;
+		width: 100%;
+		color: #000;
+		background: #fff;
+		font-size: 11pt;
+	}
+
+	.dialysis-auth-section-title {
+		break-after: avoid;
+	}
+
+	.dialysis-auth-block {
+		break-inside: avoid;
+		page-break-inside: avoid;
+		margin-bottom: 8mm;
+	}
+
+	.dialysis-auth-block--flow {
+		break-inside: auto;
+		page-break-inside: auto;
+	}
+
+	.dialysis-auth-block-header {
+		break-after: avoid;
+		page-break-after: avoid;
+	}
+
+	.dialysis-auth-block table {
+		width: 100%;
+		border-collapse: collapse;
+		table-layout: fixed;
+	}
+
+	.dialysis-auth-block th,
+	.dialysis-auth-block td {
+		border: 1px solid #000;
+		padding: 4pt;
+		overflow-wrap: anywhere;
+	}
+
+	.dialysis-auth-block thead {
+		display: table-header-group;
+	}
+
+	.dialysis-auth-block tr {
+		break-inside: avoid;
+	}
 }

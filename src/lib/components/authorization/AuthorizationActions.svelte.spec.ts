@@ -124,4 +124,97 @@ describe('AuthorizationActions.svelte', () => {
 			.poll(() => document.activeElement?.getAttribute('aria-label'))
 			.toBe('Actions for Doe, Jane');
 	});
+
+	it('exposes Mark requested, Undo requested, and Receive renewal on eligible detail records and hides Receive for archived patients', async () => {
+		const onReceive = vi.fn();
+		const { unmount } = render(AuthorizationActions, {
+			authorization: baseAuth,
+			effectivePermissions: { ...fullPerms, 'authorization.create': true },
+			variant: 'detail',
+			onReceive
+		});
+
+		await expect.element(page.getByRole('button', { name: 'Mark requested' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Receive renewal' })).toBeVisible();
+		await page.getByRole('button', { name: 'Receive renewal' }).click();
+		expect(onReceive).toHaveBeenCalledTimes(1);
+		unmount();
+
+		render(AuthorizationActions, {
+			authorization: {
+				...baseAuth,
+				patient_is_active: false,
+				progress: 'requested',
+				renewal_requested_at: '2026-12-10T10:00:00Z'
+			},
+			effectivePermissions: { ...fullPerms, 'authorization.create': true },
+			variant: 'detail'
+		});
+
+		await expect.element(page.getByRole('button', { name: 'Undo requested' })).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Mark requested' }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Receive renewal' }))
+			.not.toBeInTheDocument();
+	});
+
+	it('shows Undo receipt confirmation dialog with both opaque tokens and hides Undo receipt when successor progressed or delete grant is missing', async () => {
+		const receivedPred: AuthorizationDetailItem = {
+			...baseAuth,
+			is_closed: true,
+			status: 'closed',
+			progress: 'received',
+			renewal_requested_at: '2026-12-10T10:00:00Z',
+			renewal_received_at: '2026-12-12T10:00:00Z',
+			successor_id: 99,
+			successor_updated_at: '2026-12-12T10:00:00.654321+00:00',
+			successor_auth_number: 'AUTH-99',
+			successor_is_closed: false,
+			successor_has_activity: false
+		};
+
+		const { container, unmount } = render(AuthorizationActions, {
+			authorization: receivedPred,
+			effectivePermissions: fullPerms,
+			variant: 'detail'
+		});
+
+		await expect.element(page.getByRole('button', { name: 'Undo receipt' })).toBeVisible();
+		expect(
+			(container.querySelector('input[name="successor_expected_updated_at"]') as HTMLInputElement)
+				.value
+		).toBe('2026-12-12T10:00:00.654321+00:00');
+		await page.getByRole('button', { name: 'Undo receipt' }).click();
+		await expect.element(page.getByRole('dialog')).toHaveTextContent('Auth #AUTH-99');
+		await expect.element(page.getByRole('dialog')).toHaveTextContent('Auth #AUTH-5');
+		unmount();
+
+		// Hidden when successor has activity (multi-generation safeguard)
+		const r2 = render(AuthorizationActions, {
+			authorization: { ...receivedPred, successor_has_activity: true },
+			effectivePermissions: fullPerms,
+			variant: 'detail'
+		});
+		await expect
+			.element(page.getByRole('button', { name: 'Undo receipt' }))
+			.not.toBeInTheDocument();
+		r2.unmount();
+
+		// Hidden when user lacks authorization.delete
+		render(AuthorizationActions, {
+			authorization: receivedPred,
+			effectivePermissions: {
+				'authorization.read': true,
+				'patient.read': true,
+				'insurance.read': true,
+				'authorization.update': true
+			},
+			variant: 'detail'
+		});
+		await expect
+			.element(page.getByRole('button', { name: 'Undo receipt' }))
+			.not.toBeInTheDocument();
+	});
 });

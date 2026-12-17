@@ -8,6 +8,7 @@ import {
 	listAuthorizations,
 	listRenewals,
 	mapAuthorizationRpcError,
+	printRenewals,
 	receiveAuthorizationRenewal,
 	undoAuthorizationReceipt,
 	updateAuthorization
@@ -90,6 +91,38 @@ describe('authorization DB wrappers', () => {
 			p_limit: 25,
 			p_offset: 0
 		});
+
+		const printDb = makeDb({ data: { rows: [], count: 0 }, error: null });
+		const printRes = await printRenewals(
+			printDb,
+			{
+				monthStart: '2026-12-01',
+				nextMonthStart: '2027-01-01',
+				facilityId: 5,
+				includeEarlier: true
+			},
+			'2026-12-16'
+		);
+		expect(printRes).toEqual({ data: { rows: [], count: 0 }, error: null });
+		expect(printDb.rpc).toHaveBeenCalledWith('print_authorization_renewals', {
+			p_month_start: '2026-12-01',
+			p_next_month_start: '2027-01-01',
+			p_facility_id: 5,
+			p_insurance_id: null,
+			p_progress: null,
+			p_status: null,
+			p_today: '2026-12-16',
+			p_include_earlier: true
+		});
+
+		// Count mismatch must be treated as a print-load failure
+		const mismatchDb = makeDb({ data: { rows: [{ id: 1 }], count: 2 }, error: null });
+		const mismatchRes = await printRenewals(
+			mismatchDb,
+			{ monthStart: '2026-12-01', nextMonthStart: '2027-01-01' },
+			'2026-12-16'
+		);
+		expect(mismatchRes).toEqual({ data: null, error: null, countMismatch: true });
 	});
 
 	it('forwards inline patient creation, audit context, opaque timestamps, and correction-only fields', async () => {

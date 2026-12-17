@@ -5,16 +5,33 @@
 	import MoreVertical from '@lucide/svelte/icons/more-vertical';
 	import Pencil from '@lucide/svelte/icons/pencil';
 	import Archive from '@lucide/svelte/icons/archive';
+	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+	import Send from '@lucide/svelte/icons/send';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import Undo2 from '@lucide/svelte/icons/undo-2';
 	import Eye from '@lucide/svelte/icons/eye';
-	import { canDeleteAuthorization, canUpdateAuthorization } from '$lib/authorization/permissions';
+	import {
+		canDeleteAuthorization,
+		canReceiveRenewal,
+		canUndoReceipt,
+		canUpdateAuthorization
+	} from '$lib/authorization/permissions';
 	import type { AuthorizationDetailItem, AuthorizationListItem } from '$lib/authorization/types';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import { toastError, toastSuccess } from '$lib/toast';
 
 	type AuthorizationActionRecord = AuthorizationListItem &
-		Partial<Pick<AuthorizationDetailItem, 'successor_id'>>;
+		Partial<
+			Pick<
+				AuthorizationDetailItem,
+				| 'successor_id'
+				| 'successor_updated_at'
+				| 'successor_auth_number'
+				| 'successor_is_closed'
+				| 'successor_has_activity'
+			>
+		>;
 
 	let {
 		authorization,
@@ -22,6 +39,7 @@
 		variant = 'menu',
 		returnTo = '/authorizations',
 		onEdit,
+		onReceive,
 		onActionSuccess,
 		onActionError
 	}: {
@@ -30,6 +48,7 @@
 		variant?: 'row' | 'menu' | 'detail';
 		returnTo?: string;
 		onEdit?: () => void;
+		onReceive?: () => void;
 		onActionSuccess?: (msg: string) => void;
 		onActionError?: (msg: string, code?: string) => void;
 	} = $props();
@@ -37,15 +56,22 @@
 	let menuOpen = $state(false);
 	let triggerRef = $state<HTMLButtonElement>();
 	let menuRef = $state<HTMLDivElement>();
-	let pendingAction = $state<'close' | 'reopen' | 'delete' | null>(null);
-	let confirmMode = $state<'close' | 'reopen' | 'delete' | null>(null);
+	let pendingAction = $state<
+		'close' | 'reopen' | 'delete' | 'request' | 'undoRequest' | 'undoReceipt' | null
+	>(null);
+	let confirmMode = $state<'close' | 'reopen' | 'delete' | 'undoReceipt' | null>(null);
 
 	let closeFormRef = $state<HTMLFormElement>();
 	let reopenFormRef = $state<HTMLFormElement>();
 	let deleteFormRef = $state<HTMLFormElement>();
+	let requestFormRef = $state<HTMLFormElement>();
+	let undoRequestFormRef = $state<HTMLFormElement>();
+	let undoReceiptFormRef = $state<HTMLFormElement>();
 
 	let hasUpdate = $derived(canUpdateAuthorization(effectivePermissions));
 	let hasDelete = $derived(canDeleteAuthorization(effectivePermissions));
+	let hasReceive = $derived(canReceiveRenewal(effectivePermissions));
+	let hasUndoReceiptPerm = $derived(canUndoReceipt(effectivePermissions));
 
 	let hasReceivedRenewal = $derived(authorization.renewal_received_at !== null);
 	let hasLiveSuccessor = $derived(
@@ -65,6 +91,41 @@
 	);
 	let canDelete = $derived(
 		hasDelete && !hasReceivedRenewal && !hasLiveSuccessor && !isLinkedSuccessor
+	);
+	let canRequestRenewal = $derived(
+		hasUpdate &&
+			!authorization.is_closed &&
+			authorization.status !== 'pending_approval' &&
+			authorization.progress === 'not_requested' &&
+			authorization.patient_is_active
+	);
+	let canUndoRenewalRequest = $derived(
+		hasUpdate &&
+			!authorization.is_closed &&
+			authorization.progress === 'requested' &&
+			!hasLiveSuccessor
+	);
+	let canReceive = $derived(
+		hasReceive &&
+			!authorization.is_closed &&
+			!hasReceivedRenewal &&
+			!hasLiveSuccessor &&
+			authorization.patient_is_active &&
+			authorization.auth_number !== null &&
+			authorization.qty !== null &&
+			authorization.start_date !== null &&
+			authorization.end_date !== null &&
+			authorization.renew_on !== null
+	);
+	let canUndoReceiptAction = $derived(
+		hasUndoReceiptPerm &&
+			authorization.is_closed &&
+			hasReceivedRenewal &&
+			authorization.successor_id !== null &&
+			authorization.successor_id !== undefined &&
+			Boolean(authorization.successor_updated_at) &&
+			!authorization.successor_is_closed &&
+			!authorization.successor_has_activity
 	);
 
 	let detailBaseHref = $derived(
@@ -102,7 +163,7 @@
 		}
 	}
 
-	function openConfirm(mode: 'close' | 'reopen' | 'delete') {
+	function openConfirm(mode: 'close' | 'reopen' | 'delete' | 'undoReceipt') {
 		closeMenu(false);
 		confirmMode = mode;
 	}
@@ -118,14 +179,18 @@
 		if (mode === 'close') closeFormRef?.requestSubmit();
 		else if (mode === 'reopen') reopenFormRef?.requestSubmit();
 		else if (mode === 'delete') deleteFormRef?.requestSubmit();
+		else if (mode === 'undoReceipt') undoReceiptFormRef?.requestSubmit();
 	}
 
 	function createEnhanceHandler(
-		actionName: 'close' | 'reopen' | 'delete',
+		actionName: 'close' | 'reopen' | 'delete' | 'request' | 'undoRequest' | 'undoReceipt',
 		fallbackSuccess: string
 	) {
-		return () => {
-			if (pendingAction !== null) return;
+		return ({ cancel }: { cancel: () => void }) => {
+			if (pendingAction !== null) {
+				cancel();
+				return;
+			}
 			pendingAction = actionName;
 			return async ({
 				result,
@@ -178,6 +243,19 @@
 				confirmLabel: 'Reopen authorization'
 			};
 		}
+		if (confirmMode === 'undoReceipt') {
+			const successorLabel = authorization.successor_auth_number
+				? `Auth #${authorization.successor_auth_number}`
+				: `Authorization #${authorization.successor_id} (Pending approval)`;
+			const predecessorLabel = authorization.auth_number
+				? `Auth #${authorization.auth_number}`
+				: `Authorization #${authorization.id}`;
+			return {
+				title: 'Undo renewal receipt',
+				message: `Remove ${successorLabel} from active records and reopen ${predecessorLabel} as Requested? The removed successor remains preserved in audit history, and you can record a corrected renewal afterward.`,
+				confirmLabel: 'Undo receipt'
+			};
+		}
 		return {
 			title: 'Delete authorization',
 			message:
@@ -225,13 +303,108 @@
 </form>
 
 {#if variant === 'detail'}
+	<form
+		bind:this={requestFormRef}
+		method="POST"
+		action="?/request"
+		class="hidden"
+		use:enhance={createEnhanceHandler('request', 'Renewal marked as requested.')}
+	>
+		<input type="hidden" name="id" value={authorization.id} />
+		<input type="hidden" name="expected_updated_at" value={authorization.updated_at} />
+	</form>
+
+	<form
+		bind:this={undoRequestFormRef}
+		method="POST"
+		action="?/undoRequest"
+		class="hidden"
+		use:enhance={createEnhanceHandler('undoRequest', 'Renewal request undone.')}
+	>
+		<input type="hidden" name="id" value={authorization.id} />
+		<input type="hidden" name="expected_updated_at" value={authorization.updated_at} />
+	</form>
+
+	{#if authorization.successor_id !== null && authorization.successor_id !== undefined && authorization.successor_updated_at}
+		<form
+			bind:this={undoReceiptFormRef}
+			method="POST"
+			action="?/undoReceipt"
+			class="hidden"
+			use:enhance={createEnhanceHandler(
+				'undoReceipt',
+				'Renewal receipt undone. Predecessor reopened.'
+			)}
+		>
+			<input type="hidden" name="id" value={authorization.id} />
+			<input type="hidden" name="expected_updated_at" value={authorization.updated_at} />
+			<input type="hidden" name="successor_id" value={authorization.successor_id} />
+			<input
+				type="hidden"
+				name="successor_expected_updated_at"
+				value={authorization.successor_updated_at}
+			/>
+			<input type="hidden" name="confirm_undo" value="true" />
+		</form>
+	{/if}
+{/if}
+
+{#if variant === 'detail'}
 	<div class="flex flex-wrap items-center gap-2">
+		{#if canRequestRenewal}
+			<button
+				type="button"
+				onclick={() => requestFormRef?.requestSubmit()}
+				disabled={pendingAction !== null}
+				class="btn preset-tonal-primary btn-sm"
+			>
+				<Send class="h-4 w-4" aria-hidden="true" />
+				<span>{pendingAction === 'request' ? 'Marking...' : 'Mark requested'}</span>
+			</button>
+		{/if}
+
+		{#if canUndoRenewalRequest}
+			<button
+				type="button"
+				onclick={() => undoRequestFormRef?.requestSubmit()}
+				disabled={pendingAction !== null}
+				class="btn preset-tonal btn-sm"
+			>
+				<RotateCcw class="h-4 w-4" aria-hidden="true" />
+				<span>{pendingAction === 'undoRequest' ? 'Undoing...' : 'Undo requested'}</span>
+			</button>
+		{/if}
+
+		{#if canReceive}
+			<button
+				type="button"
+				onclick={() => onReceive?.()}
+				disabled={pendingAction !== null}
+				class="btn preset-filled-primary-500 btn-sm"
+			>
+				<CheckCircle2 class="h-4 w-4" aria-hidden="true" />
+				<span>Receive renewal</span>
+			</button>
+		{/if}
+
+		{#if canUndoReceiptAction}
+			<button
+				type="button"
+				onclick={() => openConfirm('undoReceipt')}
+				disabled={pendingAction !== null}
+				class="btn preset-tonal-error btn-sm"
+			>
+				<Undo2 class="h-4 w-4" aria-hidden="true" />
+				<span>{pendingAction === 'undoReceipt' ? 'Undoing receipt...' : 'Undo receipt'}</span>
+			</button>
+		{/if}
+
 		{#if canEditOpen}
 			<button
 				type="button"
 				onclick={() => onEdit?.()}
 				disabled={pendingAction !== null}
-				class="btn preset-filled-primary-500 btn-sm"
+				class="btn {canReceive ? 'preset-tonal-primary' : 'preset-filled-primary-500'} btn-sm"
 			>
 				<Pencil class="h-4 w-4" aria-hidden="true" />
 				<span>Edit</span>

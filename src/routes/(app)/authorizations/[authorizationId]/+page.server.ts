@@ -3,7 +3,11 @@ import { sanitizeReturnTo } from '$lib/authorization/filters';
 import {
 	handleCorrectAuthorizationAction,
 	handleDeleteAuthorizationAction,
+	handleReceiveRenewalAction,
+	handleRequestRenewalAction,
 	handleSetAuthorizationClosedAction,
+	handleUndoReceiptAction,
+	handleUndoRequestAction,
 	handleUpdateAuthorizationAction
 } from '$lib/server/authorizationActions';
 import { requireAuthorizationAccess } from '$lib/server/authorizationAccess';
@@ -84,7 +88,9 @@ export const load: PageServerLoad = async (event) => {
 
 	const initialModeParam = event.url.searchParams.get('mode');
 	const initialMode =
-		initialModeParam === 'edit' || initialModeParam === 'correct' ? initialModeParam : null;
+		initialModeParam === 'edit' || initialModeParam === 'correct' || initialModeParam === 'receive'
+			? initialModeParam
+			: null;
 
 	return {
 		authorization,
@@ -125,5 +131,16 @@ export const actions: Actions = {
 		handleDeleteAuthorizationAction(event, {
 			routeAuthId: parseAuthorizationIdParam(event.params.authorizationId),
 			redirectOnSuccess: true
-		})
+		}),
+	request: (event) =>
+		handleRequestRenewalAction(event, parseAuthorizationIdParam(event.params.authorizationId)),
+	undoRequest: (event) =>
+		handleUndoRequestAction(event, parseAuthorizationIdParam(event.params.authorizationId)),
+	receive: (event) =>
+		handleReceiveRenewalAction(event, {
+			routeAuthId: parseAuthorizationIdParam(event.params.authorizationId),
+			redirectOnSuccess: true
+		}),
+	undoReceipt: (event) =>
+		handleUndoReceiptAction(event, parseAuthorizationIdParam(event.params.authorizationId))
 };

@@ -121,6 +121,21 @@ export interface AuthorizationPrintItem {
 	is_overdue: boolean;
 }
 
+export interface AuthorizationPrintResult {
+	rows: AuthorizationPrintItem[];
+	count: number;
+}
+
+export interface RenewalPrintFilters {
+	monthStart: string;
+	nextMonthStart: string;
+	facilityId?: number | null;
+	insuranceId?: number | null;
+	progress?: RenewalProgress | null;
+	status?: AuthorizationStatus | null;
+	includeEarlier?: boolean;
+}
+
 export interface AuthorizationPageResult<T> {
 	rows: T[];
 	total: number;
