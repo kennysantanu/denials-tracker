@@ -1,8 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { superValidate } from 'sveltekit-superforms';
-import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { sanitizeReturnTo } from '$lib/authorization/filters';
-import { correctAuthorizationSchema, updateAuthorizationSchema } from '$lib/schemas/authorization';
 import {
 	handleCorrectAuthorizationAction,
 	handleDeleteAuthorizationAction,
@@ -67,36 +64,23 @@ export const load: PageServerLoad = async (event) => {
 		});
 	});
 
-	const [editForm, correctForm] = await Promise.all([
-		superValidate(
-			{
-				id: authorization.id,
-				expected_updated_at: authorization.updated_at,
-				facility_id: authorization.facility_id,
-				insurance_id: authorization.insurance_id,
-				auth_number: authorization.auth_number,
-				member_id: authorization.member_id,
-				qty: authorization.qty,
-				start_date: authorization.start_date,
-				end_date: authorization.end_date,
-				renew_on: authorization.renew_on,
-				request_method: authorization.request_method,
-				notes: authorization.notes
-			},
-			zod(updateAuthorizationSchema)
-		),
-		superValidate(
-			{
-				id: authorization.id,
-				expected_updated_at: authorization.updated_at,
-				auth_number: authorization.auth_number,
-				member_id: authorization.member_id,
-				notes: authorization.notes,
-				confirm_correction: true
-			},
-			zod(correctAuthorizationSchema)
-		)
-	]);
+	if (facilitiesRes.error) {
+		console.error('[authorizations/detail] Failed to load facilities', {
+			code: facilitiesRes.error.code
+		});
+	}
+	if (insurancesRes.error) {
+		console.error('[authorizations/detail] Failed to load insurances', {
+			code: insurancesRes.error.code
+		});
+	}
+
+	const facilitiesLoadFailed = Boolean(facilitiesRes.error);
+	const insurancesLoadFailed = Boolean(insurancesRes.error);
+	const optionsLoadError =
+		facilitiesLoadFailed || insurancesLoadFailed
+			? 'Unable to load facility or insurance options. Refresh the page before changing those fields.'
+			: null;
 
 	const initialModeParam = event.url.searchParams.get('mode');
 	const initialMode =
@@ -109,8 +93,9 @@ export const load: PageServerLoad = async (event) => {
 		today,
 		facilities: facilitiesRes.data ?? [],
 		insurances: (insurancesRes.data ?? []).map((ins) => ({ id: ins.id, name: ins.name })),
-		editForm,
-		correctForm,
+		facilitiesLoadFailed,
+		insurancesLoadFailed,
+		optionsLoadError,
 		returnTo: sanitizeReturnTo(event.url.searchParams.get('returnTo')),
 		initialMode
 	};

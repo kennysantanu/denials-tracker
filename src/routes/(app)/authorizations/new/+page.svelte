@@ -59,6 +59,8 @@
 		action="?/create"
 		facilities={data.facilities}
 		insurances={data.insurances}
+		facilitiesLoadFailed={data.facilitiesLoadFailed}
+		insurancesLoadFailed={data.insurancesLoadFailed}
 		{canCreatePatient}
 		canManageFacilities={canManageFacs}
 		errors={serverErrors}

@@ -61,18 +61,38 @@
 	let results = $state<PatientOption[]>([]);
 	let truncated = $state(false);
 
+	function isMeaningfulSearch(query: {
+		first_name: string;
+		last_name: string;
+		date_of_birth: string;
+	}): boolean {
+		return (
+			query.date_of_birth.length > 0 ||
+			query.first_name.length >= 2 ||
+			query.last_name.length >= 2 ||
+			(query.first_name.length >= 1 && query.last_name.length >= 1)
+		);
+	}
+
 	async function runSearch() {
 		if (searching) return;
+		const query = {
+			first_name: searchFirstName.trim(),
+			last_name: searchLastName.trim(),
+			date_of_birth: searchDob.trim()
+		};
+		if (!isMeaningfulSearch(query)) {
+			searchError = 'Enter at least 2 characters of a name or a date of birth to search.';
+			results = [];
+			truncated = false;
+			hasSearched = false;
+			return;
+		}
+
 		searchError = null;
 		searching = true;
 
 		try {
-			const query = {
-				first_name: searchFirstName.trim(),
-				last_name: searchLastName.trim(),
-				date_of_birth: searchDob.trim()
-			};
-
 			if (onSearch) {
 				const res = await onSearch(query);
 				if (res.error) {
@@ -179,22 +199,15 @@
 			</h3>
 			<p class="text-xs text-surface-500">
 				Search active patients by name or date of birth{canCreatePatient
-					? ', or create a new patient inline.'
+					? ' to review possible matches before creating a new patient.'
 					: '.'}
 			</p>
 		</div>
 
-		{#if canCreatePatient}
-			{#if mode === 'existing'}
-				<button type="button" onclick={switchToCreateNew} class="btn preset-tonal-primary btn-sm">
-					<UserPlus class="h-4 w-4" aria-hidden="true" />
-					<span>Create patient</span>
-				</button>
-			{:else}
-				<button type="button" onclick={switchToExisting} class="btn preset-tonal btn-sm">
-					Search existing patient
-				</button>
-			{/if}
+		{#if canCreatePatient && mode === 'new'}
+			<button type="button" onclick={switchToExisting} class="btn preset-tonal btn-sm">
+				Search existing patient
+			</button>
 		{/if}
 	</div>
 
@@ -272,35 +285,52 @@
 
 				{#if hasSearched}
 					{#if results.length === 0}
-						<p class="text-xs text-surface-600">
-							No active patients matched your search.{canCreatePatient
-								? ' You can refine your search or create a new patient.'
-								: ''}
-						</p>
+						<p class="text-xs text-surface-600">No active patients matched your search.</p>
 					{:else}
-						<div class="space-y-1.5" role="listbox" aria-label="Matching active patients">
+						<ul class="space-y-1.5" aria-label="Matching active patients">
 							{#each results as option (option.id)}
-								<button
-									type="button"
-									role="option"
-									aria-selected="false"
-									onclick={() => selectPatientOption(option)}
-									class="flex w-full items-center justify-between rounded-base border border-surface-200 bg-white px-3 py-2 text-left text-sm transition-colors hover:border-primary-400 hover:bg-primary-50/40"
-								>
-									<span class="font-medium text-surface-900">
-										{option.last_name}, {option.first_name}
-									</span>
-									<span class="text-xs text-surface-500">
-										{option.date_of_birth ? `DOB ${formatDate(option.date_of_birth)}` : 'No DOB'}
-									</span>
-								</button>
+								<li>
+									<button
+										type="button"
+										onclick={() => selectPatientOption(option)}
+										class="flex w-full items-center justify-between rounded-base border border-surface-200 bg-white px-3 py-2 text-left text-sm transition-colors hover:border-primary-400 hover:bg-primary-50/40"
+									>
+										<span class="font-medium text-surface-900">
+											{option.last_name}, {option.first_name}
+										</span>
+										<span class="text-xs text-surface-500">
+											{option.date_of_birth ? `DOB ${formatDate(option.date_of_birth)}` : 'No DOB'}
+										</span>
+									</button>
+								</li>
 							{/each}
-						</div>
+						</ul>
 						{#if truncated}
 							<p class="text-xs text-surface-500">
 								Showing first {results.length} matches. Add more search details to narrow results.
 							</p>
 						{/if}
+					{/if}
+
+					{#if canCreatePatient}
+						<div
+							class="flex flex-wrap items-center justify-between gap-2 border-t border-surface-200 pt-2.5"
+							data-testid="create-patient-offer"
+						>
+							<p class="text-xs text-surface-600">
+								{results.length > 0
+									? 'Confirm none of the matches above is the right patient before creating a new record.'
+									: 'You can refine your search or create a new patient inline.'}
+							</p>
+							<button
+								type="button"
+								onclick={switchToCreateNew}
+								class="btn preset-tonal-primary btn-sm"
+							>
+								<UserPlus class="h-4 w-4" aria-hidden="true" />
+								<span>Create patient</span>
+							</button>
+						</div>
 					{/if}
 				{/if}
 			</div>

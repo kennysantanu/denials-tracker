@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { invalidateAll } from '$app/navigation';
+	import { afterNavigate, invalidateAll, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
+	import { untrack } from 'svelte';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import { canManageFacilities, canUpdateAuthorization } from '$lib/authorization/permissions';
@@ -24,6 +25,7 @@
 
 	let isEditing = $state(false);
 	let initializedForRecord = $state<string | null>(null);
+	let consumedInitialModeForId = $state<number | null>(null);
 
 	// Restricted historical correction form state
 	let corrAuthNumber = $state('');
@@ -42,6 +44,20 @@
 	let actionError = $state<string | null>(null);
 	let actionConflict = $state(false);
 
+	function stripModeQueryParam() {
+		const url = untrack(() => new URL(page.url));
+		if (!url.searchParams.has('mode')) return;
+		url.searchParams.delete('mode');
+		replaceState(
+			url,
+			untrack(() => page.state)
+		);
+	}
+
+	afterNavigate(() => {
+		stripModeQueryParam();
+	});
+
 	$effect(() => {
 		const auth = data.authorization;
 		const key = `${auth.id}:${auth.updated_at}`;
@@ -55,12 +71,15 @@
 		corrErrors = {};
 		corrFormError = null;
 
-		if (
-			canUpdate &&
-			((data.initialMode === 'edit' && !auth.is_closed) ||
-				(data.initialMode === 'correct' && auth.is_closed))
-		) {
-			isEditing = true;
+		if (consumedInitialModeForId !== auth.id) {
+			consumedInitialModeForId = auth.id;
+			if (
+				canUpdate &&
+				((data.initialMode === 'edit' && !auth.is_closed) ||
+					(data.initialMode === 'correct' && auth.is_closed))
+			) {
+				isEditing = true;
+			}
 		}
 	});
 
@@ -98,10 +117,12 @@
 		isEditing = false;
 		corrErrors = {};
 		corrFormError = null;
+		stripModeQueryParam();
 	}
 
 	async function handleEditSuccess() {
 		isEditing = false;
+		stripModeQueryParam();
 		await invalidateAll();
 	}
 
@@ -197,6 +218,16 @@
 		</header>
 	</div>
 
+	{#if data.optionsLoadError}
+		<div
+			class="rounded-base border-l-4 border-amber-500 bg-amber-50 p-4 text-sm text-amber-950"
+			role="alert"
+			data-testid="detail-options-load-error"
+		>
+			{data.optionsLoadError}
+		</div>
+	{/if}
+
 	{#if actionError}
 		<div
 			class="flex flex-wrap items-center justify-between gap-3 rounded-base border-l-4 border-error-500 bg-error-50 p-4 text-sm text-error-700"
@@ -219,6 +250,16 @@
 				action="?/update"
 				facilities={data.facilities}
 				insurances={data.insurances}
+				facilitiesLoadFailed={data.facilitiesLoadFailed}
+				insurancesLoadFailed={data.insurancesLoadFailed}
+				currentFacilityOption={{
+					id: data.authorization.facility_id,
+					name: data.authorization.facility_name
+				}}
+				currentInsuranceOption={{
+					id: data.authorization.insurance_id,
+					name: data.authorization.insurance_name
+				}}
 				canManageFacilities={canManageFacs}
 				authorizationId={data.authorization.id}
 				expectedUpdatedAt={data.authorization.updated_at}
@@ -273,6 +314,7 @@
 						if (result.type === 'success') {
 							toastSuccess('Historical authorization details updated.');
 							isEditing = false;
+							stripModeQueryParam();
 							await invalidateAll();
 						} else if (result.type === 'failure') {
 							const dataObj = result.data as Record<string, unknown> | undefined;

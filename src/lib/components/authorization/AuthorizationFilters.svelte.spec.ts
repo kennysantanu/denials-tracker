@@ -7,6 +7,7 @@ import AuthorizationFilters from './AuthorizationFilters.svelte';
 
 const baseFilters: TrackerUiFilters = {
 	search: '',
+	patientId: null,
 	facilityId: null,
 	insuranceId: null,
 	closed: 'open',
@@ -76,5 +77,21 @@ describe('AuthorizationFilters.svelte', () => {
 			.element(page.getByText('Renew through date must be on or after renew from date.'))
 			.toBeVisible();
 		expect(onApply).not.toHaveBeenCalled();
+	});
+
+	it('preserves patientId filter across filter submissions and offers Clear filters', async () => {
+		const onApply = vi.fn();
+		const onClear = vi.fn();
+		render(AuthorizationFilters, {
+			filters: { ...baseFilters, patientId: 42 },
+			facilities,
+			insurances,
+			onApply,
+			onClear
+		});
+
+		await expect.element(page.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+		await page.getByRole('button', { name: 'Apply', exact: true }).click();
+		expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ patientId: 42, page: 1 }));
 	});
 });

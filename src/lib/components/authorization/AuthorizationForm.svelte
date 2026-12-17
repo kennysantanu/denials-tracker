@@ -51,6 +51,10 @@
 		action,
 		facilities,
 		insurances,
+		facilitiesLoadFailed = false,
+		insurancesLoadFailed = false,
+		currentFacilityOption,
+		currentInsuranceOption,
 		canCreatePatient = false,
 		canManageFacilities = false,
 		authorizationId,
@@ -68,6 +72,10 @@
 		action: string;
 		facilities: FacilityRow[];
 		insurances: { id: number; name: string }[];
+		facilitiesLoadFailed?: boolean;
+		insurancesLoadFailed?: boolean;
+		currentFacilityOption?: { id: number; name: string };
+		currentInsuranceOption?: { id: number; name: string };
 		canCreatePatient?: boolean;
 		canManageFacilities?: boolean;
 		authorizationId?: number;
@@ -158,7 +166,33 @@
 		};
 	});
 
-	let facilitiesEmpty = $derived(facilities.length === 0);
+	let facilitiesEmpty = $derived(!facilitiesLoadFailed && facilities.length === 0);
+	let effectiveFacilities = $derived.by(() => {
+		if (
+			currentFacilityOption &&
+			!facilities.some((facility) => facility.id === currentFacilityOption.id)
+		) {
+			return [
+				{
+					id: currentFacilityOption.id,
+					name: currentFacilityOption.name,
+					created_at: '',
+					updated_at: ''
+				},
+				...facilities
+			];
+		}
+		return facilities;
+	});
+	let effectiveInsurances = $derived.by(() => {
+		if (
+			currentInsuranceOption &&
+			!insurances.some((insurance) => insurance.id === currentInsuranceOption.id)
+		) {
+			return [currentInsuranceOption, ...insurances];
+		}
+		return insurances;
+	});
 	let submitLabel = $derived(
 		submitting
 			? mode === 'create'
@@ -280,7 +314,19 @@
 	<section class="space-y-4 card border border-surface-200 bg-white p-5 shadow-sm">
 		<h3 class="text-sm font-semibold text-surface-900">Facility, insurance, and member ID</h3>
 
-		{#if facilitiesEmpty}
+		{#if facilitiesLoadFailed || insurancesLoadFailed}
+			<div
+				class="rounded-base border-l-4 border-amber-500 bg-amber-50 p-3 text-sm text-amber-950"
+				role="alert"
+				data-testid="options-load-error-notice"
+			>
+				Unable to load the full {facilitiesLoadFailed && insurancesLoadFailed
+					? 'facility and insurance'
+					: facilitiesLoadFailed
+						? 'facility'
+						: 'insurance'} list right now. Refresh the page to pick a different option.
+			</div>
+		{:else if facilitiesEmpty}
 			<div
 				class="rounded-base border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
 				role="status"
@@ -316,7 +362,7 @@
 					aria-invalid={mergedErrors.facility_id?.[0] ? 'true' : undefined}
 				>
 					<option value="">Select facility</option>
-					{#each facilities as facility (facility.id)}
+					{#each effectiveFacilities as facility (facility.id)}
 						<option value={String(facility.id)}>{facility.name}</option>
 					{/each}
 				</select>
@@ -336,7 +382,7 @@
 					aria-invalid={mergedErrors.insurance_id?.[0] ? 'true' : undefined}
 				>
 					<option value="">Select insurance</option>
-					{#each insurances as insurance (insurance.id)}
+					{#each effectiveInsurances as insurance (insurance.id)}
 						<option value={String(insurance.id)}>{insurance.name}</option>
 					{/each}
 				</select>

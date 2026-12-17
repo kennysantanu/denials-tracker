@@ -62,6 +62,7 @@
 		const isOverdue = activeWindow === 'overdue';
 		return {
 			search: search.trim(),
+			patientId: filters.patientId,
 			facilityId: facilityId ? Number(facilityId) : null,
 			insuranceId: insuranceId ? Number(insuranceId) : null,
 			closed: isOverdue ? 'open' : closed,
@@ -122,6 +123,9 @@
 	class="space-y-4 card border border-surface-200 bg-white p-4 shadow-sm"
 	aria-label="Filter authorizations"
 >
+	{#if filters.patientId !== null}
+		<input type="hidden" name="patientId" value={filters.patientId} />
+	{/if}
 	<div class="grid gap-3 md:grid-cols-2 lg:grid-cols-12">
 		<!-- Search -->
 		<div class="md:col-span-2 lg:col-span-4">

@@ -4,9 +4,10 @@ import type { Database } from '../../src/lib/supabase';
 import {
 	createAuthorization,
 	receiveAuthorizationRenewal,
-	requestAuthorizationRenewal
+	requestAuthorizationRenewal,
+	updateAuthorization
 } from '../../src/lib/server/db/authorizations';
-import { expect, signIn, test } from './fixtures';
+import { credentials, expect, signIn, test } from './fixtures';
 
 const AUDIT_CTX = {
 	ipAddress: '203.0.113.77',
@@ -168,6 +169,9 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				'authorization.read',
 				'authorization.create'
 			]);
+			const breakGlassUser = await createUserWithPermissions(dbAdmin, tracker, [
+				'break_glass.admin'
+			]);
 
 			// 1. User missing insurance.read: tab hidden on desktop & mobile, direct GET 403
 			await page.setViewportSize({ width: 1440, height: 900 });
@@ -241,6 +245,28 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				expect(res.status()).toBe(200);
 				expect(res.headers()['cache-control']).toBe('no-store');
 			}
+
+			// Break-glass user without explicit tracker grants sees Authorizations on desktop & mobile
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await page.getByRole('button', { name: 'Sign Out', exact: true }).click();
+			await expect(page).toHaveURL(/\/signin$/);
+
+			await signInCustom(page, breakGlassUser.email, breakGlassUser.password);
+			await expect(mainNav.getByRole('tab', { name: 'Authorizations' })).toBeVisible();
+			await mainNav.getByRole('tab', { name: 'Authorizations' }).click();
+			await expect(page).toHaveURL(/\/authorizations$/);
+			await expect(mainNav.getByRole('tab', { name: 'Authorizations' })).toHaveAttribute(
+				'aria-selected',
+				'true'
+			);
+
+			await page.setViewportSize({ width: 390, height: 844 });
+			await page.getByRole('button', { name: 'Open navigation' }).click();
+			const bgMobileLink = page
+				.getByRole('dialog', { name: 'Navigation menu' })
+				.getByRole('link', { name: 'Authorizations' });
+			await expect(bgMobileLink).toBeVisible();
+			await expect(bgMobileLink).toHaveAttribute('aria-current', 'page');
 		} finally {
 			await cleanupTracker(dbAdmin, tracker);
 		}
@@ -294,6 +320,17 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				headers: { origin: new URL(page.url()).origin }
 			});
 			expect(closeDenied.status()).toBe(403);
+
+			const updateDenied = await page.request.post('/authorizations/1?/update', {
+				form: {
+					id: '1',
+					expected_updated_at: '2026-12-16T00:00:00+00:00',
+					facility_id: String(fac.data.id),
+					insurance_id: String(ins.data.id)
+				},
+				headers: { origin: new URL(page.url()).origin }
+			});
+			expect(updateDenied.status()).toBe(403);
 
 			const deleteDenied = await page.request.post('/authorizations?/delete', {
 				form: { id: '1', expected_updated_at: '2026-12-16T00:00:00+00:00' },
@@ -359,13 +396,51 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			tracker.patientIds.push(existingPatient.data.id);
 
 			await signIn(page, 'admin');
+			const adminUserId = credentials('admin').id;
+			const latestLookupAudit = await dbAdmin
+				.from('audit_log')
+				.select('id')
+				.eq('action', 'view')
+				.eq('resource_type', 'patients')
+				.order('id', { ascending: false })
+				.limit(1);
+			if (latestLookupAudit.error) throw latestLookupAudit.error;
+			const minLookupAuditId = latestLookupAudit.data?.[0]?.id ?? 0;
+
 			await page.goto('/authorizations/new');
 
-			// 1. Search existing patient via findPatient POST action
+			// 1. Search existing patient via findPatient POST action (Create patient hidden prior to search)
+			await expect(page.getByRole('button', { name: 'Create patient' })).toHaveCount(0);
 			await page.getByPlaceholder('Last name').fill(`LookupLast-${suffix}`);
 			await page.getByRole('button', { name: 'Find patient' }).click();
-			await page.getByRole('option', { name: new RegExp(`LookupLast-${suffix}`) }).click();
+			await page
+				.getByRole('list', { name: 'Matching active patients' })
+				.getByRole('button', { name: new RegExp(`LookupLast-${suffix}`) })
+				.click();
 			await expect(page.getByTestId('selected-patient-summary')).toBeVisible();
+
+			// Verify view|patients audit row was recorded without search query PHI
+			await expect
+				.poll(async () => {
+					const auditRes = await dbAdmin
+						.from('audit_log')
+						.select('id, user_id, details')
+						.gt('id', minLookupAuditId)
+						.eq('action', 'view')
+						.eq('resource_type', 'patients')
+						.eq('user_id', adminUserId)
+						.order('id', { ascending: false });
+					if (auditRes.error) throw auditRes.error;
+					return (auditRes.data ?? []).some((row) => {
+						const details = row.details as Record<string, unknown> | null;
+						return (
+							details?.endpoint === '/authorizations/new?/findPatient' &&
+							details?.resultCount === 1 &&
+							!JSON.stringify(details).includes(`LookupLast-${suffix}`)
+						);
+					});
+				})
+				.toBe(true);
 
 			// 2. Submit invalid reversed dates -> retains entered values and shows field error
 			await page.locator('select[name="facility_id"]').selectOption(String(fac.data.id));
@@ -399,12 +474,16 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			});
 			expect(detailHeaders.headers()['cache-control']).toBe('no-store');
 
-			// 4. Inline patient creation flow
+			// 4. Inline patient creation flow (requires meaningful search before Create patient is offered)
 			const inlineLast = `InlineLast-${suffix}`;
 			await page.goto('/authorizations/new');
+			await expect(page.getByRole('button', { name: 'Create patient' })).toHaveCount(0);
+			await page.getByPlaceholder('Last name').fill(inlineLast);
+			await page.getByRole('button', { name: 'Find patient' }).click();
+			await expect(page.getByTestId('create-patient-offer')).toBeVisible();
 			await page.getByRole('button', { name: 'Create patient' }).click();
 			await page.locator('input[name="new_patient.first_name"]').fill('InlineFirst');
-			await page.locator('input[name="new_patient.last_name"]').fill(inlineLast);
+			await expect(page.locator('input[name="new_patient.last_name"]')).toHaveValue(inlineLast);
 			await page.locator('input[name="new_patient.date_of_birth"]').fill('1985-03-22');
 			await page.locator('select[name="facility_id"]').selectOption(String(fac.data.id));
 			await page.locator('select[name="insurance_id"]').selectOption(String(ins.data.id));
@@ -606,20 +685,22 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				'Showing 3–4 of 4'
 			);
 
-			// 3. Closed filter reveals closed predecessor
+			// 3. Closed filter reveals closed predecessor -> open via list Correct link (?mode=correct)
 			await page.locator('select[name="closed"]').selectOption('closed');
 			await expect(page).toHaveURL(/closed=closed/);
 			await expect(page.getByText(`PRED-${suffix}`).first()).toBeVisible();
 
-			// 4. Open received predecessor detail: verify renewal link, correction-only, auth_number clearing field error, and preserved lifecycle
-			await page.goto(`/authorizations/${predId}`);
+			// 4. Click list Correct link: opens correction form, strips ?mode=correct, verifies rules, and returns to read view after save
+			const predRow = page.locator('tbody tr', { hasText: `PRED-${suffix}` });
+			await predRow.getByRole('link', { name: 'Correct', exact: true }).click();
+			await expect(page).toHaveURL(new RegExp(`/authorizations/${predId}`));
+			await expect(page).not.toHaveURL(/mode=correct/);
 			await expect(page.getByTestId('renewal-links')).toBeVisible();
 			await expect(page.getByRole('link', { name: `Auth #SUCC-${suffix}` })).toBeVisible();
 			await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
 			await expect(page.getByRole('button', { name: 'Reopen' })).toHaveCount(0);
 			await expect(page.getByRole('button', { name: 'Delete' })).toHaveCount(0);
 
-			await page.getByRole('button', { name: 'Correct details' }).click();
 			const corrSection = page.getByTestId('historical-correction-section');
 			await expect(corrSection).toBeVisible();
 
@@ -636,7 +717,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await expect(corrSection).not.toContainText('22023');
 			await expect(corrSection).not.toContainText('P0001');
 
-			// Valid correction saves while preserving closed & received lifecycle timestamps
+			// Valid correction saves, closes the correction form (returns to read view), and preserves closed & received lifecycle timestamps
 			const beforeSnap = await dbAdmin
 				.from('authorizations')
 				.select('is_closed, renewal_requested_at, renewal_received_at')
@@ -648,6 +729,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await corrSection.locator('textarea[name="notes"]').fill('Corrected historical note');
 			await corrSection.getByRole('button', { name: 'Save correction' }).click();
 
+			await expect(corrSection).toHaveCount(0);
 			await expect(page.getByText(`PRED-${suffix}-FIX`).first()).toBeVisible();
 			await expect(page.getByText('Corrected historical note')).toBeVisible();
 
@@ -662,6 +744,212 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			expect(afterSnap.data.renewal_received_at).toBe(beforeSnap.data.renewal_received_at);
 			expect(afterSnap.data.auth_number).toBe(`PRED-${suffix}-FIX`);
 			expect(afterSnap.data.notes).toBe('Corrected historical note');
+		} finally {
+			await cleanupTracker(dbAdmin, tracker);
+		}
+	});
+
+	test('supports list Edit link without reopening after save, out-of-range page clamping after closing last row, close/reopen/delete UI lifecycle, and stale-record 409 conflict', async ({
+		page,
+		dbAdmin
+	}) => {
+		const tracker = createTracker();
+		try {
+			const suffix = randomUUID().slice(0, 8);
+			const editor = await createUserWithPermissions(dbAdmin, tracker, [
+				'patient.read',
+				'insurance.read',
+				'authorization.read',
+				'authorization.create',
+				'authorization.update',
+				'authorization.delete'
+			]);
+
+			const fac = await dbAdmin
+				.from('facilities')
+				.insert({ name: `Life Fac ${suffix}` })
+				.select()
+				.single();
+			if (fac.error) throw fac.error;
+			tracker.facilityIds.push(fac.data.id);
+
+			const ins = await dbAdmin
+				.from('insurances')
+				.insert({ name: `Life Ins ${suffix}` })
+				.select()
+				.single();
+			if (ins.error) throw ins.error;
+			tracker.insuranceIds.push(ins.data.id);
+
+			// Create 3 open authorizations so pageSize=2 puts 1 row on page 2
+			const authIds: number[] = [];
+			for (let i = 1; i <= 3; i++) {
+				const p = await dbAdmin
+					.from('patients')
+					.insert({
+						first_name: `LifeFirst${i}`,
+						last_name: `Clamp_${suffix}`,
+						date_of_birth: `197${i}-04-10`
+					})
+					.select()
+					.single();
+				if (p.error) throw p.error;
+				tracker.patientIds.push(p.data.id);
+
+				const created = await createAuthorization(
+					editor.client,
+					{
+						patient: { mode: 'existing', patientId: p.data.id },
+						fields: {
+							facility_id: fac.data.id,
+							insurance_id: ins.data.id,
+							auth_number: `LIFE-${suffix}-${i}`,
+							member_id: `LMEM-${suffix}-${i}`,
+							qty: 20 + i,
+							start_date: '2026-12-01',
+							end_date: '2027-03-31',
+							renew_on: `2027-03-0${i}`,
+							request_method: 'Online',
+							notes: `Initial note ${i}`
+						}
+					},
+					AUDIT_CTX
+				);
+				if (created.error || !created.data) throw created.error ?? new Error('create failed');
+				authIds.push(created.data);
+				tracker.authorizationIds.push(created.data);
+			}
+
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await signInCustom(page, editor.email, editor.password);
+
+			// 1. Navigate to page 2 (1 row: Showing 3–3 of 3) and close that last row -> clamps back to page 1
+			const baseListUrl = `/authorizations?search=${encodeURIComponent(`Clamp_${suffix}`)}&facilityId=${fac.data.id}&pageSize=2`;
+			await page.goto(`${baseListUrl}&page=2`);
+			await expect(page.getByTestId('authorization-result-count')).toContainText(
+				'Showing 3–3 of 3'
+			);
+
+			const lastRow = page.locator('tbody tr').first();
+			await lastRow.getByRole('button', { name: /More actions for/ }).click();
+			await page.getByRole('menuitem', { name: 'Close' }).click();
+			await page.getByRole('dialog').getByRole('button', { name: 'Close authorization' }).click();
+
+			// Automatically clamps back to page 1 preserving search/facilityId/pageSize, with accurate count & rows
+			await expect(page).not.toHaveURL(/page=2/);
+			await expect(page).toHaveURL(new RegExp(`facilityId=${fac.data.id}`));
+			await expect(page).toHaveURL(/pageSize=2/);
+			await expect(page.getByTestId('authorization-result-count')).toContainText(
+				'Showing 1–2 of 2'
+			);
+			await expect(page.getByTestId('no-match-state')).toHaveCount(0);
+			await expect(page.getByTestId('out-of-range-page-state')).toHaveCount(0);
+			await expect(page.locator('tbody tr')).toHaveCount(2);
+
+			// 2. Open Edit via list link (?mode=edit) -> verify mode stripped -> save -> returns to read view (does not reopen)
+			const targetId = authIds[0];
+			const targetRow = page.locator('tbody tr', { hasText: `LIFE-${suffix}-1` });
+			await targetRow.getByRole('link', { name: 'Edit', exact: true }).click();
+			await expect(page).toHaveURL(new RegExp(`/authorizations/${targetId}`));
+			await expect(page).not.toHaveURL(/mode=edit/);
+
+			const editSection = page.getByTestId('open-edit-section');
+			await expect(editSection).toBeVisible();
+			await editSection.locator('input[name="auth_number"]').fill(`LIFE-${suffix}-1-EDITED`);
+			await editSection.locator('input[name="qty"]').fill('48');
+			await editSection.locator('textarea[name="notes"]').fill('Updated via list edit link');
+			await editSection.getByRole('button', { name: 'Save changes' }).click();
+
+			await expect(editSection).toHaveCount(0);
+			await expect(page.getByText(`LIFE-${suffix}-1-EDITED`).first()).toBeVisible();
+			await expect(page.getByText('Updated via list edit link')).toBeVisible();
+
+			// 3. Direct ?/correct POST on an open record is rejected with 409 invalid_transition
+			const freshRow = await dbAdmin
+				.from('authorizations')
+				.select('updated_at')
+				.eq('id', targetId)
+				.single();
+			if (freshRow.error) throw freshRow.error;
+
+			const openCorrectRes = await page.request.post(`/authorizations/${targetId}?/correct`, {
+				form: {
+					id: String(targetId),
+					expected_updated_at: freshRow.data.updated_at,
+					auth_number: `LIFE-${suffix}-1-EDITED`,
+					member_id: `LMEM-${suffix}-1`,
+					notes: 'Should fail on open record',
+					confirm_correction: 'true'
+				},
+				headers: {
+					origin: new URL(page.url()).origin,
+					accept: 'application/json'
+				}
+			});
+			const openCorrectJson = (await openCorrectRes.json()) as {
+				type?: string;
+				status?: number;
+				data?: unknown;
+			};
+			expect(openCorrectJson.type).toBe('failure');
+			expect(openCorrectJson.status).toBe(409);
+			expect(String(openCorrectJson.data)).toContain('invalid_transition');
+
+			// 4. Stale-record 409 conflict through real UI action -> Refresh record recovers
+			const outOfBand = await updateAuthorization(
+				editor.client,
+				{
+					id: targetId,
+					expectedUpdatedAt: freshRow.data.updated_at,
+					fields: {
+						facility_id: fac.data.id,
+						insurance_id: ins.data.id,
+						auth_number: `LIFE-${suffix}-1-EDITED`,
+						member_id: `LMEM-${suffix}-1`,
+						qty: 48,
+						start_date: '2026-12-01',
+						end_date: '2027-03-31',
+						renew_on: '2027-03-01',
+						request_method: 'Online',
+						notes: 'Concurrent out-of-band update'
+					}
+				},
+				AUDIT_CTX
+			);
+			if (outOfBand.error) throw outOfBand.error;
+
+			await page.getByRole('button', { name: 'Close', exact: true }).click();
+			await page.getByRole('dialog').getByRole('button', { name: 'Close authorization' }).click();
+
+			await expect(
+				page
+					.getByText('This authorization changed since you opened it. Refresh and try again.')
+					.first()
+			).toBeVisible();
+			await page.getByRole('button', { name: 'Refresh record' }).click();
+			await expect(page.getByText('Concurrent out-of-band update')).toBeVisible();
+
+			// 5. Close -> Reopen -> Delete through real UI actions
+			await page.getByRole('button', { name: 'Close', exact: true }).click();
+			await page.getByRole('dialog').getByRole('button', { name: 'Close authorization' }).click();
+			await expect(page.getByTestId('authorization-status-badge')).toHaveText('Closed');
+			await expect(page.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible();
+
+			await page.getByRole('button', { name: 'Reopen', exact: true }).click();
+			await page.getByRole('dialog').getByRole('button', { name: 'Reopen authorization' }).click();
+			await expect(page.getByTestId('authorization-status-badge')).toHaveText('Active');
+			await expect(page.getByRole('button', { name: 'Delete', exact: true })).toBeVisible();
+
+			await page.getByRole('button', { name: 'Delete', exact: true }).click();
+			await page.getByRole('dialog').getByRole('button', { name: 'Delete authorization' }).click();
+
+			await expect(page).toHaveURL(new RegExp(`/authorizations\\?.*facilityId=${fac.data.id}`));
+			await expect(page.getByText(`LIFE-${suffix}-1-EDITED`)).toHaveCount(0);
+
+			const deletedGet = await page.request.get(`/authorizations/${targetId}`, {
+				maxRedirects: 0
+			});
+			expect(deletedGet.status()).toBe(404);
 		} finally {
 			await cleanupTracker(dbAdmin, tracker);
 		}

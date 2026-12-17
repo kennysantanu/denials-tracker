@@ -129,11 +129,77 @@ describe('/authorizations/[authorizationId] load', () => {
 
 		expect(data.authorization.id).toBe(42);
 		expect(data.returnTo).toBe('/authorizations');
+		expect(data.editForm).toBeUndefined();
+		expect(data.correctForm).toBeUndefined();
+		expect(data.facilitiesLoadFailed).toBe(false);
+		expect(data.insurancesLoadFailed).toBe(false);
+		expect(data.optionsLoadError).toBeNull();
 		expect(mockLogAuthorizationReadAudit).toHaveBeenCalledWith(
 			event,
 			'user-1',
 			{ endpoint: '/authorizations/[authorizationId]', resultCount: 1 },
 			'42'
 		);
+	});
+
+	it('surfaces facility and insurance load failures without dropping detail data', async () => {
+		mockGetAuthorization.mockResolvedValue({
+			data: {
+				authorization: {
+					id: 42,
+					patient_id: 10,
+					patient_first_name: 'Jane',
+					patient_last_name: 'Doe',
+					patient_is_active: true,
+					facility_id: 1,
+					facility_name: 'North Dialysis',
+					insurance_id: 2,
+					insurance_name: 'Blue Cross',
+					auth_number: '00123',
+					member_id: 'MEM-9',
+					qty: 36,
+					start_date: '2026-12-01',
+					end_date: '2027-02-28',
+					renew_on: '2027-02-10',
+					request_method: 'Online',
+					notes: 'Initial note',
+					is_closed: false,
+					renewal_requested_at: null,
+					renewal_received_at: null,
+					renewed_from_id: null,
+					created_at: '2026-12-01T00:00:00Z',
+					updated_at: '2026-12-16T21:40:12.123456+00:00',
+					status: 'active',
+					progress: 'not_requested',
+					starts_in_future: false,
+					is_overdue: false,
+					successor_id: null,
+					successor_updated_at: null,
+					successor_auth_number: null,
+					successor_is_closed: null,
+					successor_has_activity: null
+				},
+				history: [],
+				history_total: 0
+			},
+			error: null
+		});
+		mockGetFacilities.mockResolvedValue({
+			data: null,
+			error: { code: 'XX000', message: 'db timeout' }
+		});
+		mockGetInsurances.mockResolvedValue({
+			data: null,
+			error: { code: 'XX000', message: 'db timeout' }
+		});
+
+		const data = (await load(makeDetailEvent('42'))) as any;
+
+		expect(data.authorization.id).toBe(42);
+		expect(data.facilities).toEqual([]);
+		expect(data.insurances).toEqual([]);
+		expect(data.facilitiesLoadFailed).toBe(true);
+		expect(data.insurancesLoadFailed).toBe(true);
+		expect(data.optionsLoadError).toContain('Unable to load facility or insurance options');
 	});
 });

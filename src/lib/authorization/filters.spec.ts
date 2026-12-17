@@ -16,6 +16,7 @@ describe('parseTrackerQuery', () => {
 
 		expect(res.uiFilters).toEqual({
 			search: '',
+			patientId: null,
 			facilityId: null,
 			insuranceId: null,
 			closed: 'open',
@@ -110,17 +111,30 @@ describe('parseTrackerQuery', () => {
 	it('builds canonical tracker URLs preserving filters and omitting defaults', () => {
 		const parsed = parseTrackerQuery(
 			new URLSearchParams(
-				'search=Smith&facilityId=4&insuranceId=7&closed=all&status=pending_approval&progress=requested&page=2&pageSize=50'
+				'search=Smith&patientId=9&facilityId=4&insuranceId=7&closed=all&status=pending_approval&progress=requested&page=2&pageSize=50'
 			),
 			TODAY
 		);
 		expect(parsed.ok).toBe(true);
 		if (!parsed.ok) return;
 
+		expect(parsed.uiFilters.patientId).toBe(9);
+		expect(
+			hasActiveTrackerFilters({
+				...parsed.uiFilters,
+				search: '',
+				facilityId: null,
+				insuranceId: null,
+				closed: 'open',
+				status: null,
+				progress: null
+			})
+		).toBe(true);
 		expect(buildTrackerUrl(parsed.uiFilters)).toBe(
-			'/authorizations?search=Smith&facilityId=4&insuranceId=7&closed=all&status=pending_approval&progress=requested&pageSize=50&page=2'
+			'/authorizations?search=Smith&patientId=9&facilityId=4&insuranceId=7&closed=all&status=pending_approval&progress=requested&pageSize=50&page=2'
 		);
 		expect(buildTrackerUrl(parsed.uiFilters, { page: 1 })).not.toContain('page=');
+		expect(buildTrackerUrl(parsed.uiFilters, { page: 1 })).toContain('patientId=9');
 	});
 });
 

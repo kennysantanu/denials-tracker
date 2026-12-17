@@ -17,6 +17,7 @@ export type RenewalWindow = (typeof RENEWAL_WINDOWS)[number];
 
 export interface TrackerUiFilters {
 	search: string;
+	patientId: number | null;
 	facilityId: number | null;
 	insuranceId: number | null;
 	closed: ClosedFilter;
@@ -171,6 +172,7 @@ export function parseTrackerQuery(
 
 	const uiFilters: TrackerUiFilters = {
 		search: data.search ?? '',
+		patientId: data.patientId,
 		facilityId: data.facilityId,
 		insuranceId: data.insuranceId,
 		closed: overdue ? 'open' : data.closed,
@@ -190,6 +192,7 @@ export function parseTrackerQuery(
 export function hasActiveTrackerFilters(filters: TrackerUiFilters): boolean {
 	return (
 		filters.search.trim().length > 0 ||
+		filters.patientId !== null ||
 		filters.facilityId !== null ||
 		filters.insuranceId !== null ||
 		filters.closed !== 'open' ||
@@ -211,6 +214,7 @@ export function buildTrackerUrl(
 
 	const trimmedSearch = merged.search.trim();
 	if (trimmedSearch) params.set('search', trimmedSearch);
+	if (merged.patientId !== null) params.set('patientId', String(merged.patientId));
 	if (merged.facilityId !== null) params.set('facilityId', String(merged.facilityId));
 	if (merged.insuranceId !== null) params.set('insuranceId', String(merged.insuranceId));
 	if (merged.closed !== 'open') params.set('closed', merged.closed);

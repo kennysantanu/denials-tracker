@@ -19,10 +19,12 @@ import {
 	logPatientLookupAudit,
 	resolveAuthorizationAuditContext
 } from '$lib/server/authorizationAudit';
+import { clinicToday } from '$lib/server/clinicDate';
 import {
 	correctAuthorization,
 	createAuthorization,
 	deleteAuthorization,
+	getAuthorization,
 	mapAuthorizationRpcError,
 	setAuthorizationClosed,
 	updateAuthorization
@@ -403,6 +405,34 @@ export async function handleCorrectAuthorizationAction(event: RequestEvent, rout
 			correctForm: form,
 			error: 'Authorization ID mismatch.',
 			code: 'validation_error'
+		});
+	}
+
+	const { data: detail, error: detailError } = await getAuthorization(
+		event.locals.supabase,
+		form.data.id,
+		clinicToday()
+	);
+	if (detailError) {
+		const mapped = mapAuthorizationRpcError(detailError);
+		return fail(mapped.status, {
+			correctForm: form,
+			error: mapped.message,
+			code: mapped.code
+		});
+	}
+	if (!detail) {
+		return fail(404, {
+			correctForm: form,
+			error: 'Authorization not found.',
+			code: 'not_found'
+		});
+	}
+	if (!detail.authorization.is_closed) {
+		return fail(409, {
+			correctForm: form,
+			error: 'Historical correction is only allowed for closed authorizations.',
+			code: 'invalid_transition'
 		});
 	}
 

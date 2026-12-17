@@ -42,6 +42,7 @@ import AuthorizationsPage from './+page.svelte';
 
 const defaultFilters: TrackerUiFilters = {
 	search: '',
+	patientId: null,
 	facilityId: null,
 	insuranceId: null,
 	closed: 'open',
@@ -138,7 +139,14 @@ describe('/authorizations +page.svelte', () => {
 				],
 				total: 30,
 				hasAnyAuthorizations: true,
-				filters: { ...defaultFilters, search: 'Doe', facilityId: 1, page: 1, pageSize: 25 },
+				filters: {
+					...defaultFilters,
+					search: 'Doe',
+					patientId: 10,
+					facilityId: 1,
+					page: 1,
+					pageSize: 25
+				},
 				today: '2026-12-16',
 				facilities: [
 					{ id: 1, name: 'North Dialysis', created_at: '2026-01-01', updated_at: '2026-01-01' }
@@ -152,6 +160,33 @@ describe('/authorizations +page.svelte', () => {
 			.element(page.getByTestId('authorization-result-count'))
 			.toHaveTextContent('Showing 1–25 of 30 authorizations');
 		await page.getByRole('button', { name: 'Next', exact: true }).click();
-		expect(mockGoto).toHaveBeenCalledWith('/authorizations?search=Doe&facilityId=1&page=2');
+		expect(mockGoto).toHaveBeenCalledWith(
+			'/authorizations?search=Doe&patientId=10&facilityId=1&page=2'
+		);
+	});
+
+	it('never renders inverted counts or false empty state when given an out-of-range page', async () => {
+		render(AuthorizationsPage, {
+			data: {
+				authorizations: [],
+				total: 25,
+				hasAnyAuthorizations: true,
+				filters: { ...defaultFilters, search: 'Doe', patientId: 7, page: 2, pageSize: 25 },
+				today: '2026-12-16',
+				facilities: [],
+				insurances: [],
+				loadError: null
+			} as any
+		});
+
+		await expect
+			.element(page.getByTestId('authorization-result-count'))
+			.toHaveTextContent('Showing 0 of 25 authorizations (page 2 of 1)');
+		await expect.element(page.getByTestId('no-match-state')).not.toBeInTheDocument();
+		await expect.element(page.getByTestId('empty-database-state')).not.toBeInTheDocument();
+		await expect.element(page.getByTestId('out-of-range-page-state')).toBeVisible();
+
+		await page.getByRole('button', { name: 'Go to page 1' }).click();
+		expect(mockGoto).toHaveBeenCalledWith('/authorizations?search=Doe&patientId=7');
 	});
 });

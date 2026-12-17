@@ -25,10 +25,19 @@
 	let canCreate = $derived(canCreateAuthorization(effectivePermissions));
 
 	let totalPages = $derived(Math.max(1, Math.ceil(data.total / data.filters.pageSize)));
-	let rangeStart = $derived(
-		data.total === 0 ? 0 : (data.filters.page - 1) * data.filters.pageSize + 1
+	let isOutOfRangePage = $derived(
+		data.total > 0 && data.authorizations.length === 0 && data.filters.page > totalPages
 	);
-	let rangeEnd = $derived(Math.min(data.total, data.filters.page * data.filters.pageSize));
+	let rangeStart = $derived(
+		data.total === 0 || data.authorizations.length === 0
+			? 0
+			: (data.filters.page - 1) * data.filters.pageSize + 1
+	);
+	let rangeEnd = $derived(
+		data.total === 0 || data.authorizations.length === 0
+			? 0
+			: Math.min(data.total, data.filters.page * data.filters.pageSize)
+	);
 	let currentReturnTo = $derived(buildTrackerUrl(data.filters));
 	let filtersActive = $derived(hasActiveTrackerFilters(data.filters));
 
@@ -139,6 +148,9 @@
 		<p data-testid="authorization-result-count">
 			{#if data.total === 0}
 				Showing 0 authorizations
+			{:else if data.authorizations.length === 0}
+				Showing 0 of <span class="font-semibold text-surface-900">{data.total}</span>
+				{data.total === 1 ? 'authorization' : 'authorizations'} (page {data.filters.page} of {totalPages})
 			{:else}
 				Showing <span class="font-semibold text-surface-900">{rangeStart}–{rangeEnd}</span> of
 				<span class="font-semibold text-surface-900">{data.total}</span>
@@ -162,7 +174,28 @@
 	</div>
 
 	{#if data.authorizations.length === 0 && !data.loadError}
-		{#if !data.hasAnyAuthorizations}
+		{#if isOutOfRangePage || data.total > 0}
+			<div
+				class="rounded-container border-2 border-dashed border-surface-300 bg-white p-10 text-center"
+				data-testid="out-of-range-page-state"
+			>
+				<h2 class="text-base font-semibold text-surface-900">Page out of range</h2>
+				<p class="mx-auto mt-1 max-w-md text-sm text-surface-500">
+					There are {data.total}
+					{data.total === 1 ? 'matching authorization' : 'matching authorizations'} across {totalPages}
+					{totalPages === 1 ? 'page' : 'pages'}.
+				</p>
+				<div class="mt-4">
+					<button
+						type="button"
+						onclick={() => goToPage(totalPages)}
+						class="btn preset-filled-primary-500 btn-sm"
+					>
+						Go to page {totalPages}
+					</button>
+				</div>
+			</div>
+		{:else if !data.hasAnyAuthorizations}
 			<div
 				class="rounded-container border-2 border-dashed border-surface-300 bg-white p-10 text-center"
 				data-testid="empty-database-state"

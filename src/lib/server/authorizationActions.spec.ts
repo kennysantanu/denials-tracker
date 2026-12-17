@@ -7,6 +7,7 @@ const {
 	mockResolveAuditContext,
 	mockLogPatientLookupAudit,
 	mockSearchPatientOptions,
+	mockGetAuthorization,
 	mockCreateAuthorization,
 	mockUpdateAuthorization,
 	mockCorrectAuthorization,
@@ -18,6 +19,7 @@ const {
 	mockResolveAuditContext: vi.fn(),
 	mockLogPatientLookupAudit: vi.fn(),
 	mockSearchPatientOptions: vi.fn(),
+	mockGetAuthorization: vi.fn(),
 	mockCreateAuthorization: vi.fn(),
 	mockUpdateAuthorization: vi.fn(),
 	mockCorrectAuthorization: vi.fn(),
@@ -34,6 +36,9 @@ vi.mock('$lib/server/authorizationAudit', () => ({
 	resolveAuthorizationAuditContext: (...args: unknown[]) => mockResolveAuditContext(...args),
 	logPatientLookupAudit: (...args: unknown[]) => mockLogPatientLookupAudit(...args)
 }));
+vi.mock('$lib/server/clinicDate', () => ({
+	clinicToday: () => '2026-12-16'
+}));
 vi.mock('$lib/server/db/patients', () => ({
 	searchPatientOptions: (...args: unknown[]) => mockSearchPatientOptions(...args)
 }));
@@ -43,6 +48,7 @@ vi.mock('$lib/server/db/authorizations', async () => {
 	);
 	return {
 		...actual,
+		getAuthorization: (...args: unknown[]) => mockGetAuthorization(...args),
 		createAuthorization: (...args: unknown[]) => mockCreateAuthorization(...args),
 		updateAuthorization: (...args: unknown[]) => mockUpdateAuthorization(...args),
 		correctAuthorization: (...args: unknown[]) => mockCorrectAuthorization(...args),
@@ -176,7 +182,42 @@ describe('authorizationActions', () => {
 		);
 	});
 
+	it('correct rejects open records with invalid_transition without calling update RPC', async () => {
+		mockGetAuthorization.mockResolvedValue({
+			data: {
+				authorization: { id: 15, is_closed: false },
+				history: [],
+				history_total: 0
+			},
+			error: null
+		});
+
+		const res = (await handleCorrectAuthorizationAction(
+			makePostEvent({
+				id: '15',
+				expected_updated_at: TOKEN,
+				auth_number: 'AUTH-15',
+				member_id: 'MEM-1',
+				notes: 'Attempted correction on open record',
+				confirm_correction: 'true'
+			}),
+			15
+		)) as any;
+
+		expect(res.status).toBe(409);
+		expect(res.data.code).toBe('invalid_transition');
+		expect(mockCorrectAuthorization).not.toHaveBeenCalled();
+	});
+
 	it('correct maps auth_number clearing RPC error to a 400 field validation error', async () => {
+		mockGetAuthorization.mockResolvedValue({
+			data: {
+				authorization: { id: 15, is_closed: true },
+				history: [],
+				history_total: 0
+			},
+			error: null
+		});
 		mockCorrectAuthorization.mockResolvedValue({
 			data: null,
 			error: {
@@ -241,9 +282,23 @@ describe('authorizationActions', () => {
 			12
 		)) as any;
 		expect(closeRes.success).toBe(true);
+		expect(closeRes.closed).toBe(true);
 		expect(mockSetAuthorizationClosed).toHaveBeenCalledWith(
 			{ marker: 'sb' },
 			{ id: 12, expectedUpdatedAt: TOKEN, closed: true },
+			expect.anything()
+		);
+
+		const reopenRes = (await handleSetAuthorizationClosedAction(
+			makePostEvent({ id: '12', expected_updated_at: TOKEN }),
+			false,
+			12
+		)) as any;
+		expect(reopenRes.success).toBe(true);
+		expect(reopenRes.closed).toBe(false);
+		expect(mockSetAuthorizationClosed).toHaveBeenCalledWith(
+			{ marker: 'sb' },
+			{ id: 12, expectedUpdatedAt: TOKEN, closed: false },
 			expect.anything()
 		);
 

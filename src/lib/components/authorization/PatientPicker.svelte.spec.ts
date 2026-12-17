@@ -11,7 +11,7 @@ describe('PatientPicker.svelte', () => {
 			truncated: false
 		});
 
-		render(PatientPicker, {
+		const { container } = render(PatientPicker, {
 			canCreatePatient: false,
 			onSearch
 		});
@@ -29,7 +29,14 @@ describe('PatientPicker.svelte', () => {
 			date_of_birth: ''
 		});
 
-		await page.getByRole('option', { name: /Doe, Jane/ }).click();
+		// Results use semantic list + plain buttons rather than listbox/option without arrow keys
+		expect(container.querySelector('[role="listbox"]')).toBeNull();
+		expect(container.querySelector('[role="option"]')).toBeNull();
+		await expect
+			.element(page.getByRole('list', { name: 'Matching active patients' }))
+			.toBeVisible();
+
+		await page.getByRole('button', { name: /Doe, Jane/ }).click();
 		await expect.element(page.getByTestId('selected-patient-summary')).toBeVisible();
 		await expect.element(page.getByText('Doe, Jane')).toBeVisible();
 
@@ -37,12 +44,47 @@ describe('PatientPicker.svelte', () => {
 		await expect.element(page.getByPlaceholder('Last name')).toBeVisible();
 	});
 
-	it('expands inline patient creation with exactly first name, last name, and DOB when permitted', async () => {
-		const { container } = render(PatientPicker, {
-			canCreatePatient: true,
-			onSearch: vi.fn()
+	it('offers inline patient creation only after a meaningful search shows possible matches and renders exactly first name, last name, and DOB', async () => {
+		const onSearch = vi.fn().mockResolvedValue({
+			patients: [
+				{ id: 99, first_name: 'Janet', last_name: 'Newperson', date_of_birth: '1979-02-02' }
+			],
+			truncated: false
 		});
 
+		const { container } = render(PatientPicker, {
+			canCreatePatient: true,
+			onSearch
+		});
+
+		// Not offered before any search
+		await expect
+			.element(page.getByRole('button', { name: 'Create patient' }))
+			.not.toBeInTheDocument();
+
+		// Non-meaningful search (<2 chars) fails validation and still does not offer Create patient
+		await page.getByPlaceholder('Last name').fill('N');
+		await page.getByRole('button', { name: 'Find patient' }).click();
+		expect(onSearch).not.toHaveBeenCalled();
+		await expect
+			.element(
+				page.getByText('Enter at least 2 characters of a name or a date of birth to search.')
+			)
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Create patient' }))
+			.not.toBeInTheDocument();
+
+		// Meaningful search displays possible matches first, then offers Create patient
+		await page.getByPlaceholder('Last name').fill('Newperson');
+		await page.getByRole('button', { name: 'Find patient' }).click();
+		expect(onSearch).toHaveBeenCalledWith({
+			first_name: '',
+			last_name: 'Newperson',
+			date_of_birth: ''
+		});
+
+		await expect.element(page.getByRole('button', { name: /Newperson, Janet/ })).toBeVisible();
 		await page.getByRole('button', { name: 'Create patient' }).click();
 		await expect.element(page.getByTestId('inline-create-patient-section')).toBeVisible();
 
@@ -54,5 +96,8 @@ describe('PatientPicker.svelte', () => {
 			'new_patient.last_name',
 			'new_patient.date_of_birth'
 		]);
+		await expect
+			.element(page.getByTestId('inline-create-patient-section').getByLabelText(/Last name/))
+			.toHaveValue('Newperson');
 	});
 });

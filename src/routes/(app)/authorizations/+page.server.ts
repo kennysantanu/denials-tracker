@@ -1,5 +1,5 @@
-import { error } from '@sveltejs/kit';
-import { parseTrackerQuery } from '$lib/authorization/filters';
+import { error, redirect } from '@sveltejs/kit';
+import { buildTrackerUrl, parseTrackerQuery } from '$lib/authorization/filters';
 import {
 	handleDeleteAuthorizationAction,
 	handleSetAuthorizationClosedAction
@@ -7,7 +7,7 @@ import {
 import { requireAuthorizationAccess } from '$lib/server/authorizationAccess';
 import { logAuthorizationReadAudit } from '$lib/server/authorizationAudit';
 import { clinicToday } from '$lib/server/clinicDate';
-import { listAuthorizations } from '$lib/server/db/authorizations';
+import { listAuthorizations, mapAuthorizationRpcError } from '$lib/server/db/authorizations';
 import { getFacilities } from '$lib/server/db/facilities';
 import { getInsurances } from '$lib/server/db/insurances';
 import type { Actions, PageServerLoad } from './$types';
@@ -28,9 +28,16 @@ export const load: PageServerLoad = async (event) => {
 	]);
 
 	if (listRes.error) {
+		const mapped = mapAuthorizationRpcError(listRes.error);
 		console.error('[authorizations] Failed to list authorizations', {
 			code: listRes.error.code
 		});
+		const status = mapped.status === 401 ? 403 : mapped.status;
+		const message =
+			status === 500
+				? 'Unable to load authorizations. Please refresh and try again.'
+				: mapped.message;
+		error(status, message);
 	}
 	if (facilitiesRes.error) {
 		console.error('[authorizations] Failed to load facilities', {
@@ -46,8 +53,15 @@ export const load: PageServerLoad = async (event) => {
 	const rows = listRes.data?.rows ?? [];
 	const total = listRes.data?.total ?? 0;
 
+	if (total > 0) {
+		const totalPages = Math.ceil(total / parsed.uiFilters.pageSize);
+		if (parsed.uiFilters.page > totalPages) {
+			redirect(303, buildTrackerUrl(parsed.uiFilters, { page: totalPages }));
+		}
+	}
+
 	let hasAnyAuthorizations = total > 0;
-	if (!listRes.error && total === 0) {
+	if (total === 0) {
 		const anyRes = await listAuthorizations(
 			event.locals.supabase,
 			{ closed: 'all', page: 1, pageSize: 1 },
@@ -75,7 +89,10 @@ export const load: PageServerLoad = async (event) => {
 		today,
 		facilities: facilitiesRes.data ?? [],
 		insurances: (insurancesRes.data ?? []).map((ins) => ({ id: ins.id, name: ins.name })),
-		loadError: listRes.error ? 'Unable to load authorizations. Please refresh and try again.' : null
+		loadError:
+			facilitiesRes.error || insurancesRes.error
+				? 'Unable to load filter options. Please refresh and try again.'
+				: null
 	};
 };
 

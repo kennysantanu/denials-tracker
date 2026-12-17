@@ -24,9 +24,15 @@ vi.mock('$lib/server/authorizationAudit', () => ({
 vi.mock('$lib/server/clinicDate', () => ({
 	clinicToday: () => '2026-12-16'
 }));
-vi.mock('$lib/server/db/authorizations', () => ({
-	listAuthorizations: (...args: unknown[]) => mockListAuthorizations(...args)
-}));
+vi.mock('$lib/server/db/authorizations', async () => {
+	const actual = await vi.importActual<typeof import('$lib/server/db/authorizations')>(
+		'$lib/server/db/authorizations'
+	);
+	return {
+		...actual,
+		listAuthorizations: (...args: unknown[]) => mockListAuthorizations(...args)
+	};
+});
 vi.mock('$lib/server/db/facilities', () => ({
 	getFacilities: (...args: unknown[]) => mockGetFacilities(...args)
 }));
@@ -80,7 +86,7 @@ describe('/authorizations load', () => {
 		mockListAuthorizations.mockResolvedValue({
 			data: {
 				rows: [{ id: 1, patient_first_name: 'Jane', patient_last_name: 'Doe' }],
-				total: 1
+				total: 26
 			},
 			error: null
 		});
@@ -105,6 +111,51 @@ describe('/authorizations load', () => {
 			endpoint: '/authorizations',
 			resultCount: 1
 		});
+	});
+
+	it('redirects out-of-range pages to the last valid page while preserving filters', async () => {
+		mockListAuthorizations.mockResolvedValueOnce({
+			data: { rows: [], total: 25 },
+			error: null
+		});
+
+		await expect(
+			load(makeGetEvent('search=Doe&patientId=7&facilityId=4&page=2&pageSize=25'))
+		).rejects.toMatchObject({
+			status: 303,
+			location: '/authorizations?search=Doe&patientId=7&facilityId=4'
+		});
+		expect(mockLogAuthorizationReadAudit).not.toHaveBeenCalled();
+
+		mockListAuthorizations.mockResolvedValueOnce({
+			data: { rows: [], total: 50 },
+			error: null
+		});
+
+		await expect(load(makeGetEvent('search=Doe&page=5&pageSize=25'))).rejects.toMatchObject({
+			status: 303,
+			location: '/authorizations?search=Doe&page=2'
+		});
+	});
+
+	it('returns a sanitized 500 error when the list query fails', async () => {
+		mockListAuthorizations.mockResolvedValue({
+			data: null,
+			error: {
+				code: 'XX000',
+				message: 'raw SQL failure leaking secret patient Doe',
+				details: 'internal stack',
+				hint: null
+			}
+		});
+
+		await expect(load(makeGetEvent())).rejects.toMatchObject({
+			status: 500,
+			body: {
+				message: 'Unable to load authorizations. Please refresh and try again.'
+			}
+		});
+		expect(mockLogAuthorizationReadAudit).not.toHaveBeenCalled();
 	});
 
 	it('distinguishes empty database from filtered no-match states', async () => {

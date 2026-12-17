@@ -31,8 +31,10 @@ export const load: PageServerLoad = async (event) => {
 		});
 	}
 
+	const facilitiesLoadFailed = Boolean(facilitiesRes.error);
+	const insurancesLoadFailed = Boolean(insurancesRes.error);
 	const loadError =
-		facilitiesRes.error || insurancesRes.error
+		facilitiesLoadFailed || insurancesLoadFailed
 			? 'Unable to load dropdown options. Please refresh and try again.'
 			: null;
 
@@ -40,6 +42,8 @@ export const load: PageServerLoad = async (event) => {
 		form,
 		facilities: facilitiesRes.data ?? [],
 		insurances: (insurancesRes.data ?? []).map((ins) => ({ id: ins.id, name: ins.name })),
+		facilitiesLoadFailed,
+		insurancesLoadFailed,
 		returnTo: sanitizeReturnTo(event.url.searchParams.get('returnTo')),
 		loadError
 	};
