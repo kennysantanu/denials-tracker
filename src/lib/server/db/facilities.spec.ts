@@ -13,12 +13,19 @@ function makeRpcDb(returnValue: { data: unknown; error: PostgrestError | null })
 	} as any;
 }
 
-function makeSelectDb(returnValue: { data: unknown; error: PostgrestError | null }) {
-	const secondOrder = vi.fn(async () => returnValue);
+function makeSelectDb(
+	pages:
+		| { data: unknown; error: PostgrestError | null }
+		| Array<{ data: unknown; error: PostgrestError | null }>
+) {
+	const responses = Array.isArray(pages) ? pages : [pages];
+	let callIndex = 0;
+	const range = vi.fn(async () => responses[callIndex++] ?? { data: [], error: null });
+	const secondOrder = vi.fn(() => ({ range }));
 	const firstOrder = vi.fn(() => ({ order: secondOrder }));
 	const select = vi.fn(() => ({ order: firstOrder }));
 	const from = vi.fn(() => ({ select }));
-	return { db: { from } as any, from, select, firstOrder, secondOrder };
+	return { db: { from } as any, from, select, firstOrder, secondOrder, range };
 }
 
 describe('facility DB wrappers', () => {
@@ -43,7 +50,7 @@ describe('facility DB wrappers', () => {
 				updated_at: '2026-12-16T00:00:00Z'
 			}
 		];
-		const { db, from, select, firstOrder, secondOrder } = makeSelectDb({
+		const { db, from, select, firstOrder, secondOrder, range } = makeSelectDb({
 			data: rows,
 			error: null
 		});
@@ -55,12 +62,143 @@ describe('facility DB wrappers', () => {
 		expect(select).toHaveBeenCalledWith('id, name, created_at, updated_at');
 		expect(firstOrder).toHaveBeenCalledWith('name', { ascending: true });
 		expect(secondOrder).toHaveBeenCalledWith('id', { ascending: true });
+		expect(range).toHaveBeenCalledTimes(1);
+		expect(range).toHaveBeenCalledWith(0, 999);
+	});
+
+	it('pages beyond 1000 facilities without silent truncation', async () => {
+		const page1 = Array.from({ length: 1000 }, (_, index) => ({
+			id: index + 1,
+			name: `Clinic ${String(index + 1).padStart(4, '0')}`,
+			created_at: '2026-12-16T00:00:00Z',
+			updated_at: '2026-12-16T00:00:00Z'
+		}));
+		const page2 = [
+			{
+				id: 1001,
+				name: 'AA First Clinic',
+				created_at: '2026-12-16T00:00:00Z',
+				updated_at: '2026-12-16T00:00:00Z'
+			},
+			{
+				id: 1002,
+				name: 'ZZ Last Clinic',
+				created_at: '2026-12-16T00:00:00Z',
+				updated_at: '2026-12-16T00:00:00Z'
+			}
+		];
+		const { db, range } = makeSelectDb([
+			{ data: page1, error: null },
+			{ data: page2, error: null }
+		]);
+
+		const result = await getFacilities(db);
+		expect(result.error).toBeNull();
+		expect(result.data).toHaveLength(1002);
+		expect(result.data?.[0].name).toBe('AA First Clinic');
+		expect(result.data?.[1001].name).toBe('ZZ Last Clinic');
+		expect(range).toHaveBeenCalledTimes(2);
+		expect(range).toHaveBeenNthCalledWith(1, 0, 999);
+		expect(range).toHaveBeenNthCalledWith(2, 1000, 1999);
+	});
+
+	it('continues paging past 100 pages without dropping rows after 100,000', async () => {
+		const fullPageCount = 101;
+		const pages = Array.from({ length: fullPageCount }, (_, pageIndex) => ({
+			data: Array.from({ length: 1000 }, (_, rowIndex) => {
+				const id = pageIndex * 1000 + rowIndex + 1;
+				return {
+					id,
+					name: `Clinic ${String(id).padStart(6, '0')}`,
+					created_at: '2026-12-16T00:00:00Z',
+					updated_at: '2026-12-16T00:00:00Z'
+				};
+			}),
+			error: null
+		}));
+		pages.push({
+			data: [
+				{
+					id: 101001,
+					name: 'AAA Earliest Clinic',
+					created_at: '2026-12-16T00:00:00Z',
+					updated_at: '2026-12-16T00:00:00Z'
+				},
+				{
+					id: 101002,
+					name: 'ZZZ Latest Clinic',
+					created_at: '2026-12-16T00:00:00Z',
+					updated_at: '2026-12-16T00:00:00Z'
+				}
+			],
+			error: null
+		});
+
+		const { db, range } = makeSelectDb(pages);
+
+		const result = await getFacilities(db);
+		expect(result.error).toBeNull();
+		expect(result.data).toHaveLength(101002);
+		expect(result.data?.[0].id).toBe(101001);
+		expect(result.data?.[101001].id).toBe(101002);
+		expect(range).toHaveBeenCalledTimes(102);
+		expect(range).toHaveBeenNthCalledWith(1, 0, 999);
+		expect(range).toHaveBeenNthCalledWith(101, 100000, 100999);
+		expect(range).toHaveBeenNthCalledWith(102, 101000, 101999);
+	});
+
+	it('stops cleanly when total rows are an exact multiple of page size', async () => {
+		const page1 = Array.from({ length: 1000 }, (_, index) => ({
+			id: index + 1,
+			name: `Clinic ${String(index + 1).padStart(4, '0')}`,
+			created_at: '2026-12-16T00:00:00Z',
+			updated_at: '2026-12-16T00:00:00Z'
+		}));
+		const page2 = Array.from({ length: 1000 }, (_, index) => ({
+			id: index + 1001,
+			name: `Clinic ${String(index + 1001).padStart(4, '0')}`,
+			created_at: '2026-12-16T00:00:00Z',
+			updated_at: '2026-12-16T00:00:00Z'
+		}));
+		const { db, range } = makeSelectDb([
+			{ data: page1, error: null },
+			{ data: page2, error: null },
+			{ data: [], error: null }
+		]);
+
+		const result = await getFacilities(db);
+		expect(result.error).toBeNull();
+		expect(result.data).toHaveLength(2000);
+		expect(range).toHaveBeenCalledTimes(3);
+		expect(range).toHaveBeenNthCalledWith(3, 2000, 2999);
 	});
 
 	it('propagates read errors from getFacilities', async () => {
 		const err = { code: '42501', message: 'Denied', details: '', hint: '' } as PostgrestError;
 		const { db } = makeSelectDb({ data: null, error: err });
 		expect(await getFacilities(db)).toEqual({ data: null, error: err });
+	});
+
+	it('propagates read errors on subsequent pages without returning partial data', async () => {
+		const page1 = Array.from({ length: 1000 }, (_, index) => ({
+			id: index + 1,
+			name: `Clinic ${String(index + 1).padStart(4, '0')}`,
+			created_at: '2026-12-16T00:00:00Z',
+			updated_at: '2026-12-16T00:00:00Z'
+		}));
+		const err = {
+			code: '57014',
+			message: 'Statement timeout',
+			details: '',
+			hint: ''
+		} as PostgrestError;
+		const { db, range } = makeSelectDb([
+			{ data: page1, error: null },
+			{ data: null, error: err }
+		]);
+
+		expect(await getFacilities(db)).toEqual({ data: null, error: err });
+		expect(range).toHaveBeenCalledTimes(2);
 	});
 
 	it('forwards name and server audit context to create_facility RPC', async () => {

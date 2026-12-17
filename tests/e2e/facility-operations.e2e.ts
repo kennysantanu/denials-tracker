@@ -235,7 +235,7 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 		const adminUser = (await adminDb.auth.getUser()).data.user;
 		expect(adminUser).not.toBeNull();
 
-		// Blank and overlong names are rejected
+		// Blank, tab/newline-only, and overlong names are rejected
 		const blankRes = await createFacility(adminDb, { name: '   ' }, AUDIT_CTX);
 		expect(blankRes.error).not.toBeNull();
 		expect(mapFacilityRpcError(blankRes.error!)).toMatchObject({
@@ -243,6 +243,21 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 			code: 'validation_error',
 			field: 'name'
 		});
+
+		const tabNewlineBlankRes = await createFacility(adminDb, { name: '\t\n\r\f\v' }, AUDIT_CTX);
+		expect(tabNewlineBlankRes.error).not.toBeNull();
+		expect(tabNewlineBlankRes.error?.code).toBe('22023');
+		expect(mapFacilityRpcError(tabNewlineBlankRes.error!)).toMatchObject({
+			status: 400,
+			code: 'validation_error',
+			field: 'name'
+		});
+
+		// Direct SQL constraint rejects leading/trailing tabs/newlines on public.facilities
+		const directUntrimmedInsert = await dbAdmin
+			.from('facilities')
+			.insert({ name: `\tDirect Untrimmed ${tag}\n` });
+		expect(directUntrimmedInsert.error?.code).toBe('23514');
 
 		const overlongRes = await createFacility(adminDb, { name: 'F'.repeat(201) }, AUDIT_CTX);
 		expect(overlongRes.error).not.toBeNull();
@@ -252,9 +267,9 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 			field: 'name'
 		});
 
-		// Create with surrounding spaces trims name and writes create|facility audit
-		const baseName = `North Dialysis ${tag}`;
-		const created = await createFacility(adminDb, { name: `  ${baseName}  ` }, AUDIT_CTX);
+		// Create with surrounding tabs/newlines/spaces/vertical-tabs normalizes name and preserves leading/trailing 'v'
+		const baseName = `vNorth Dialysis ${tag}v`;
+		const created = await createFacility(adminDb, { name: `\t\n  ${baseName}  \r\f\v` }, AUDIT_CTX);
 		expect(created.error).toBeNull();
 		expect(typeof created.data).toBe('number');
 		const facilityId = created.data!;
@@ -284,10 +299,18 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 		});
 		expect(createAudit.data![0].request_id).toBeTruthy();
 
-		// Case-insensitive duplicate rejected with 409
+		// Case-insensitive duplicate and tab/newline-padded duplicate rejected with 409
 		const dupCreate = await createFacility(adminDb, { name: baseName.toUpperCase() }, AUDIT_CTX);
 		expect(dupCreate.error).not.toBeNull();
 		expect(mapFacilityRpcError(dupCreate.error!)).toMatchObject({
+			status: 409,
+			code: 'duplicate_name',
+			field: 'name'
+		});
+
+		const tabDupCreate = await createFacility(adminDb, { name: `\t\n${baseName}\r\n` }, AUDIT_CTX);
+		expect(tabDupCreate.error).not.toBeNull();
+		expect(mapFacilityRpcError(tabDupCreate.error!)).toMatchObject({
 			status: 409,
 			code: 'duplicate_name',
 			field: 'name'
@@ -300,7 +323,24 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 		const secondId = secondRes.data!;
 		tracker.facilityIds.push(secondId);
 
-		// Rename to another facility's name (case-insensitive) rejected
+		// Rename with tab/newline-only name rejected with 400
+		const tabBlankRename = await renameFacility(
+			adminDb,
+			{
+				id: facilityId,
+				expectedUpdatedAt: rowAfterCreate.data!.updated_at,
+				name: '\t\n\r\f\v'
+			},
+			AUDIT_CTX
+		);
+		expect(tabBlankRename.error?.code).toBe('22023');
+		expect(mapFacilityRpcError(tabBlankRename.error!)).toMatchObject({
+			status: 400,
+			code: 'validation_error',
+			field: 'name'
+		});
+
+		// Rename to another facility's name (case-insensitive or differing only by surrounding tabs/newlines) rejected
 		const dupRename = await renameFacility(
 			adminDb,
 			{
@@ -317,7 +357,23 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 			field: 'name'
 		});
 
-		// Rename with valid token succeeds and writes update|facility audit
+		const tabDupRename = await renameFacility(
+			adminDb,
+			{
+				id: facilityId,
+				expectedUpdatedAt: rowAfterCreate.data!.updated_at,
+				name: `\t\n${secondName}\r\n`
+			},
+			AUDIT_CTX
+		);
+		expect(tabDupRename.error).not.toBeNull();
+		expect(mapFacilityRpcError(tabDupRename.error!)).toMatchObject({
+			status: 409,
+			code: 'duplicate_name',
+			field: 'name'
+		});
+
+		// Rename with valid token and surrounding tabs/newlines normalizes name and writes update|facility audit
 		const renamedName = `North Dialysis Center ${tag}`;
 		const originalToken = rowAfterCreate.data!.updated_at;
 		const renamed = await renameFacility(
@@ -325,7 +381,7 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 			{
 				id: facilityId,
 				expectedUpdatedAt: originalToken,
-				name: `  ${renamedName}  `
+				name: `\t\n  ${renamedName}  \r\f\v`
 			},
 			AUDIT_CTX
 		);
@@ -410,8 +466,8 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 			user_agent: 'FallbackFacilityUA/1.0'
 		});
 
-		// Missing both IP and User-Agent after fallback aborts mutation and rolls back writes
-		const emptyContextClient = createClient<Database>(
+		// Whitespace-only user-agent metadata cannot pass as valid audit context (tabs/newlines/spaces)
+		const whitespaceUaClient = createClient<Database>(
 			process.env.PUBLIC_SUPABASE_URL!,
 			process.env.PUBLIC_SUPABASE_ANON_KEY!,
 			{
@@ -420,7 +476,58 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 					headers: {
 						Authorization: `Bearer ${accessToken}`,
 						'x-forwarded-for': 'not-an-ip',
-						'user-agent': '   '
+						'user-agent': '\t \t'
+					}
+				}
+			}
+		);
+
+		const wsUaCreateName = `WsUa Facility ${tag}`;
+		const wsUaCreateRes = await createFacility(
+			whitespaceUaClient,
+			{ name: wsUaCreateName },
+			{ ipAddress: 'not-an-ip', userAgent: '\t\n\r\f\v' }
+		);
+		expect(wsUaCreateRes.error?.code).toBe('P0001');
+		expect(wsUaCreateRes.error?.hint).toBe('audit_context');
+		expect(mapFacilityRpcError(wsUaCreateRes.error!)).toMatchObject({
+			status: 500,
+			code: 'audit_context_unavailable'
+		});
+		expect((await dbAdmin.from('facilities').select('id').eq('name', wsUaCreateName)).data).toEqual(
+			[]
+		);
+
+		const wsUaRenameRes = await renameFacility(
+			whitespaceUaClient,
+			{
+				id: facilityId,
+				expectedUpdatedAt: rowAfterRename.data!.updated_at,
+				name: `WsUa Rename ${tag}`
+			},
+			{ ipAddress: null, userAgent: '\t\n\r\f\v' }
+		);
+		expect(wsUaRenameRes.error?.code).toBe('P0001');
+		expect(wsUaRenameRes.error?.hint).toBe('audit_context');
+		expect(mapFacilityRpcError(wsUaRenameRes.error!)).toMatchObject({
+			status: 500,
+			code: 'audit_context_unavailable'
+		});
+		expect(
+			(await dbAdmin.from('facilities').select('name').eq('id', facilityId).single()).data!.name
+		).toBe(renamedName);
+
+		// Missing both IP and User-Agent (null params and empty headers) aborts mutation and rolls back writes
+		const emptyContextClient = createClient<Database>(
+			process.env.PUBLIC_SUPABASE_URL!,
+			process.env.PUBLIC_SUPABASE_ANON_KEY!,
+			{
+				auth: { persistSession: false, autoRefreshToken: false },
+				global: {
+					headers: {
+						Authorization: `Bearer ${accessToken}`,
+						'x-forwarded-for': '',
+						'user-agent': ''
 					}
 				}
 			}
@@ -430,9 +537,10 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 		const noCtxRes = await createFacility(
 			emptyContextClient,
 			{ name: noCtxName },
-			{ ipAddress: 'not-an-ip', userAgent: '   ' }
+			{ ipAddress: null, userAgent: null }
 		);
-		expect(noCtxRes.error).not.toBeNull();
+		expect(noCtxRes.error?.code).toBe('P0001');
+		expect(noCtxRes.error?.hint).toBe('audit_context');
 		expect(mapFacilityRpcError(noCtxRes.error!)).toMatchObject({
 			status: 500,
 			code: 'audit_context_unavailable'
@@ -440,8 +548,38 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 		const noCtxCheck = await dbAdmin.from('facilities').select('id').eq('name', noCtxName);
 		expect(noCtxCheck.data).toEqual([]);
 
-		// Audit write_event failure rolls back create_facility and rename_facility transactions
+		// Valid IP with whitespace-only User-Agent succeeds and normalizes stored user_agent to null
+		const ipOnlyWsUaName = `IpOnlyWsUa Facility ${tag}`;
+		const ipOnlyWsUaRes = await createFacility(
+			whitespaceUaClient,
+			{ name: ipOnlyWsUaName },
+			{ ipAddress: '203.0.113.55', userAgent: '\t\n\r\f\v' }
+		);
+		expect(ipOnlyWsUaRes.error).toBeNull();
+		tracker.facilityIds.push(ipOnlyWsUaRes.data!);
+		const ipOnlyAudit = await dbAdmin
+			.from('audit_log')
+			.select('ip_address, user_agent')
+			.eq('resource_type', 'facility')
+			.eq('resource_id', String(ipOnlyWsUaRes.data!))
+			.eq('action', 'create')
+			.single();
+		expect(ipOnlyAudit.error).toBeNull();
+		expect(ipOnlyAudit.data).toEqual({
+			ip_address: '203.0.113.55',
+			user_agent: null
+		});
+
+		// Audit write_event failure (22023) rolls back create_facility and rename_facility transactions
 		const rollbackName = `Rollback Facility ${tag}`;
+		const latestAuditBeforeRollback = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.eq('resource_type', 'facility')
+			.order('id', { ascending: false })
+			.limit(1);
+		const auditIdBeforeRollback = latestAuditBeforeRollback.data?.[0]?.id ?? 0;
+
 		try {
 			runTestDbSql(
 				`UPDATE public.event_payload_schema
@@ -451,6 +589,11 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 
 			const rbCreate = await createFacility(adminDb, { name: rollbackName }, AUDIT_CTX);
 			expect(rbCreate.error).not.toBeNull();
+			expect(rbCreate.error?.code).toBe('22023');
+			expect(mapFacilityRpcError(rbCreate.error!)).toMatchObject({
+				status: 500,
+				code: 'database_error'
+			});
 
 			const rbCreateCheck = await dbAdmin.from('facilities').select('id').eq('name', rollbackName);
 			expect(rbCreateCheck.data).toEqual([]);
@@ -465,13 +608,29 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 				AUDIT_CTX
 			);
 			expect(rbRename.error).not.toBeNull();
+			expect(rbRename.error?.code).toBe('22023');
+			expect(mapFacilityRpcError(rbRename.error!)).toMatchObject({
+				status: 500,
+				code: 'database_error'
+			});
 
 			const rbRenameCheck = await dbAdmin
 				.from('facilities')
-				.select('name')
+				.select('name, updated_at')
 				.eq('id', facilityId)
 				.single();
-			expect(rbRenameCheck.data!.name).toBe(renamedName);
+			expect(rbRenameCheck.data).toEqual({
+				name: renamedName,
+				updated_at: rowAfterRename.data!.updated_at
+			});
+
+			const rollbackAudits = await dbAdmin
+				.from('audit_log')
+				.select('id')
+				.eq('resource_type', 'facility')
+				.gt('id', auditIdBeforeRollback);
+			expect(rollbackAudits.error).toBeNull();
+			expect(rollbackAudits.data).toEqual([]);
 		} finally {
 			runTestDbSql(
 				`UPDATE public.event_payload_schema
@@ -537,16 +696,73 @@ test('RLS and permissions allow coordinator dropdown reads, block non-managers, 
 		const facilityOnly = await createUserWithPermissions(dbAdmin, tracker, ['facility.manage']);
 		const adminReadOnly = await createUserWithPermissions(dbAdmin, tracker, ['admin.read']);
 
-		expect(
-			(await createFacility(facilityOnly.client, { name: `Partial1 ${tag}` }, AUDIT_CTX)).error
-				?.code
-		).toBe('42501');
-		expect(
-			(await createFacility(adminReadOnly.client, { name: `Partial2 ${tag}` }, AUDIT_CTX)).error
-				?.code
-		).toBe('42501');
+		for (const partial of [
+			{ label: 'facilityOnly', user: facilityOnly },
+			{ label: 'adminReadOnly', user: adminReadOnly }
+		]) {
+			const partialCreateRpc = await createFacility(
+				partial.user.client,
+				{ name: `PartialCreate-${partial.label}-${tag}` },
+				AUDIT_CTX
+			);
+			expect(partialCreateRpc.error?.code).toBe('42501');
+			expect(partialCreateRpc.error?.hint).toBe('forbidden');
+
+			const partialRenameRpc = await renameFacility(
+				partial.user.client,
+				{
+					id: seededFac.data.id,
+					expectedUpdatedAt: seededFac.data.updated_at,
+					name: `PartialRename-${partial.label}-${tag}`
+				},
+				AUDIT_CTX
+			);
+			expect(partialRenameRpc.error?.code).toBe('42501');
+			expect(partialRenameRpc.error?.hint).toBe('forbidden');
+		}
+
+		// Verify partial permission users are independently blocked on page load and BOTH server actions
+		for (const partial of [
+			{ label: 'facilityOnly', user: facilityOnly },
+			{ label: 'adminReadOnly', user: adminReadOnly }
+		]) {
+			await page.context().clearCookies();
+			await page.goto('/signin');
+			await page.locator('input[name="email"]').fill(partial.user.email);
+			await page.locator('input[name="password"]').fill(partial.user.password);
+			await page.getByRole('button', { name: /sign in/i }).click();
+			await expect(page).toHaveURL(/\/record$/);
+
+			const origin = new URL(page.url()).origin;
+			const pageRes = await page.request.get('/setting/admin/facilities', { maxRedirects: 0 });
+			expect(pageRes.status()).toBe(403);
+
+			const createActionRes = await page.request.post('/setting/admin/facilities?/createFacility', {
+				form: { name: `PartialActionCreate-${partial.label}-${tag}` },
+				headers: { Origin: origin }
+			});
+			expect(createActionRes.status()).toBe(403);
+
+			const renameActionRes = await page.request.post('/setting/admin/facilities?/renameFacility', {
+				form: {
+					id: String(seededFac.data.id),
+					expected_updated_at: seededFac.data.updated_at,
+					name: `PartialActionRename-${partial.label}-${tag}`
+				},
+				headers: { Origin: origin }
+			});
+			expect(renameActionRes.status()).toBe(403);
+		}
+
+		const seededAfterPartial = await dbAdmin
+			.from('facilities')
+			.select('name')
+			.eq('id', seededFac.data.id)
+			.single();
+		expect(seededAfterPartial.data!.name).toBe(`Coord Visible ${tag}`);
 
 		// Coordinator UI check: no Facilities link in Settings, 403 on /setting/admin/facilities
+		await page.context().clearCookies();
 		await page.goto('/signin');
 		await page.locator('input[name="email"]').fill(coordinator.email);
 		await page.locator('input[name="password"]').fill(coordinator.password);
@@ -612,6 +828,27 @@ test('admin manages facilities in UI with desktop/mobile nav, validation, duplic
 		const mobileNavLink = page.locator('.md\\:hidden').getByRole('link', { name: /Facilities/i });
 		await expect(mobileNavLink).toBeVisible();
 
+		// Capture admin identity, latest audit_log id, and exact facility count before visiting /setting/admin/facilities
+		const adminDb = await userClient('admin');
+		const adminUser = (await adminDb.auth.getUser()).data.user;
+		expect(adminUser).not.toBeNull();
+
+		const latestAuditBefore = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.eq('action', 'view')
+			.eq('resource_type', 'facility')
+			.order('id', { ascending: false })
+			.limit(1);
+		expect(latestAuditBefore.error).toBeNull();
+		const minAuditId = latestAuditBefore.data?.[0]?.id ?? 0;
+
+		const facilityCountBefore = await dbAdmin
+			.from('facilities')
+			.select('id', { count: 'exact', head: true });
+		expect(facilityCountBefore.error).toBeNull();
+		const expectedResultCount = facilityCountBefore.count ?? 0;
+
 		// Return to desktop and open Facilities
 		await page.setViewportSize({ width: 1280, height: 800 });
 		await desktopNavLink.click();
@@ -623,18 +860,21 @@ test('admin manages facilities in UI with desktop/mobile nav, validation, duplic
 			)
 		).toBeVisible();
 
-		// Confirm view|facility audit row was written for this page load
+		// Confirm a fresh view|facility audit row was written for this admin page load with exact resultCount
 		await expect
 			.poll(async () => {
 				const res = await dbAdmin
 					.from('audit_log')
-					.select('id, details')
+					.select('id, user_id, details')
+					.gt('id', minAuditId)
 					.eq('action', 'view')
 					.eq('resource_type', 'facility')
-					.order('created_at', { ascending: false })
-					.limit(5);
+					.eq('user_id', adminUser!.id)
+					.order('id', { ascending: false });
+				if (res.error) throw res.error;
 				return (res.data ?? []).some(
-					(row) => typeof (row.details as any)?.resultCount === 'number'
+					(row) =>
+						(row.details as Record<string, unknown> | null)?.resultCount === expectedResultCount
 				);
 			})
 			.toBe(true);

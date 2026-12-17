@@ -18,11 +18,23 @@ const positiveSafeInt = (label: string) =>
 			.refine((n) => Number.isSafeInteger(n), `${label} is out of safe range`)
 	);
 
-export const facilityNameSchema = z
-	.string({ message: 'Facility name is required' })
-	.trim()
-	.min(1, 'Facility name is required')
-	.max(200, 'Facility name must be 200 characters or fewer');
+const ASCII_WHITESPACE_TRIM_RE = /^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g;
+
+/**
+ * Strips leading and trailing ASCII whitespace (` `, `\t`, `\n`, `\r`, `\f`, `\v`)
+ * to match PostgreSQL `btrim(value, E' \t\n\r\f\x0b')` exactly.
+ */
+export function trimAsciiWhitespace(value: string): string {
+	return value.replace(ASCII_WHITESPACE_TRIM_RE, '');
+}
+
+export const facilityNameSchema = z.preprocess(
+	(val) => (typeof val === 'string' ? trimAsciiWhitespace(val) : val),
+	z
+		.string({ message: 'Facility name is required' })
+		.min(1, 'Facility name is required')
+		.max(200, 'Facility name must be 200 characters or fewer')
+);
 
 export const createFacilitySchema = z
 	.object({

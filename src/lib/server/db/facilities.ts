@@ -121,23 +121,42 @@ function auditArgs(auditContext: FacilityAuditContext) {
 	};
 }
 
+const FACILITIES_PAGE_SIZE = 1000;
+
 /**
  * Loads facilities visible under the caller's RLS policy in deterministic alphabetical order.
+ * Pages through PostgREST ranges until a page returns fewer rows than the page size so
+ * large facility lists are not silently truncated.
  */
 export async function getFacilities(
 	db: DbClient
 ): Promise<{ data: FacilityRow[] | null; error: PostgrestError | null }> {
-	const { data, error } = await db
-		.from('facilities')
-		.select('id, name, created_at, updated_at')
-		.order('name', { ascending: true })
-		.order('id', { ascending: true });
+	const byId = new Map<number, FacilityRow>();
 
-	if (error) {
-		return { data: null, error };
+	for (let page = 0; ; page += 1) {
+		const from = page * FACILITIES_PAGE_SIZE;
+		const to = from + FACILITIES_PAGE_SIZE - 1;
+		const { data, error } = await db
+			.from('facilities')
+			.select('id, name, created_at, updated_at')
+			.order('name', { ascending: true })
+			.order('id', { ascending: true })
+			.range(from, to);
+
+		if (error) {
+			return { data: null, error };
+		}
+
+		const batch = data ?? [];
+		for (const row of batch) {
+			byId.set(row.id, row);
+		}
+		if (batch.length < FACILITIES_PAGE_SIZE) {
+			break;
+		}
 	}
 
-	const sorted = [...(data ?? [])].sort(compareFacilitiesAlphabetically);
+	const sorted = Array.from(byId.values()).sort(compareFacilitiesAlphabetically);
 	return { data: sorted, error: null };
 }
 

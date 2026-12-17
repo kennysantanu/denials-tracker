@@ -4,16 +4,22 @@ import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { createFacilitySchema, facilityNameSchema, renameFacilitySchema } from './facility';
 
 describe('facility schemas', () => {
-	it('trims valid facility names and accepts lengths from 1 to 200 characters', () => {
+	it('trims valid facility names using ASCII whitespace parity and accepts lengths from 1 to 200 characters', () => {
 		expect(facilityNameSchema.parse('  Northside Dialysis  ')).toBe('Northside Dialysis');
+		expect(facilityNameSchema.parse('\t\n\r\f\v Northside Dialysis \v\f\r\n\t')).toBe(
+			'Northside Dialysis'
+		);
+		// Non-ASCII whitespace (e.g. NBSP) is not stripped so validation matches SQL btrim(..., E' \t\n\r\f\x0b')
+		expect(facilityNameSchema.parse('\u00A0Northside\u00A0')).toBe('\u00A0Northside\u00A0');
 		expect(facilityNameSchema.parse('A')).toBe('A');
 		const maxName = 'X'.repeat(200);
 		expect(facilityNameSchema.parse(maxName)).toBe(maxName);
 	});
 
-	it('rejects blank, whitespace-only, and overlong facility names', () => {
+	it('rejects blank, ASCII whitespace-only, and overlong facility names', () => {
 		expect(createFacilitySchema.safeParse({ name: '' }).success).toBe(false);
-		expect(createFacilitySchema.safeParse({ name: '   \t\n  ' }).success).toBe(false);
+		expect(createFacilitySchema.safeParse({ name: '   \t\n\r\f\v  ' }).success).toBe(false);
+		expect(createFacilitySchema.safeParse({ name: '\t\n' }).success).toBe(false);
 		expect(createFacilitySchema.safeParse({ name: 'X'.repeat(201) }).success).toBe(false);
 	});
 

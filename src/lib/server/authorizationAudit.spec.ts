@@ -5,6 +5,7 @@ vi.mock('./audit', () => ({ logAudit: vi.fn() }));
 import { logAudit } from './audit';
 import {
 	logAuthorizationReadAudit,
+	logFacilityReadAudit,
 	MAX_USER_AGENT_LENGTH,
 	normalizeUserAgent,
 	resolveAuthorizationAuditContext
@@ -29,9 +30,11 @@ function makeEvent(options: { clientIp?: string | null; userAgent?: string | nul
 }
 
 describe('normalizeUserAgent', () => {
-	it('trims values, converts blanks to null, and caps length at 512 chars', () => {
+	it('trims values, converts whitespace-only strings to null, and caps length at 512 chars', () => {
 		expect(normalizeUserAgent('  Mozilla/5.0  ')).toBe('Mozilla/5.0');
+		expect(normalizeUserAgent('\t\n  Mozilla/5.0 \r\f\v')).toBe('Mozilla/5.0');
 		expect(normalizeUserAgent('   ')).toBeNull();
+		expect(normalizeUserAgent('\t\n\r\f\v')).toBeNull();
 		expect(normalizeUserAgent(null)).toBeNull();
 		expect(normalizeUserAgent(undefined)).toBeNull();
 
@@ -154,6 +157,80 @@ describe('logAuthorizationReadAudit', () => {
 		expect(errorSpy).toHaveBeenCalledWith(
 			'[authorization-audit] Skipping read audit due to missing request context',
 			{ endpoint: '/authorizations' }
+		);
+		errorSpy.mockRestore();
+	});
+});
+
+describe('logFacilityReadAudit', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('uses standard logAudit when validated IP is available', async () => {
+		const event = makeEvent({ clientIp: '198.51.100.7', userAgent: 'ClinicBrowser/1.0' });
+		const fakeWriter = { rpc: vi.fn() } as any;
+
+		await logFacilityReadAudit(event, ACTOR_ID, 3, fakeWriter);
+
+		expect(logAudit).toHaveBeenCalledWith(
+			{
+				actorRef: ACTOR_ID,
+				requestId: REQ_ID,
+				ipAddress: '198.51.100.7'
+			},
+			'view',
+			'facility',
+			null,
+			{ resultCount: 3 }
+		);
+		expect(fakeWriter.rpc).not.toHaveBeenCalled();
+	});
+
+	it('falls back to trusted write_event with validated User-Agent when IP is missing', async () => {
+		const event = makeEvent({ clientIp: null, userAgent: '\t ClinicBrowser/1.0 \t' });
+		const fakeWriter = { rpc: vi.fn(async () => ({ error: null })) } as any;
+
+		await logFacilityReadAudit(event, ACTOR_ID, 5, fakeWriter);
+
+		expect(logAudit).not.toHaveBeenCalled();
+		expect(fakeWriter.rpc).toHaveBeenCalledWith('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: ACTOR_ID,
+			p_request_id: REQ_ID,
+			p_ip: null,
+			p_user_agent: 'ClinicBrowser/1.0',
+			p_payload: {
+				action: 'view',
+				resource_type: 'facility',
+				resource_id: null,
+				details: { resultCount: 5 }
+			}
+		});
+	});
+
+	it('skips write when IP is missing and User-Agent is whitespace-only or absent', async () => {
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const fakeWriter = { rpc: vi.fn() } as any;
+
+		await logFacilityReadAudit(
+			makeEvent({ clientIp: 'invalid-ip', userAgent: '\t \t' }),
+			ACTOR_ID,
+			2,
+			fakeWriter
+		);
+		await logFacilityReadAudit(
+			makeEvent({ clientIp: null, userAgent: null }),
+			ACTOR_ID,
+			2,
+			fakeWriter
+		);
+
+		expect(logAudit).not.toHaveBeenCalled();
+		expect(fakeWriter.rpc).not.toHaveBeenCalled();
+		expect(errorSpy).toHaveBeenCalledTimes(2);
+		expect(errorSpy).toHaveBeenCalledWith(
+			'[facility-audit] Skipping read audit due to missing request context'
 		);
 		errorSpy.mockRestore();
 	});

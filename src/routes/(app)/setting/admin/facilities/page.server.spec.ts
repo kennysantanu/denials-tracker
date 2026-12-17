@@ -1,3 +1,4 @@
+import { error } from '@sveltejs/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -107,6 +108,71 @@ describe('/setting/admin/facilities load and actions', () => {
 		expect(data.loadError).toBeNull();
 		expect(mockLogFacilityReadAudit).toHaveBeenCalledWith(event, 'admin-1', 1);
 	});
+
+	it('does not block page load on a pending IP-unavailable read-audit fallback', async () => {
+		mockGetFacilities.mockResolvedValue({ data: [], error: null });
+		mockLogFacilityReadAudit.mockReturnValue(new Promise(() => {}));
+
+		const event = makeEvent();
+		const data = (await load(event)) as any;
+
+		expect(data.facilities).toEqual([]);
+		expect(data.loadError).toBeNull();
+		expect(mockLogFacilityReadAudit).toHaveBeenCalledWith(event, 'admin-1', 0);
+	});
+
+	it.each(['admin.read', 'facility.manage'] as const)(
+		'denies load independently when %s is missing',
+		async (deniedPermission) => {
+			mockRequirePermission.mockImplementation(async (_event, permission) => {
+				if (permission === deniedPermission) {
+					error(403, 'Forbidden');
+				}
+			});
+
+			await expect(load(makeEvent())).rejects.toMatchObject({ status: 403 });
+			expect(mockGetFacilities).not.toHaveBeenCalled();
+			expect(mockLogFacilityReadAudit).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each(['admin.read', 'facility.manage'] as const)(
+		'denies createFacility independently when %s is missing',
+		async (deniedPermission) => {
+			mockRequirePermission.mockImplementation(async (_event, permission) => {
+				if (permission === deniedPermission) {
+					error(403, 'Forbidden');
+				}
+			});
+
+			await expect(
+				actions.createFacility(makeEvent({ name: 'North Clinic' }))
+			).rejects.toMatchObject({ status: 403 });
+			expect(mockCreateFacility).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each(['admin.read', 'facility.manage'] as const)(
+		'denies renameFacility independently when %s is missing',
+		async (deniedPermission) => {
+			mockRequirePermission.mockImplementation(async (_event, permission) => {
+				if (permission === deniedPermission) {
+					error(403, 'Forbidden');
+				}
+			});
+
+			await expect(
+				actions.renameFacility(
+					makeEvent({
+						id: '9',
+						expected_updated_at: '2026-12-16T21:40:12.123456+00:00',
+						name: 'Updated Clinic'
+					})
+				)
+			).rejects.toMatchObject({ status: 403 });
+			expect(mockRenameFacility).not.toHaveBeenCalled();
+		}
+	);
 
 	it('rejects blank names and maps duplicate conflict on createFacility', async () => {
 		const blankRes = (await actions.createFacility(makeEvent({ name: '   ' }))) as any;

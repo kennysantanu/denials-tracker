@@ -35,7 +35,11 @@ export const load: PageServerLoad = async (event) => {
 	const { data: facilities, error } = await getFacilities(locals.supabase);
 	const facilityList = facilities ?? [];
 
-	await logFacilityReadAudit(event, user.id, facilityList.length);
+	void logFacilityReadAudit(event, user.id, facilityList.length).catch((err) => {
+		console.error('[facility-audit] Unexpected read audit failure', {
+			message: err instanceof Error ? err.message : 'unknown error'
+		});
+	});
 
 	const createForm = await superValidate(zod(createFacilitySchema));
 	const renameForm = await superValidate(zod(renameFacilitySchema));
