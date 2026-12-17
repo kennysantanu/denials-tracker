@@ -1,7 +1,10 @@
 import { redirect, type RequestEvent } from '@sveltejs/kit';
 import type { User } from '@supabase/supabase-js';
+import { hasTrackerReadAccess, TRACKER_READ_PERMISSIONS } from '$lib/authorization/permissions';
 import type { Permission } from '$lib/types';
 import { requirePermission } from './authz';
+
+export { hasTrackerReadAccess };
 
 export type AuthorizationOperation =
 	| 'read'
@@ -12,12 +15,6 @@ export type AuthorizationOperation =
 	| 'undoRequest'
 	| 'receive'
 	| 'undoReceipt';
-
-const TRACKER_READ_PERMISSIONS: readonly Permission[] = [
-	'authorization.read',
-	'patient.read',
-	'insurance.read'
-];
 
 const OPERATION_PERMISSIONS: Record<AuthorizationOperation, readonly Permission[]> = {
 	read: TRACKER_READ_PERMISSIONS,
@@ -34,18 +31,6 @@ export function getRequiredAuthorizationPermissions(
 	operation: AuthorizationOperation
 ): readonly Permission[] {
 	return OPERATION_PERMISSIONS[operation];
-}
-
-/**
- * Checks whether an effective-permissions map grants tracker read access,
- * explicitly honoring `break_glass.admin`.
- */
-export function hasTrackerReadAccess(
-	permissions: Record<string, boolean> | null | undefined
-): boolean {
-	if (!permissions) return false;
-	if (permissions['break_glass.admin'] === true) return true;
-	return TRACKER_READ_PERMISSIONS.every((key) => permissions[key] === true);
 }
 
 /**

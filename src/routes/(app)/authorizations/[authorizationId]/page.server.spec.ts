@@ -1,0 +1,139 @@
+import { error } from '@sveltejs/kit';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const {
+	mockRequireAuthorizationAccess,
+	mockGetAuthorization,
+	mockGetFacilities,
+	mockGetInsurances,
+	mockLogAuthorizationReadAudit
+} = vi.hoisted(() => ({
+	mockRequireAuthorizationAccess: vi.fn(),
+	mockGetAuthorization: vi.fn(),
+	mockGetFacilities: vi.fn(),
+	mockGetInsurances: vi.fn(),
+	mockLogAuthorizationReadAudit: vi.fn()
+}));
+
+vi.mock('$lib/server/authorizationAccess', () => ({
+	requireAuthorizationAccess: (...args: unknown[]) => mockRequireAuthorizationAccess(...args)
+}));
+vi.mock('$lib/server/authorizationAudit', () => ({
+	logAuthorizationReadAudit: (...args: unknown[]) => mockLogAuthorizationReadAudit(...args)
+}));
+vi.mock('$lib/server/clinicDate', () => ({
+	clinicToday: () => '2026-12-16'
+}));
+vi.mock('$lib/server/db/authorizations', async () => {
+	const actual = await vi.importActual<typeof import('$lib/server/db/authorizations')>(
+		'$lib/server/db/authorizations'
+	);
+	return {
+		...actual,
+		getAuthorization: (...args: unknown[]) => mockGetAuthorization(...args)
+	};
+});
+vi.mock('$lib/server/db/facilities', () => ({
+	getFacilities: (...args: unknown[]) => mockGetFacilities(...args)
+}));
+vi.mock('$lib/server/db/insurances', () => ({
+	getInsurances: (...args: unknown[]) => mockGetInsurances(...args)
+}));
+
+import { load } from './+page.server';
+
+function makeDetailEvent(id: string, query = '') {
+	const url = new URL(`http://localhost/authorizations/${id}${query ? `?${query}` : ''}`);
+	return {
+		params: { authorizationId: id },
+		url,
+		request: new Request(url, { method: 'GET', headers: { 'user-agent': 'DetailTest/1.0' } }),
+		locals: {
+			supabase: { marker: 'sb' },
+			getUser: vi.fn().mockResolvedValue({ id: 'user-1' })
+		}
+	} as any;
+}
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	mockRequireAuthorizationAccess.mockResolvedValue({ id: 'user-1' });
+	mockGetFacilities.mockResolvedValue({ data: [], error: null });
+	mockGetInsurances.mockResolvedValue({ data: [], error: null });
+	mockLogAuthorizationReadAudit.mockResolvedValue(undefined);
+});
+
+describe('/authorizations/[authorizationId] load', () => {
+	it('rejects non-numeric authorization IDs with 400', async () => {
+		await expect(load(makeDetailEvent('not-a-number'))).rejects.toMatchObject({ status: 400 });
+		await expect(load(makeDetailEvent('0'))).rejects.toMatchObject({ status: 400 });
+	});
+
+	it('returns 404 for missing or soft-deleted authorizations', async () => {
+		mockGetAuthorization.mockResolvedValue({ data: null, error: null });
+		await expect(load(makeDetailEvent('42'))).rejects.toMatchObject({ status: 404 });
+	});
+
+	it('enforces tracker read access', async () => {
+		mockRequireAuthorizationAccess.mockImplementation(async () => {
+			error(403, 'Forbidden');
+		});
+		await expect(load(makeDetailEvent('42'))).rejects.toMatchObject({ status: 403 });
+	});
+
+	it('loads detail, history, sanitizes returnTo, and audits detail read', async () => {
+		mockGetAuthorization.mockResolvedValue({
+			data: {
+				authorization: {
+					id: 42,
+					patient_id: 10,
+					patient_first_name: 'Jane',
+					patient_last_name: 'Doe',
+					patient_is_active: true,
+					facility_id: 1,
+					facility_name: 'North Dialysis',
+					insurance_id: 2,
+					insurance_name: 'Blue Cross',
+					auth_number: '00123',
+					member_id: 'MEM-9',
+					qty: 36,
+					start_date: '2026-12-01',
+					end_date: '2027-02-28',
+					renew_on: '2027-02-10',
+					request_method: 'Online',
+					notes: 'Initial note',
+					is_closed: false,
+					renewal_requested_at: null,
+					renewal_received_at: null,
+					renewed_from_id: null,
+					created_at: '2026-12-01T00:00:00Z',
+					updated_at: '2026-12-16T21:40:12.123456+00:00',
+					status: 'active',
+					progress: 'not_requested',
+					starts_in_future: false,
+					is_overdue: false,
+					successor_id: null,
+					successor_updated_at: null,
+					successor_auth_number: null,
+					successor_is_closed: null,
+					successor_has_activity: null
+				},
+				history: [],
+				history_total: 0
+			},
+			error: null
+		});
+
+		const event = makeDetailEvent('42', 'returnTo=https://evil.example/x');
+		const data = (await load(event)) as any;
+
+		expect(data.authorization.id).toBe(42);
+		expect(data.returnTo).toBe('/authorizations');
+		expect(mockLogAuthorizationReadAudit).toHaveBeenCalledWith(
+			event,
+			'user-1',
+			{ endpoint: '/authorizations/[authorizationId]', resultCount: 1 },
+			'42'
+		);
+	});
+});

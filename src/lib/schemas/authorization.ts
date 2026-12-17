@@ -387,3 +387,26 @@ export const renewalMonthSchema = z
 		pageSize: optionalPageSizeParam.transform((v) => v ?? 25)
 	})
 	.strict();
+
+export const patientLookupSchema = z
+	.object({
+		first_name: optionalTrimmedText('First name', 200),
+		last_name: optionalTrimmedText('Last name', 200),
+		date_of_birth: optionalIsoDate('Date of birth')
+	})
+	.strict()
+	.superRefine((data, ctx) => {
+		const first = data.first_name ?? '';
+		const last = data.last_name ?? '';
+		const hasDob = data.date_of_birth !== null;
+		const meaningful =
+			hasDob || first.length >= 2 || last.length >= 2 || (first.length >= 1 && last.length >= 1);
+
+		if (!meaningful) {
+			ctx.addIssue({
+				code: 'custom',
+				path: ['last_name'],
+				message: 'Enter at least 2 characters of a name or a date of birth to search.'
+			});
+		}
+	});

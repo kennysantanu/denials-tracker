@@ -1,10 +1,109 @@
 import type { SupabaseClient, PostgrestError } from '@supabase/supabase-js';
+import { isValidIsoDate } from '$lib/authorization/dates';
 import type { Database } from '$lib/supabase';
 
 type PatientsRow = Database['public']['Tables']['patients']['Row'];
 type PatientsInsert = Database['public']['Tables']['patients']['Insert'];
 type PatientsUpdate = Database['public']['Tables']['patients']['Update'];
 export type PatientListRow = Omit<PatientsRow, 'oa_pid'>;
+
+export interface PatientOption {
+	id: number;
+	first_name: string;
+	last_name: string;
+	date_of_birth: string | null;
+}
+
+export interface PatientOptionQuery {
+	firstName?: string;
+	lastName?: string;
+	dateOfBirth?: string;
+}
+
+export interface PatientOptionResult {
+	patients: PatientOption[];
+	truncated: boolean;
+}
+
+const PATIENT_OPTION_COLUMNS = 'id, first_name, last_name, date_of_birth' as const;
+export const DEFAULT_PATIENT_OPTION_LIMIT = 15;
+export const MAX_PATIENT_OPTION_LIMIT = 25;
+
+function escapeIlikePattern(value: string): string {
+	return value.replace(/[\\%_]/g, '\\$&');
+}
+
+export function hasMeaningfulPatientLookup(query: PatientOptionQuery): boolean {
+	const first = (query.firstName ?? '').trim();
+	const last = (query.lastName ?? '').trim();
+	const dob = (query.dateOfBirth ?? '').trim();
+
+	if (dob.length > 0 && isValidIsoDate(dob)) return true;
+	if (first.length >= 2 || last.length >= 2) return true;
+	if (first.length >= 1 && last.length >= 1) return true;
+	return false;
+}
+
+export async function searchPatientOptions(
+	db: SupabaseClient<Database>,
+	query: PatientOptionQuery,
+	options: { limit?: number } = {}
+): Promise<{ data: PatientOptionResult | null; error: PostgrestError | null }> {
+	const firstName = (query.firstName ?? '').trim();
+	const lastName = (query.lastName ?? '').trim();
+	const dateOfBirth = (query.dateOfBirth ?? '').trim();
+
+	if (!hasMeaningfulPatientLookup({ firstName, lastName, dateOfBirth })) {
+		return {
+			data: { patients: [], truncated: false },
+			error: null
+		};
+	}
+
+	if (dateOfBirth.length > 0 && !isValidIsoDate(dateOfBirth)) {
+		return {
+			data: { patients: [], truncated: false },
+			error: null
+		};
+	}
+
+	const limit = Math.min(
+		MAX_PATIENT_OPTION_LIMIT,
+		Math.max(1, options.limit ?? DEFAULT_PATIENT_OPTION_LIMIT)
+	);
+
+	let builder = db.from('patients').select(PATIENT_OPTION_COLUMNS).eq('is_active', true);
+
+	if (firstName.length > 0) {
+		builder = builder.ilike('first_name', `%${escapeIlikePattern(firstName)}%`);
+	}
+	if (lastName.length > 0) {
+		builder = builder.ilike('last_name', `%${escapeIlikePattern(lastName)}%`);
+	}
+	if (dateOfBirth.length > 0) {
+		builder = builder.eq('date_of_birth', dateOfBirth);
+	}
+
+	const { data, error } = await builder
+		.order('last_name', { ascending: true })
+		.order('first_name', { ascending: true })
+		.order('id', { ascending: true })
+		.limit(limit + 1);
+
+	if (error) {
+		return { data: null, error };
+	}
+
+	const rows = (data ?? []) as PatientOption[];
+	const truncated = rows.length > limit;
+	return {
+		data: {
+			patients: truncated ? rows.slice(0, limit) : rows,
+			truncated
+		},
+		error: null
+	};
+}
 
 const PATIENT_LIST_COLUMNS =
 	'id, first_name, last_name, date_of_birth, note, is_active, created_at, updated_at' as const;
