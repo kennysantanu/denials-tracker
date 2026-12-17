@@ -29,9 +29,9 @@ const sampleRows: AuthorizationListItem[] = [
 		auth_number: '0042-AUTH',
 		member_id: 'MEM-9001',
 		qty: 36,
-		start_date: '2026-12-01',
-		end_date: '2027-02-28',
-		renew_on: '2027-02-10',
+		start_date: '2027-01-15',
+		end_date: '2027-03-31',
+		renew_on: '2027-03-10',
 		request_method: 'Online',
 		is_closed: false,
 		renewal_requested_at: null,
@@ -40,7 +40,7 @@ const sampleRows: AuthorizationListItem[] = [
 		updated_at: '2026-12-16T10:00:00.123456+00:00',
 		status: 'active',
 		progress: 'not_requested',
-		starts_in_future: false,
+		starts_in_future: true,
 		is_overdue: false
 	},
 	{
@@ -54,7 +54,7 @@ const sampleRows: AuthorizationListItem[] = [
 		insurance_id: 2,
 		insurance_name: 'Aetna',
 		auth_number: null,
-		member_id: null,
+		member_id: 'MEM-ARCH',
 		qty: null,
 		start_date: null,
 		end_date: null,
@@ -69,20 +69,70 @@ const sampleRows: AuthorizationListItem[] = [
 		progress: 'not_requested',
 		starts_in_future: false,
 		is_overdue: false
+	},
+	{
+		id: 3,
+		patient_id: 12,
+		patient_first_name: 'Sam',
+		patient_last_name: 'Overdue',
+		patient_is_active: true,
+		facility_id: 1,
+		facility_name: 'East Clinic',
+		insurance_id: 2,
+		insurance_name: 'Cigna',
+		auth_number: 'REQ-300',
+		member_id: 'MEM-300',
+		qty: 24,
+		start_date: '2026-10-01',
+		end_date: '2026-12-25',
+		renew_on: '2026-12-01',
+		request_method: 'Fax',
+		is_closed: false,
+		renewal_requested_at: '2026-12-02T10:00:00Z',
+		renewal_received_at: null,
+		renewed_from_id: null,
+		updated_at: '2026-12-16T12:00:00.123456+00:00',
+		status: 'renewal_due',
+		progress: 'requested',
+		starts_in_future: false,
+		is_overdue: true
 	}
 ];
 
 describe('AuthorizationTable.svelte', () => {
-	it('renders desktop columns, long facility/insurance names, archived badge, and pending approval status', async () => {
-		render(AuthorizationTable, {
+	it('omits Member ID, keeps Facility and Insurance separate, uses compact row styling, single badge, and kebab actions', async () => {
+		const { container } = render(AuthorizationTable, {
 			authorizations: sampleRows,
 			effectivePermissions: {
 				'authorization.read': true,
 				'patient.read': true,
 				'insurance.read': true,
-				'authorization.update': true
+				'authorization.update': true,
+				'authorization.delete': true
 			}
 		});
+
+		const headers = Array.from(container.querySelectorAll('thead th')).map((th) =>
+			th.textContent?.trim()
+		);
+		expect(headers).toEqual([
+			'Patient',
+			'Facility',
+			'Insurance',
+			'Auth #',
+			'Qty',
+			'Validity',
+			'Renew on',
+			'Status',
+			'Actions'
+		]);
+		for (const th of container.querySelectorAll('thead th')) {
+			expect(th.className).toContain('py-2');
+		}
+		for (const td of container.querySelectorAll('tbody td')) {
+			expect(td.className).toContain('py-2');
+			expect(td.className).toContain('align-middle');
+		}
 
 		await expect.element(page.getByText('Doe, Jane')).toBeVisible();
 		await expect
@@ -92,8 +142,34 @@ describe('AuthorizationTable.svelte', () => {
 			.element(page.getByText('Blue Cross Blue Shield Advantage Medicare Supplement Plan'))
 			.toBeVisible();
 		await expect.element(page.getByText('0042-AUTH')).toBeVisible();
-		await expect.element(page.getByText('MEM-9001')).toBeVisible();
+		await expect.element(page.getByText('MEM-9001')).not.toBeInTheDocument();
 		await expect.element(page.getByText('Archived patient')).toBeVisible();
-		await expect.element(page.getByText('Pending approval')).toBeVisible();
+
+		// Single badge per row + future-start secondary text + overdue via red date only
+		const badges = Array.from(
+			container.querySelectorAll('[data-testid="authorization-status-badge"]')
+		).map((el) => el.textContent?.trim());
+		expect(badges).toEqual(['Active', 'Pending approval', 'Requested']);
+		await expect.element(page.getByText('Starts 01/15/2027')).toBeVisible();
+		await expect.element(page.getByText('Overdue', { exact: true })).not.toBeInTheDocument();
+		await expect.element(page.getByTestId('renewal-progress-badge')).not.toBeInTheDocument();
+
+		const overdueRow = container.querySelector('tr[data-authorization-id="3"]') as HTMLElement;
+		const overdueDateSpan = overdueRow.querySelector('span.text-red-700');
+		expect(overdueDateSpan?.textContent?.trim()).toBe('12/01/2026');
+
+		// No separate View/Edit buttons outside kebab menu
+		await expect
+			.element(page.getByRole('link', { name: 'View', exact: true }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'Edit', exact: true }))
+			.not.toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Actions for Doe, Jane' }).click();
+		await expect.element(page.getByRole('menuitem', { name: 'View', exact: true })).toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible();
 	});
 });

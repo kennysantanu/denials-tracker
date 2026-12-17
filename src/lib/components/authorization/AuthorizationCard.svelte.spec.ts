@@ -44,8 +44,8 @@ const cardAuth: AuthorizationListItem = {
 };
 
 describe('AuthorizationCard.svelte', () => {
-	it('displays mobile fields, status, progress, overdue indicator, and accessible action menu', async () => {
-		render(AuthorizationCard, {
+	it('omits Member ID, displays single prioritized badge, red overdue renew date, and Skeleton kebab menu', async () => {
+		const { container } = render(AuthorizationCard, {
 			authorization: cardAuth,
 			effectivePermissions: {
 				'authorization.read': true,
@@ -58,16 +58,52 @@ describe('AuthorizationCard.svelte', () => {
 
 		await expect.element(page.getByText('Garcia, Maria')).toBeVisible();
 		await expect.element(page.getByText('Long Valley Comprehensive Dialysis Center')).toBeVisible();
+		await expect
+			.element(page.getByText('UnitedHealthcare Dual Complete Special Needs Plan'))
+			.toBeVisible();
 		await expect.element(page.getByText('000991')).toBeVisible();
-		await expect.element(page.getByText('UHC-7712')).toBeVisible();
-		await expect.element(page.getByText('Renewal due')).toBeVisible();
-		await expect.element(page.getByText('Requested')).toBeVisible();
-		await expect.element(page.getByText('Overdue')).toBeVisible();
+		await expect.element(page.getByText('Member ID')).not.toBeInTheDocument();
+		await expect.element(page.getByText('UHC-7712')).not.toBeInTheDocument();
+
+		const badge = page.getByTestId('authorization-status-badge');
+		await expect.element(badge).toHaveTextContent('Requested');
+		await expect.element(page.getByText('Renewal due', { exact: true })).not.toBeInTheDocument();
+		await expect.element(page.getByText('Overdue', { exact: true })).not.toBeInTheDocument();
+		await expect.element(page.getByTestId('renewal-progress-badge')).not.toBeInTheDocument();
+		expect(container.querySelector('dd.text-red-700')?.textContent?.trim()).toBe('12/10/2026');
 
 		await page.getByRole('button', { name: 'Actions for Garcia, Maria' }).click();
-		await expect.element(page.getByRole('menuitem', { name: 'View details' })).toBeVisible();
-		await expect.element(page.getByRole('menuitem', { name: 'Edit' })).toBeVisible();
-		await expect.element(page.getByRole('menuitem', { name: 'Close' })).toBeVisible();
-		await expect.element(page.getByRole('menuitem', { name: 'Delete' })).toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: 'View', exact: true })).toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible();
+	});
+
+	it('renders future-start secondary text beneath the single badge', async () => {
+		render(AuthorizationCard, {
+			authorization: {
+				...cardAuth,
+				start_date: '2027-02-01',
+				end_date: '2027-04-30',
+				renew_on: '2027-04-15',
+				renewal_requested_at: null,
+				status: 'active',
+				progress: 'not_requested',
+				starts_in_future: true,
+				is_overdue: false
+			},
+			effectivePermissions: {
+				'authorization.read': true,
+				'patient.read': true,
+				'insurance.read': true
+			}
+		});
+
+		await expect
+			.element(page.getByTestId('authorization-status-badge'))
+			.toHaveTextContent('Active');
+		await expect
+			.element(page.getByTestId('future-start-text'))
+			.toHaveTextContent('Starts 02/01/2027');
 	});
 });

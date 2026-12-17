@@ -51,7 +51,7 @@
 				status={authorization.status}
 				progress={authorization.progress}
 				startsInFuture={authorization.starts_in_future}
-				isOverdue={authorization.is_overdue}
+				startDate={authorization.start_date}
 				compact
 			/>
 		</div>
@@ -86,14 +86,14 @@
 			</dd>
 		</div>
 
-		<div class="min-w-0">
-			<dt class="text-surface-500">Member ID</dt>
-			<dd class="font-mono break-all text-surface-800">
-				{authorization.member_id ?? '—'}
+		<div>
+			<dt class="text-surface-500">Approved qty</dt>
+			<dd class="font-medium text-surface-800 tabular-nums">
+				{authorization.qty ?? '—'}
 			</dd>
 		</div>
 
-		<div class="col-span-2">
+		<div>
 			<dt class="text-surface-500">Validity</dt>
 			<dd class="font-medium text-surface-800">
 				{#if authorization.start_date && authorization.end_date}
@@ -101,13 +101,6 @@
 				{:else}
 					<span class="font-normal text-surface-400">Not set</span>
 				{/if}
-			</dd>
-		</div>
-
-		<div>
-			<dt class="text-surface-500">Approved qty</dt>
-			<dd class="font-medium text-surface-800 tabular-nums">
-				{authorization.qty ?? '—'}
 			</dd>
 		</div>
 

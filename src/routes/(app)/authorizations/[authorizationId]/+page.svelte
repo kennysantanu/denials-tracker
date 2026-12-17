@@ -202,7 +202,7 @@
 					status={data.authorization.status}
 					progress={data.authorization.progress}
 					startsInFuture={data.authorization.starts_in_future}
-					isOverdue={data.authorization.is_overdue}
+					startDate={data.authorization.start_date}
 				/>
 			</div>
 
