@@ -173,7 +173,7 @@
 							status={item.status}
 							progress={item.progress}
 							startsInFuture={item.starts_in_future}
-							isOverdue={item.is_overdue}
+							startDate={item.start_date}
 							compact
 						/>
 					</div>

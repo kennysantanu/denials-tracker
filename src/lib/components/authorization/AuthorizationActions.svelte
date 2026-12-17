@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
-	import { tick } from 'svelte';
+	import type { HTMLAnchorAttributes } from 'svelte/elements';
+	import { Menu, Portal } from '@skeletonlabs/skeleton-svelte';
 	import MoreVertical from '@lucide/svelte/icons/more-vertical';
 	import Pencil from '@lucide/svelte/icons/pencil';
 	import Archive from '@lucide/svelte/icons/archive';
@@ -53,9 +54,7 @@
 		onActionError?: (msg: string, code?: string) => void;
 	} = $props();
 
-	let menuOpen = $state(false);
 	let triggerRef = $state<HTMLButtonElement>();
-	let menuRef = $state<HTMLDivElement>();
 	let pendingAction = $state<
 		'close' | 'reopen' | 'delete' | 'request' | 'undoRequest' | 'undoReceipt' | null
 	>(null);
@@ -141,30 +140,13 @@
 		return `/authorizations/${authorization.id}?${params.toString()}`;
 	}
 
-	async function toggleMenu() {
-		menuOpen = !menuOpen;
-		if (menuOpen) {
-			await tick();
-			menuRef?.focus();
-		}
-	}
-
-	function closeMenu(restoreFocus = false) {
-		menuOpen = false;
-		if (restoreFocus) {
-			triggerRef?.focus();
-		}
-	}
-
-	function handleMenuKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape') {
-			event.preventDefault();
-			closeMenu(true);
+	function handleMenuSelect(value: string) {
+		if (value === 'close' || value === 'reopen' || value === 'delete') {
+			openConfirm(value);
 		}
 	}
 
 	function openConfirm(mode: 'close' | 'reopen' | 'delete' | 'undoReceipt') {
-		closeMenu(false);
 		confirmMode = mode;
 	}
 
@@ -265,7 +247,7 @@
 	});
 </script>
 
-<!-- Hidden enhanced mutation forms so both inline buttons and menu items share one path -->
+<!-- Hidden enhanced mutation forms so both detail buttons and kebab menu items share one path -->
 <form
 	bind:this={closeFormRef}
 	method="POST"
@@ -459,172 +441,105 @@
 			</button>
 		{/if}
 	</div>
-{:else if variant === 'row'}
-	<div class="flex items-center justify-end gap-1.5">
-		<a href={detailBaseHref} class="btn preset-tonal btn-sm">View</a>
-		{#if canEditOpen}
-			<a href={buildModeHref('edit')} class="btn preset-tonal-primary btn-sm">Edit</a>
-		{:else if canCorrectClosed}
-			<a href={buildModeHref('correct')} class="btn preset-tonal-primary btn-sm">Correct</a>
-		{/if}
-		{#if canClose || canReopen || canDelete}
-			<div class="relative">
-				<button
-					bind:this={triggerRef}
-					type="button"
-					onclick={toggleMenu}
-					disabled={pendingAction !== null}
-					class="btn p-1.5 hover:preset-tonal"
-					aria-label="More actions for {authorization.patient_last_name}, {authorization.patient_first_name}"
-					aria-haspopup="menu"
-					aria-expanded={menuOpen}
-					title="More actions"
-				>
-					<MoreVertical class="h-4 w-4" aria-hidden="true" />
-				</button>
-
-				{#if menuOpen}
-					<div
-						role="presentation"
-						class="fixed inset-0 z-30"
-						onclick={() => closeMenu(false)}
-					></div>
-					<div
-						bind:this={menuRef}
-						role="menu"
-						tabindex="-1"
-						onkeydown={handleMenuKeydown}
-						class="absolute right-0 z-40 mt-1 w-48 rounded-container border border-surface-200 bg-white py-1 shadow-lg outline-none"
+{:else}
+	<div class="relative inline-flex justify-end">
+		<Menu
+			onSelect={(details) => handleMenuSelect(details.value)}
+			positioning={{ placement: 'bottom-end' }}
+		>
+			<Menu.Trigger>
+				{#snippet element(attributes)}
+					<button
+						{...attributes}
+						bind:this={triggerRef}
+						type="button"
+						disabled={pendingAction !== null}
+						class="btn p-1.5 hover:bg-surface-200-800"
+						aria-label="Actions for {authorization.patient_last_name}, {authorization.patient_first_name}"
+						title="Actions"
 					>
+						<MoreVertical class="h-4 w-4" aria-hidden="true" />
+					</button>
+				{/snippet}
+			</Menu.Trigger>
+			<Portal>
+				<Menu.Positioner>
+					<Menu.Content
+						class="z-50 min-w-44 rounded-container border border-surface-200 bg-white py-1 shadow-lg outline-none"
+					>
+						<Menu.Item
+							value="view"
+							class="flex w-full cursor-pointer items-center justify-start gap-2 px-4 py-2 text-left text-sm whitespace-nowrap text-surface-700 hover:bg-surface-100"
+						>
+							{#snippet element(attributes)}
+								<a {...attributes as unknown as HTMLAnchorAttributes} href={detailBaseHref}>
+									<Eye class="h-4 w-4 shrink-0" aria-hidden="true" />
+									<span>View</span>
+								</a>
+							{/snippet}
+						</Menu.Item>
+						{#if canEditOpen}
+							<Menu.Item
+								value="edit"
+								class="flex w-full cursor-pointer items-center justify-start gap-2 px-4 py-2 text-left text-sm whitespace-nowrap text-surface-700 hover:bg-surface-100"
+							>
+								{#snippet element(attributes)}
+									<a
+										{...attributes as unknown as HTMLAnchorAttributes}
+										href={buildModeHref('edit')}
+									>
+										<Pencil class="h-4 w-4 shrink-0" aria-hidden="true" />
+										<span>Edit</span>
+									</a>
+								{/snippet}
+							</Menu.Item>
+						{:else if canCorrectClosed}
+							<Menu.Item
+								value="correct"
+								class="flex w-full cursor-pointer items-center justify-start gap-2 px-4 py-2 text-left text-sm whitespace-nowrap text-surface-700 hover:bg-surface-100"
+							>
+								{#snippet element(attributes)}
+									<a
+										{...attributes as unknown as HTMLAnchorAttributes}
+										href={buildModeHref('correct')}
+									>
+										<Pencil class="h-4 w-4 shrink-0" aria-hidden="true" />
+										<span>Correct</span>
+									</a>
+								{/snippet}
+							</Menu.Item>
+						{/if}
 						{#if canClose}
-							<button
-								type="button"
-								role="menuitem"
-								onclick={() => openConfirm('close')}
-								class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-surface-700 hover:bg-surface-50"
+							<Menu.Item
+								value="close"
+								class="flex w-full cursor-pointer items-center justify-start gap-2 px-4 py-2 text-left text-sm whitespace-nowrap text-surface-700 hover:bg-surface-100"
 							>
 								<Archive class="h-4 w-4 shrink-0" aria-hidden="true" />
 								<span>Close</span>
-							</button>
+							</Menu.Item>
 						{/if}
 						{#if canReopen}
-							<button
-								type="button"
-								role="menuitem"
-								onclick={() => openConfirm('reopen')}
-								class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-surface-700 hover:bg-surface-50"
+							<Menu.Item
+								value="reopen"
+								class="flex w-full cursor-pointer items-center justify-start gap-2 px-4 py-2 text-left text-sm whitespace-nowrap text-surface-700 hover:bg-surface-100"
 							>
 								<RotateCcw class="h-4 w-4 shrink-0" aria-hidden="true" />
 								<span>Reopen</span>
-							</button>
+							</Menu.Item>
 						{/if}
 						{#if canDelete}
-							<button
-								type="button"
-								role="menuitem"
-								onclick={() => openConfirm('delete')}
-								class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50"
+							<Menu.Item
+								value="delete"
+								class="flex w-full cursor-pointer items-center justify-start gap-2 px-4 py-2 text-left text-sm whitespace-nowrap text-red-600 hover:bg-surface-100"
 							>
 								<Trash2 class="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
 								<span>Delete</span>
-							</button>
+							</Menu.Item>
 						{/if}
-					</div>
-				{/if}
-			</div>
-		{/if}
-	</div>
-{:else}
-	<!-- Accessible menu variant (mobile card) -->
-	<div class="relative">
-		<button
-			bind:this={triggerRef}
-			type="button"
-			onclick={toggleMenu}
-			disabled={pendingAction !== null}
-			class="btn p-1.5 hover:preset-tonal"
-			aria-label="Actions for {authorization.patient_last_name}, {authorization.patient_first_name}"
-			aria-haspopup="menu"
-			aria-expanded={menuOpen}
-			title="Actions"
-		>
-			<MoreVertical class="h-4 w-4" aria-hidden="true" />
-		</button>
-
-		{#if menuOpen}
-			<div role="presentation" class="fixed inset-0 z-30" onclick={() => closeMenu(false)}></div>
-			<div
-				bind:this={menuRef}
-				role="menu"
-				tabindex="-1"
-				onkeydown={handleMenuKeydown}
-				class="absolute right-0 z-40 mt-1 w-48 rounded-container border border-surface-200 bg-white py-1 shadow-lg outline-none"
-			>
-				<a
-					href={detailBaseHref}
-					role="menuitem"
-					onclick={() => closeMenu(false)}
-					class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-surface-700 hover:bg-surface-50"
-				>
-					<Eye class="h-4 w-4 shrink-0" aria-hidden="true" />
-					<span>View details</span>
-				</a>
-				{#if canEditOpen}
-					<a
-						href={buildModeHref('edit')}
-						role="menuitem"
-						onclick={() => closeMenu(false)}
-						class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-surface-700 hover:bg-surface-50"
-					>
-						<Pencil class="h-4 w-4 shrink-0" aria-hidden="true" />
-						<span>Edit</span>
-					</a>
-				{:else if canCorrectClosed}
-					<a
-						href={buildModeHref('correct')}
-						role="menuitem"
-						onclick={() => closeMenu(false)}
-						class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-surface-700 hover:bg-surface-50"
-					>
-						<Pencil class="h-4 w-4 shrink-0" aria-hidden="true" />
-						<span>Correct details</span>
-					</a>
-				{/if}
-				{#if canClose}
-					<button
-						type="button"
-						role="menuitem"
-						onclick={() => openConfirm('close')}
-						class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-surface-700 hover:bg-surface-50"
-					>
-						<Archive class="h-4 w-4 shrink-0" aria-hidden="true" />
-						<span>Close</span>
-					</button>
-				{/if}
-				{#if canReopen}
-					<button
-						type="button"
-						role="menuitem"
-						onclick={() => openConfirm('reopen')}
-						class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-surface-700 hover:bg-surface-50"
-					>
-						<RotateCcw class="h-4 w-4 shrink-0" aria-hidden="true" />
-						<span>Reopen</span>
-					</button>
-				{/if}
-				{#if canDelete}
-					<button
-						type="button"
-						role="menuitem"
-						onclick={() => openConfirm('delete')}
-						class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50"
-					>
-						<Trash2 class="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
-						<span>Delete</span>
-					</button>
-				{/if}
-			</div>
-		{/if}
+					</Menu.Content>
+				</Menu.Positioner>
+			</Portal>
+		</Menu>
 	</div>
 {/if}
 

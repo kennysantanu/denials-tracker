@@ -5,8 +5,12 @@ import {
 	createAuthorization,
 	receiveAuthorizationRenewal,
 	requestAuthorizationRenewal,
+	setAuthorizationClosed,
 	updateAuthorization
 } from '../../src/lib/server/db/authorizations';
+import { addCalendarDays } from '../../src/lib/authorization/dates';
+import { clinicToday } from '../../src/lib/server/clinicDate';
+import { formatDate } from '../../src/lib/utils';
 import { credentials, expect, signIn, test } from './fixtures';
 
 const AUDIT_CTX = {
@@ -697,9 +701,11 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await expect(page).toHaveURL(/closed=closed/);
 			await expect(page.getByText(`PRED-${suffix}`).first()).toBeVisible();
 
-			// 4. Click list Correct link: opens correction form, strips ?mode=correct, verifies rules, and returns to read view after save
+			// 4. Open Correct via row kebab menu: opens correction form, strips ?mode=correct, verifies rules, and returns to read view after save
 			const predRow = page.locator('tbody tr', { hasText: `PRED-${suffix}` });
-			await predRow.getByRole('link', { name: 'Correct', exact: true }).click();
+			await expect(predRow.getByTestId('authorization-status-badge')).toHaveText('Received');
+			await predRow.getByRole('button', { name: /Actions for/ }).click();
+			await page.getByRole('menuitem', { name: 'Correct', exact: true }).click();
 			await expect(page).toHaveURL(new RegExp(`/authorizations/${predId}`));
 			await expect(page).not.toHaveURL(/mode=correct/);
 			await expect(page.getByTestId('renewal-links')).toBeVisible();
@@ -838,8 +844,8 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			);
 
 			const lastRow = page.locator('tbody tr').first();
-			await lastRow.getByRole('button', { name: /More actions for/ }).click();
-			await page.getByRole('menuitem', { name: 'Close' }).click();
+			await lastRow.getByRole('button', { name: /Actions for/ }).click();
+			await page.getByRole('menuitem', { name: 'Close', exact: true }).click();
 			await page.getByRole('dialog').getByRole('button', { name: 'Close authorization' }).click();
 
 			// Automatically clamps back to page 1 preserving search/facilityId/pageSize, with accurate count & rows
@@ -853,10 +859,11 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await expect(page.getByTestId('out-of-range-page-state')).toHaveCount(0);
 			await expect(page.locator('tbody tr')).toHaveCount(2);
 
-			// 2. Open Edit via list link (?mode=edit) -> verify mode stripped -> save -> returns to read view (does not reopen)
+			// 2. Open Edit via row kebab menu (?mode=edit) -> verify mode stripped -> save -> returns to read view (does not reopen)
 			const targetId = authIds[0];
 			const targetRow = page.locator('tbody tr', { hasText: `LIFE-${suffix}-1` });
-			await targetRow.getByRole('link', { name: 'Edit', exact: true }).click();
+			await targetRow.getByRole('button', { name: /Actions for/ }).click();
+			await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
 			await expect(page).toHaveURL(new RegExp(`/authorizations/${targetId}`));
 			await expect(page).not.toHaveURL(/mode=edit/);
 
@@ -957,6 +964,318 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				maxRedirects: 0
 			});
 			expect(deletedGet.status()).toBe(404);
+		} finally {
+			await cleanupTracker(dbAdmin, tracker);
+		}
+	});
+
+	test('renders compact Auths list without Member ID, keeps Facility and Insurance separate, enforces single badge priority and future-start text, and runs row actions through kebab menu', async ({
+		page,
+		dbAdmin
+	}) => {
+		const tracker = createTracker();
+		try {
+			const suffix = randomUUID().slice(0, 8);
+			const today = clinicToday();
+			const futureStart = addCalendarDays(today, 15);
+			const futureEnd = addCalendarDays(today, 90);
+			const futureRenew = addCalendarDays(today, 75);
+			const overdueRenew = addCalendarDays(today, -5);
+
+			const editor = await createUserWithPermissions(dbAdmin, tracker, [
+				'patient.read',
+				'insurance.read',
+				'authorization.read',
+				'authorization.create',
+				'authorization.update',
+				'authorization.delete'
+			]);
+
+			const fac = await dbAdmin
+				.from('facilities')
+				.insert({ name: `Compact Fac ${suffix}` })
+				.select()
+				.single();
+			if (fac.error) throw fac.error;
+			tracker.facilityIds.push(fac.data.id);
+
+			const ins = await dbAdmin
+				.from('insurances')
+				.insert({ name: `Compact Ins ${suffix}` })
+				.select()
+				.single();
+			if (ins.error) throw ins.error;
+			tracker.insuranceIds.push(ins.data.id);
+
+			async function makePatient(first: string) {
+				const res = await dbAdmin
+					.from('patients')
+					.insert({
+						first_name: first,
+						last_name: `Compact_${suffix}`,
+						date_of_birth: '1980-05-05'
+					})
+					.select()
+					.single();
+				if (res.error) throw res.error;
+				tracker.patientIds.push(res.data.id);
+				return res.data.id;
+			}
+
+			// 1. Future-start active authorization
+			const futurePatientId = await makePatient('FutureOne');
+			const futureRes = await createAuthorization(
+				editor.client,
+				{
+					patient: { mode: 'existing', patientId: futurePatientId },
+					fields: {
+						facility_id: fac.data.id,
+						insurance_id: ins.data.id,
+						auth_number: `FUT-${suffix}`,
+						member_id: `HIDE-MEM-FUT-${suffix}`,
+						qty: 36,
+						start_date: futureStart,
+						end_date: futureEnd,
+						renew_on: futureRenew,
+						request_method: 'Online'
+					}
+				},
+				AUDIT_CTX
+			);
+			if (futureRes.error || !futureRes.data) throw futureRes.error ?? new Error('future failed');
+			const futureId = futureRes.data;
+			tracker.authorizationIds.push(futureId);
+
+			// 2. Overdue renewal_due + requested => badge "Requested" (priority over renewal_due), red renew_on
+			const reqPatientId = await makePatient('RequestedTwo');
+			const reqCreate = await createAuthorization(
+				editor.client,
+				{
+					patient: { mode: 'existing', patientId: reqPatientId },
+					fields: {
+						facility_id: fac.data.id,
+						insurance_id: ins.data.id,
+						auth_number: `REQ-${suffix}`,
+						member_id: `HIDE-MEM-REQ-${suffix}`,
+						qty: 24,
+						start_date: addCalendarDays(today, -60),
+						end_date: addCalendarDays(today, 20),
+						renew_on: overdueRenew,
+						request_method: 'Fax'
+					}
+				},
+				AUDIT_CTX
+			);
+			if (reqCreate.error || !reqCreate.data) throw reqCreate.error ?? new Error('req failed');
+			tracker.authorizationIds.push(reqCreate.data);
+			const reqRow = await dbAdmin
+				.from('authorizations')
+				.select('updated_at')
+				.eq('id', reqCreate.data)
+				.single();
+			if (reqRow.error) throw reqRow.error;
+			const reqMark = await requestAuthorizationRenewal(
+				editor.client,
+				{ id: reqCreate.data, expectedUpdatedAt: reqRow.data.updated_at },
+				AUDIT_CTX
+			);
+			if (reqMark.error) throw reqMark.error;
+
+			// 3. Expired + requested => badge "Expired" (priority over requested)
+			const expPatientId = await makePatient('ExpiredThree');
+			const expCreate = await createAuthorization(
+				editor.client,
+				{
+					patient: { mode: 'existing', patientId: expPatientId },
+					fields: {
+						facility_id: fac.data.id,
+						insurance_id: ins.data.id,
+						auth_number: `EXP-${suffix}`,
+						member_id: `HIDE-MEM-EXP-${suffix}`,
+						qty: 12,
+						start_date: addCalendarDays(today, -90),
+						end_date: addCalendarDays(today, -2),
+						renew_on: addCalendarDays(today, -10),
+						request_method: 'Paper'
+					}
+				},
+				AUDIT_CTX
+			);
+			if (expCreate.error || !expCreate.data) throw expCreate.error ?? new Error('exp failed');
+			tracker.authorizationIds.push(expCreate.data);
+			const expRow = await dbAdmin
+				.from('authorizations')
+				.select('updated_at')
+				.eq('id', expCreate.data)
+				.single();
+			if (expRow.error) throw expRow.error;
+			const expMark = await requestAuthorizationRenewal(
+				editor.client,
+				{ id: expCreate.data, expectedUpdatedAt: expRow.data.updated_at },
+				AUDIT_CTX
+			);
+			if (expMark.error) throw expMark.error;
+
+			// 4. Pending approval (no auth_number/dates) — will also be deleted via kebab menu
+			const pendPatientId = await makePatient('PendingFour');
+			const pendCreate = await createAuthorization(
+				editor.client,
+				{
+					patient: { mode: 'existing', patientId: pendPatientId },
+					fields: {
+						facility_id: fac.data.id,
+						insurance_id: ins.data.id,
+						member_id: `HIDE-MEM-PEND-${suffix}`,
+						qty: 18
+					}
+				},
+				AUDIT_CTX
+			);
+			if (pendCreate.error || !pendCreate.data) throw pendCreate.error ?? new Error('pend failed');
+			tracker.authorizationIds.push(pendCreate.data);
+
+			// 5. Manually closed authorization => badge "Closed"
+			const closedPatientId = await makePatient('ClosedFive');
+			const closedCreate = await createAuthorization(
+				editor.client,
+				{
+					patient: { mode: 'existing', patientId: closedPatientId },
+					fields: {
+						facility_id: fac.data.id,
+						insurance_id: ins.data.id,
+						auth_number: `CLS-${suffix}`,
+						member_id: `HIDE-MEM-CLS-${suffix}`,
+						qty: 20,
+						start_date: addCalendarDays(today, -30),
+						end_date: addCalendarDays(today, 30),
+						renew_on: addCalendarDays(today, 15)
+					}
+				},
+				AUDIT_CTX
+			);
+			if (closedCreate.error || !closedCreate.data)
+				throw closedCreate.error ?? new Error('closed failed');
+			tracker.authorizationIds.push(closedCreate.data);
+			const closedRow = await dbAdmin
+				.from('authorizations')
+				.select('updated_at')
+				.eq('id', closedCreate.data)
+				.single();
+			if (closedRow.error) throw closedRow.error;
+			const closeMark = await setAuthorizationClosed(
+				editor.client,
+				{
+					id: closedCreate.data,
+					expectedUpdatedAt: closedRow.data.updated_at,
+					closed: true
+				},
+				AUDIT_CTX
+			);
+			if (closeMark.error) throw closeMark.error;
+
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await signInCustom(page, editor.email, editor.password);
+
+			const listUrl = `/authorizations?search=${encodeURIComponent(`Compact_${suffix}`)}&facilityId=${fac.data.id}&closed=all`;
+			await page.goto(listUrl);
+
+			// Desktop table headers: no Member ID, Facility and Insurance remain separate columns
+			const headers = await page.locator('thead th').allTextContents();
+			expect(headers.map((h) => h.trim())).toEqual([
+				'Patient',
+				'Facility',
+				'Insurance',
+				'Auth #',
+				'Qty',
+				'Validity',
+				'Renew on',
+				'Status',
+				'Actions'
+			]);
+			await expect(page.locator('table')).not.toContainText(`HIDE-MEM-`);
+
+			// No separate View/Edit buttons outside kebab menu
+			await expect(
+				page.locator('tbody').getByRole('link', { name: 'View', exact: true })
+			).toHaveCount(0);
+			await expect(
+				page.locator('tbody').getByRole('link', { name: 'Edit', exact: true })
+			).toHaveCount(0);
+			await expect(page.locator('[data-testid="renewal-progress-badge"]')).toHaveCount(0);
+			await expect(page.locator('[data-testid="overdue-badge"]')).toHaveCount(0);
+			await expect(page.locator('[data-testid="starts-in-future-badge"]')).toHaveCount(0);
+
+			// Verify single badge priority + future-start secondary text + red overdue date
+			const futureRow = page.locator(`tbody tr[data-authorization-id="${futureId}"]`);
+			await expect(futureRow.getByTestId('authorization-status-badge')).toHaveText('Active');
+			await expect(futureRow.getByTestId('future-start-text')).toHaveText(
+				`Starts ${formatDate(futureStart)}`
+			);
+			await expect(futureRow.locator('td').nth(1)).toHaveText(`Compact Fac ${suffix}`);
+			await expect(futureRow.locator('td').nth(2)).toHaveText(`Compact Ins ${suffix}`);
+
+			const requestedRow = page.locator(`tbody tr[data-authorization-id="${reqCreate.data}"]`);
+			await expect(requestedRow.getByTestId('authorization-status-badge')).toHaveText('Requested');
+			await expect(requestedRow.locator('span.text-red-700')).toHaveText(formatDate(overdueRenew));
+
+			const expiredRow = page.locator(`tbody tr[data-authorization-id="${expCreate.data}"]`);
+			await expect(expiredRow.getByTestId('authorization-status-badge')).toHaveText('Expired');
+
+			const pendingRow = page.locator(`tbody tr[data-authorization-id="${pendCreate.data}"]`);
+			await expect(pendingRow.getByTestId('authorization-status-badge')).toHaveText(
+				'Pending approval'
+			);
+
+			const closedTr = page.locator(`tbody tr[data-authorization-id="${closedCreate.data}"]`);
+			await expect(closedTr.getByTestId('authorization-status-badge')).toHaveText('Closed');
+
+			// Kebab View navigates to detail page
+			await futureRow.getByRole('button', { name: /Actions for/ }).click();
+			await expect(page.getByRole('menuitem', { name: 'View', exact: true })).toBeVisible();
+			await expect(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+			await expect(page.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible();
+			await expect(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible();
+			await page.getByRole('menuitem', { name: 'View', exact: true }).click();
+			await expect(page).toHaveURL(new RegExp(`/authorizations/${futureId}`));
+			await page.goBack();
+			await expect(futureRow).toBeVisible();
+
+			// Kebab Close -> Reopen directly from the list
+			await futureRow.getByRole('button', { name: /Actions for/ }).click();
+			await page.getByRole('menuitem', { name: 'Close', exact: true }).click();
+			await page.getByRole('dialog').getByRole('button', { name: 'Close authorization' }).click();
+			await expect(futureRow.getByTestId('authorization-status-badge')).toHaveText('Closed');
+
+			await futureRow.getByRole('button', { name: /Actions for/ }).click();
+			await expect(page.getByRole('menuitem', { name: 'Correct', exact: true })).toBeVisible();
+			await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click();
+			await page.getByRole('dialog').getByRole('button', { name: 'Reopen authorization' }).click();
+			await expect(futureRow.getByTestId('authorization-status-badge')).toHaveText('Active');
+			await expect(futureRow.getByTestId('future-start-text')).toHaveText(
+				`Starts ${formatDate(futureStart)}`
+			);
+
+			// Kebab Delete directly from the list
+			await pendingRow.getByRole('button', { name: /Actions for/ }).click();
+			await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+			await page.getByRole('dialog').getByRole('button', { name: 'Delete authorization' }).click();
+			await expect(pendingRow).toHaveCount(0);
+
+			// Mobile cards omit Member ID, keep single badge + future-start text, and open kebab menu
+			await page.setViewportSize({ width: 390, height: 844 });
+			const futureCard = page.locator(`article[data-authorization-card-id="${futureId}"]`);
+			await expect(futureCard).toBeVisible();
+			await expect(futureCard).not.toContainText('Member ID');
+			await expect(futureCard).not.toContainText('HIDE-MEM-');
+			await expect(futureCard.getByTestId('authorization-status-badge')).toHaveText('Active');
+			await expect(futureCard.getByTestId('future-start-text')).toHaveText(
+				`Starts ${formatDate(futureStart)}`
+			);
+			await futureCard.getByRole('button', { name: /Actions for/ }).click();
+			await expect(page.getByRole('menuitem', { name: 'View', exact: true })).toBeVisible();
+			await expect(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+			await expect(page.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible();
+			await expect(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible();
 		} finally {
 			await cleanupTracker(dbAdmin, tracker);
 		}

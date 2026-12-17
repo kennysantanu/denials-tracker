@@ -363,6 +363,38 @@ test('worklist defaults, grouping, filters, request/undo, receive without reques
 		await expect(earlierSection).toBeVisible();
 		await expect(earlierSection).toContainText(`00111-${tag}`);
 
+		// Verify compact desktop table: separate Facility/Insurance columns, no Member ID, single badge, kebab actions only
+		const renewalHeaders = await earlierSection.locator('thead th').allTextContents();
+		expect(renewalHeaders.map((h) => h.trim())).toEqual([
+			'Patient',
+			'Facility',
+			'Insurance',
+			'Auth #',
+			'Qty',
+			'Validity',
+			'Renew on',
+			'Method',
+			'Status',
+			'Actions'
+		]);
+		await expect(earlierSection.locator('table')).not.toContainText(`MEM-E-${tag}`);
+		await expect(earlierSection.locator('[data-testid="renewal-progress-badge"]')).toHaveCount(0);
+		await expect(earlierSection.locator('[data-testid="overdue-badge"]')).toHaveCount(0);
+		await expect(earlierSection.locator('[data-testid="starts-in-future-badge"]')).toHaveCount(0);
+		await expect(earlierSection.getByRole('button', { name: 'Mark requested' })).toHaveCount(0);
+		await expect(earlierSection.getByRole('button', { name: 'Receive renewal' })).toHaveCount(0);
+		await expect(earlierSection.getByRole('button', { name: 'Close without renewal' })).toHaveCount(
+			0
+		);
+		await expect(earlierSection.getByRole('link', { name: 'View history' })).toHaveCount(0);
+
+		const initialEarlierRow = earlierSection
+			.locator(`[data-testid="renewal-row"][data-authorization-id="${earlierAuth.data}"]`)
+			.first();
+		await expect(initialEarlierRow.locator('td').nth(1)).toHaveText(`RenFacA-${tag}`);
+		await expect(initialEarlierRow.locator('td').nth(2)).toHaveText(`RenInsA-${tag}`);
+		await expect(initialEarlierRow.getByTestId('authorization-status-badge')).toHaveText('Expired');
+
 		// Uncheck Include earlier -> earlier section disappears and URL preserves includeEarlier=false across reload
 		await page.locator('input[name="includeEarlier"]').uncheck();
 		await expect(page).toHaveURL(/includeEarlier=false/);
@@ -383,32 +415,48 @@ test('worklist defaults, grouping, filters, request/undo, receive without reques
 			`/authorizations/renewals?month=${upcomingMonth}&facilityId=${facARes.data.id}`
 		);
 
-		// Mark requested -> Requested stays visible -> Undo requested restores Not requested
+		// Mark requested -> Requested stays visible -> Undo requested restores prior display status
 		const earlierRow = page
 			.locator(`[data-testid="renewal-row"][data-authorization-id="${earlierAuth.data}"]`)
 			.first();
-		await earlierRow.getByRole('button', { name: 'Mark requested' }).click();
-		await expect(earlierRow.getByTestId('renewal-progress-badge')).toHaveText('Requested');
+		await earlierRow.getByRole('button', { name: /Actions for/ }).click();
+		await page.getByRole('menuitem', { name: 'Mark requested', exact: true }).click();
+		await expect(page.getByText('Renewal marked as requested.')).toBeVisible();
+		// Expired takes priority over Requested in the single display badge
+		await expect(earlierRow.getByTestId('authorization-status-badge')).toHaveText('Expired');
 
-		// Filter by progress=requested keeps requested record
+		// Non-expired row transitions its single display badge to Requested and back on Undo requested
+		const currentRow = page
+			.locator(`[data-testid="renewal-row"][data-authorization-id="${currentAuth.data}"]`)
+			.first();
+		await currentRow.getByRole('button', { name: /Actions for/ }).click();
+		await page.getByRole('menuitem', { name: 'Mark requested', exact: true }).click();
+		await expect(currentRow.getByTestId('authorization-status-badge')).toHaveText('Requested');
+		await currentRow.getByRole('button', { name: /Actions for/ }).click();
+		await page.getByRole('menuitem', { name: 'Undo requested', exact: true }).click();
+		await expect(currentRow.getByTestId('authorization-status-badge')).not.toHaveText('Requested');
+
+		// Filter by progress=requested keeps requested earlierAuth record
 		await page.locator('select[name="progress"]').selectOption('requested');
 		await expect(page).toHaveURL(/progress=requested/);
 		await expect(
 			page.locator(`[data-testid="renewal-row"][data-authorization-id="${earlierAuth.data}"]`)
 		).toBeVisible();
 
-		// Undo requested restores Not requested; wait for the undo result before clearing filter
-		await earlierRow.getByRole('button', { name: 'Undo requested' }).click();
+		// Undo requested via kebab menu; wait for the undo result before clearing filter
+		await earlierRow.getByRole('button', { name: /Actions for/ }).click();
+		await page.getByRole('menuitem', { name: 'Undo requested', exact: true }).click();
 		await expect(page.getByText('Renewal request undone.')).toBeVisible();
 		await expect(
 			page.locator(`[data-testid="renewal-row"][data-authorization-id="${earlierAuth.data}"]`)
 		).toHaveCount(0);
 		await page.locator('select[name="progress"]').selectOption('');
 		await expect(page).not.toHaveURL(/progress=requested/);
-		await expect(earlierRow.getByTestId('renewal-progress-badge')).toHaveText('Not requested');
+		await expect(earlierRow).toBeVisible();
 
-		// Receive renewal WITHOUT prior request -> prefilled form, auto-fills request timestamp, closes predecessor, refreshes worklist
-		await earlierRow.getByRole('button', { name: 'Receive renewal' }).click();
+		// Receive renewal WITHOUT prior request via kebab menu -> prefilled form, auto-fills request timestamp, closes predecessor, refreshes worklist
+		await earlierRow.getByRole('button', { name: /Actions for/ }).click();
+		await page.getByRole('menuitem', { name: 'Receive renewal', exact: true }).click();
 		const receiveForm = page.getByTestId('receive-renewal-form');
 		await expect(receiveForm).toBeVisible();
 		await expect(receiveForm.getByTestId('receive-without-request-notice')).toBeVisible();
@@ -455,16 +503,39 @@ test('worklist defaults, grouping, filters, request/undo, receive without reques
 		await expect(successorRow).toBeVisible();
 		await expect(successorRow).toContainText(`00111-NEXT-${tag}`);
 
-		// Close without renewal removes closeAuth from facility B worklist
+		// Close without renewal via kebab menu removes closeAuth from facility B worklist
 		await page.goto(`/authorizations/renewals?month=${currentMonth}&facilityId=${facBRes.data.id}`);
 		const closeRow = page
 			.locator(`[data-testid="renewal-row"][data-authorization-id="${closeAuth.data}"]`)
 			.first();
-		await closeRow.getByRole('button', { name: 'Close without renewal' }).click();
+		await closeRow.getByRole('button', { name: /Actions for/ }).click();
+		await page.getByRole('menuitem', { name: 'Close without renewal', exact: true }).click();
 		await page.getByRole('dialog').getByRole('button', { name: 'Close without renewal' }).click();
 		await expect(
 			page.locator(`[data-testid="renewal-row"][data-authorization-id="${closeAuth.data}"]`)
 		).toHaveCount(0);
+
+		// Mobile cards omit Member ID, show single badge, and expose actions inside kebab menu
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.goto(`/authorizations/renewals?month=${nextMonth}&facilityId=${facARes.data.id}`);
+		const mobileCard = page
+			.locator(`[data-testid="renewal-card"][data-authorization-id="${successorId}"]`)
+			.first();
+		await expect(mobileCard).toBeVisible();
+		await expect(mobileCard).not.toContainText('Member ID');
+		await expect(mobileCard).not.toContainText(`MEM-E-${tag}`);
+		await expect(mobileCard.getByTestId('authorization-status-badge')).toBeVisible();
+		await expect(mobileCard.locator('[data-testid="renewal-progress-badge"]')).toHaveCount(0);
+		await mobileCard.getByRole('button', { name: /Actions for/ }).click();
+		await expect(page.getByRole('menuitem', { name: 'Mark requested', exact: true })).toBeVisible();
+		await expect(
+			page.getByRole('menuitem', { name: 'Receive renewal', exact: true })
+		).toBeVisible();
+		await expect(
+			page.getByRole('menuitem', { name: 'Close without renewal', exact: true })
+		).toBeVisible();
+		await expect(page.getByRole('menuitem', { name: 'View history', exact: true })).toBeVisible();
+		await page.setViewportSize({ width: 1280, height: 720 });
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
 	}
@@ -630,8 +701,7 @@ test('detail early renewal, undo receipt, corrected replacement, multi-generatio
 		await page.getByRole('button', { name: 'Undo receipt' }).click();
 		await expect(page.getByRole('dialog')).toContainText(`GEN-C-${tag}`);
 		await page.getByRole('dialog').getByRole('button', { name: 'Undo receipt' }).click();
-		await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Active');
-		await expect(page.getByTestId('renewal-progress-badge').first()).toHaveText('Requested');
+		await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Requested');
 
 		// 5. Notice B is now Requested, so A still blocks undo receipt until B's request is undone
 		await page.goto(`/authorizations/${authAId}`);
@@ -643,14 +713,14 @@ test('detail early renewal, undo receipt, corrected replacement, multi-generatio
 		// Undo B's request, then undo A -> B receipt and create corrected B2
 		await page.goto(`/authorizations/${authBId}`);
 		await page.getByRole('button', { name: 'Undo requested' }).click();
-		await expect(page.getByTestId('renewal-progress-badge').first()).toHaveText('Not requested');
+		await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Active');
 
 		await page.goto(`/authorizations/${authAId}`);
 		await page.getByRole('button', { name: 'Undo receipt' }).click();
 		await expect(page.getByRole('dialog')).toContainText(`GEN-B-${tag}`);
 		await expect(page.getByRole('dialog')).toContainText(`GEN-A-${tag}`);
 		await page.getByRole('dialog').getByRole('button', { name: 'Undo receipt' }).click();
-		await expect(page.getByTestId('renewal-progress-badge').first()).toHaveText('Requested');
+		await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Requested');
 
 		// Receive corrected successor B2 from A
 		await page.getByRole('button', { name: 'Receive renewal' }).click();
@@ -674,7 +744,7 @@ test('detail early renewal, undo receipt, corrected replacement, multi-generatio
 		await expect(page.getByRole('button', { name: 'Receive renewal' })).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Undo requested' })).toBeVisible();
 		await page.getByRole('button', { name: 'Undo requested' }).click();
-		await expect(page.getByTestId('renewal-progress-badge').first()).toHaveText('Not requested');
+		await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Renewal due');
 		await expect(page.getByRole('button', { name: 'Mark requested' })).toHaveCount(0);
 
 		// 7. Archived patient direct route POST rejections (request and receive on worklist + detail)
@@ -920,6 +990,13 @@ test('printable DIALYSIS AUTH layout, ordering, count parity, exclusions, future
 		await expect(page.getByRole('button', { name: 'Mark requested' })).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Receive renewal' })).toHaveCount(0);
 		await expect(page.locator('[data-testid="renewal-row"]')).toHaveCount(3);
+		await page
+			.locator('[data-testid="renewal-row"]')
+			.first()
+			.getByRole('button', { name: /Actions for/ })
+			.click();
+		await expect(page.getByRole('menuitem')).toHaveText(['View history']);
+		await page.keyboard.press('Escape');
 		const worklistIds = (
 			await page
 				.locator('[data-testid="renewal-row"]')

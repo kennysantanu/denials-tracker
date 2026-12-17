@@ -31,23 +31,22 @@
 		<table class="table w-full text-left text-sm">
 			<thead>
 				<tr class="border-b border-surface-200 bg-surface-50 text-xs text-surface-600 uppercase">
-					<th class="px-3 py-3 font-semibold">Patient</th>
-					<th class="px-3 py-3 font-semibold">Facility</th>
-					<th class="px-3 py-3 font-semibold">Insurance</th>
-					<th class="px-3 py-3 font-semibold">Auth #</th>
-					<th class="px-3 py-3 font-semibold">Member ID</th>
-					<th class="px-3 py-3 font-semibold">Qty</th>
-					<th class="px-3 py-3 font-semibold">Validity</th>
-					<th class="px-3 py-3 font-semibold">Renew on</th>
-					<th class="px-3 py-3 font-semibold">Status</th>
-					<th class="px-3 py-3 text-right font-semibold">Actions</th>
+					<th class="px-3 py-2 font-semibold">Patient</th>
+					<th class="px-3 py-2 font-semibold">Facility</th>
+					<th class="px-3 py-2 font-semibold">Insurance</th>
+					<th class="px-3 py-2 font-semibold">Auth #</th>
+					<th class="px-3 py-2 font-semibold">Qty</th>
+					<th class="px-3 py-2 font-semibold">Validity</th>
+					<th class="px-3 py-2 font-semibold">Renew on</th>
+					<th class="px-3 py-2 font-semibold">Status</th>
+					<th class="px-3 py-2 text-right font-semibold">Actions</th>
 				</tr>
 			</thead>
 			<tbody class="divide-y divide-surface-100">
 				{#each authorizations as auth (auth.id)}
 					<tr class="hover:bg-surface-50/70" data-authorization-id={auth.id}>
-						<td class="px-3 py-3 align-top">
-							<div class="flex flex-col gap-1">
+						<td class="px-3 py-2 align-middle">
+							<div class="flex flex-col gap-0.5">
 								<a href={detailHref(auth.id)} class="font-medium text-primary-700 hover:underline">
 									{auth.patient_last_name}, {auth.patient_first_name}
 								</a>
@@ -61,15 +60,15 @@
 							</div>
 						</td>
 
-						<td class="max-w-[180px] px-3 py-3 align-top break-words text-surface-800">
+						<td class="max-w-[180px] px-3 py-2 align-middle text-xs break-words text-surface-700">
 							{auth.facility_name}
 						</td>
 
-						<td class="max-w-[180px] px-3 py-3 align-top break-words text-surface-800">
+						<td class="max-w-[180px] px-3 py-2 align-middle text-xs break-words text-surface-700">
 							{auth.insurance_name}
 						</td>
 
-						<td class="px-3 py-3 align-top font-mono text-xs break-all text-surface-800">
+						<td class="px-3 py-2 align-middle font-mono text-xs break-all text-surface-800">
 							{#if auth.auth_number}
 								{auth.auth_number}
 							{:else}
@@ -77,21 +76,13 @@
 							{/if}
 						</td>
 
-						<td class="px-3 py-3 align-top font-mono text-xs break-all text-surface-700">
-							{#if auth.member_id}
-								{auth.member_id}
-							{:else}
-								<span class="font-sans text-surface-400">—</span>
-							{/if}
-						</td>
-
-						<td class="px-3 py-3 align-top text-surface-800 tabular-nums">
+						<td class="px-3 py-2 align-middle text-xs text-surface-800 tabular-nums">
 							{auth.qty ?? '—'}
 						</td>
 
-						<td class="px-3 py-3 align-top text-xs whitespace-nowrap text-surface-700">
+						<td class="px-3 py-2 align-middle text-xs whitespace-nowrap text-surface-700">
 							{#if auth.start_date && auth.end_date}
-								<div class="flex flex-col">
+								<div class="flex flex-col leading-tight">
 									<span>{formatDate(auth.start_date)}</span>
 									<span class="text-surface-500">to {formatDate(auth.end_date)}</span>
 								</div>
@@ -100,7 +91,7 @@
 							{/if}
 						</td>
 
-						<td class="px-3 py-3 align-top text-xs whitespace-nowrap">
+						<td class="px-3 py-2 align-middle text-xs whitespace-nowrap">
 							{#if auth.renew_on}
 								<span class={auth.is_overdue ? 'font-semibold text-red-700' : 'text-surface-800'}>
 									{formatDate(auth.renew_on)}
@@ -110,21 +101,21 @@
 							{/if}
 						</td>
 
-						<td class="px-3 py-3 align-top">
+						<td class="px-3 py-2 align-middle">
 							<AuthorizationStatusBadge
 								status={auth.status}
 								progress={auth.progress}
 								startsInFuture={auth.starts_in_future}
-								isOverdue={auth.is_overdue}
+								startDate={auth.start_date}
 								compact
 							/>
 						</td>
 
-						<td class="px-3 py-3 text-right align-top whitespace-nowrap">
+						<td class="px-3 py-2 text-right align-middle whitespace-nowrap">
 							<AuthorizationActions
 								authorization={auth}
 								{effectivePermissions}
-								variant="row"
+								variant="menu"
 								{returnTo}
 								{onActionSuccess}
 								{onActionError}

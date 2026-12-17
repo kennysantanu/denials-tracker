@@ -59,7 +59,7 @@ const fullPerms = {
 };
 
 describe('AuthorizationActions.svelte', () => {
-	it('hides mutation controls for read-only users', async () => {
+	it('hides mutation controls for read-only users in detail variant', async () => {
 		render(AuthorizationActions, {
 			authorization: baseAuth,
 			effectivePermissions: {
@@ -75,7 +75,7 @@ describe('AuthorizationActions.svelte', () => {
 		await expect.element(page.getByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
 	});
 
-	it('shows Correct details instead of Edit on closed records and disables Reopen for archived patients or received predecessors', async () => {
+	it('shows Correct details instead of Edit on closed records and disables Reopen for archived patients', async () => {
 		render(AuthorizationActions, {
 			authorization: {
 				...baseAuth,
@@ -94,7 +94,7 @@ describe('AuthorizationActions.svelte', () => {
 		await expect.element(page.getByRole('button', { name: 'Reopen' })).not.toBeInTheDocument();
 	});
 
-	it('hides Delete on linked successors and received predecessors', async () => {
+	it('hides Delete on linked successors', async () => {
 		render(AuthorizationActions, {
 			authorization: {
 				...baseAuth,
@@ -107,16 +107,59 @@ describe('AuthorizationActions.svelte', () => {
 		await expect.element(page.getByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
 	});
 
-	it('closes menu on Escape and restores focus to trigger button', async () => {
+	it('puts all row actions in a Skeleton kebab menu with z-50, outline-none, left-aligned items, icons, and red Delete', async () => {
 		render(AuthorizationActions, {
 			authorization: baseAuth,
 			effectivePermissions: fullPerms,
-			variant: 'menu'
+			variant: 'row'
 		});
 
+		await expect.element(page.getByRole('link', { name: 'View' })).not.toBeInTheDocument();
+		await expect.element(page.getByRole('link', { name: 'Edit' })).not.toBeInTheDocument();
+
 		const trigger = page.getByRole('button', { name: 'Actions for Doe, Jane' });
-		await trigger.click();
-		await expect.element(page.getByRole('menu')).toBeVisible();
+		await expect.element(trigger).toHaveAttribute('aria-haspopup', 'menu');
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+
+		(trigger.element() as HTMLElement).focus();
+		await userEvent.keyboard('{Enter}');
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
+
+		const menu = page.getByRole('menu');
+		await expect.element(menu).toBeVisible();
+		const menuEl = document.querySelector('[role="menu"]') as HTMLElement | null;
+		expect(menuEl).not.toBeNull();
+		expect(menuEl!.classList.contains('z-50')).toBe(true);
+		expect(menuEl!.classList.contains('outline-none')).toBe(true);
+		expect(getComputedStyle(menuEl!).outlineStyle).toBe('none');
+
+		const positioner = menuEl!.parentElement as HTMLElement | null;
+		expect(positioner?.getAttribute('data-part')).toBe('positioner');
+		await expect.poll(() => getComputedStyle(positioner!).zIndex).toBe('50');
+
+		const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]'));
+		expect(menuItems.map((item) => item.textContent?.trim())).toEqual([
+			'View',
+			'Edit',
+			'Close',
+			'Delete'
+		]);
+
+		for (const item of menuItems) {
+			expect(getComputedStyle(item).justifyContent).toBe('flex-start');
+			const svgs = item.querySelectorAll('svg');
+			expect(svgs).toHaveLength(1);
+			expect(svgs[0].getAttribute('aria-hidden')).toBe('true');
+		}
+
+		const viewItem = page.getByRole('menuitem', { name: 'View', exact: true });
+		await expect.element(viewItem).toHaveAttribute('href', '/authorizations/5');
+		const editItem = page.getByRole('menuitem', { name: 'Edit', exact: true });
+		await expect.element(editItem).toHaveAttribute('href', '/authorizations/5?mode=edit');
+
+		const deleteItem = document.querySelector('[role="menuitem"][data-value="delete"]');
+		expect(deleteItem?.classList.contains('text-red-600')).toBe(true);
+		expect(deleteItem?.querySelector('svg')?.classList.contains('text-red-600')).toBe(true);
 
 		await userEvent.keyboard('{Escape}');
 		await expect.element(page.getByRole('menu')).not.toBeInTheDocument();
@@ -216,5 +259,49 @@ describe('AuthorizationActions.svelte', () => {
 		await expect
 			.element(page.getByRole('button', { name: 'Undo receipt' }))
 			.not.toBeInTheDocument();
+	});
+
+	it('shows View, Correct, Reopen, Delete in kebab menu for reopenable closed records and opens confirm dialog on action', async () => {
+		render(AuthorizationActions, {
+			authorization: {
+				...baseAuth,
+				is_closed: true,
+				status: 'closed'
+			},
+			effectivePermissions: fullPerms,
+			variant: 'menu'
+		});
+
+		await page.getByRole('button', { name: 'Actions for Doe, Jane' }).click();
+		const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]'));
+		expect(menuItems.map((item) => item.textContent?.trim())).toEqual([
+			'View',
+			'Correct',
+			'Reopen',
+			'Delete'
+		]);
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Correct', exact: true }))
+			.toHaveAttribute('href', '/authorizations/5?mode=correct');
+
+		await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click();
+		await expect.element(page.getByRole('dialog')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Reopen authorization' })).toBeVisible();
+	});
+
+	it('shows only View in kebab menu for read-only users', async () => {
+		render(AuthorizationActions, {
+			authorization: baseAuth,
+			effectivePermissions: {
+				'authorization.read': true,
+				'patient.read': true,
+				'insurance.read': true
+			},
+			variant: 'menu'
+		});
+
+		await page.getByRole('button', { name: 'Actions for Doe, Jane' }).click();
+		const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]'));
+		expect(menuItems.map((item) => item.textContent?.trim())).toEqual(['View']);
 	});
 });

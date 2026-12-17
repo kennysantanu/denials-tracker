@@ -250,7 +250,7 @@
 					status={predecessor.status}
 					progress={predecessor.progress}
 					startsInFuture={predecessor.starts_in_future}
-					isOverdue={predecessor.is_overdue}
+					startDate={predecessor.start_date}
 					compact
 				/>
 			</div>
