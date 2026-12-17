@@ -23,7 +23,7 @@
 	let closeButtonRef = $state<HTMLButtonElement>();
 	let userMenuOpen = $state(false);
 
-	type TopNavHref = '/record' | '/authorizations' | '/report' | '/file' | '/setting';
+	type TopNavHref = '/record' | '/report' | '/file' | '/authorizations' | '/setting';
 	interface TopNavItem {
 		href: TopNavHref;
 		label: string;
@@ -32,13 +32,13 @@
 
 	const allNavItems: readonly TopNavItem[] = [
 		{ href: '/record', label: 'Record' },
-		{
-			href: '/authorizations',
-			label: 'Authorizations',
-			visible: (permissions) => hasTrackerReadAccess(permissions)
-		},
 		{ href: '/report', label: 'Report' },
 		{ href: '/file', label: 'Files' },
+		{
+			href: '/authorizations',
+			label: 'Auths',
+			visible: (permissions) => hasTrackerReadAccess(permissions)
+		},
 		{ href: '/setting', label: 'Settings' }
 	];
 

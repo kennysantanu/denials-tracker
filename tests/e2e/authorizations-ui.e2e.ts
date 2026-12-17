@@ -153,7 +153,7 @@ async function signInCustom(
 }
 
 test.describe('Authorizations UI, navigation, search, and CRUD', () => {
-	test('desktop and mobile navigation shows Authorizations only with tracker read grants or break-glass and keeps it active on nested routes', async ({
+	test('desktop and mobile navigation shows Auths only with tracker read grants or break-glass and keeps it active on nested routes', async ({
 		page,
 		dbAdmin
 	}) => {
@@ -178,7 +178,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await signInCustom(page, partialUser.email, partialUser.password);
 			await expect(
 				page.getByRole('navigation', { name: 'Main navigation' }).getByRole('tab', {
-					name: 'Authorizations'
+					name: 'Auths'
 				})
 			).toHaveCount(0);
 
@@ -186,7 +186,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await page.getByRole('button', { name: 'Open navigation' }).click();
 			await expect(
 				page.getByRole('dialog', { name: 'Navigation menu' }).getByRole('link', {
-					name: 'Authorizations'
+					name: 'Auths'
 				})
 			).toHaveCount(0);
 			await page.getByRole('button', { name: 'Close menu' }).click();
@@ -210,32 +210,39 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			const navLinks = await mainNav.locator('a').allTextContents();
 			expect(navLinks.map((t) => t.trim())).toEqual([
 				'Record',
-				'Authorizations',
 				'Report',
 				'Files',
+				'Auths',
 				'Settings'
 			]);
 
 			// Navigate via tab and verify active state on nested /authorizations/new
-			await mainNav.getByRole('tab', { name: 'Authorizations' }).click();
+			await mainNav.getByRole('tab', { name: 'Auths' }).click();
 			await expect(page).toHaveURL(/\/authorizations$/);
-			await expect(mainNav.getByRole('tab', { name: 'Authorizations' })).toHaveAttribute(
+			await expect(mainNav.getByRole('tab', { name: 'Auths' })).toHaveAttribute(
 				'aria-selected',
 				'true'
 			);
 
 			await page.goto('/authorizations/new');
-			await expect(mainNav.getByRole('tab', { name: 'Authorizations' })).toHaveAttribute(
+			await expect(mainNav.getByRole('tab', { name: 'Auths' })).toHaveAttribute(
 				'aria-selected',
 				'true'
 			);
 
-			// Mobile drawer shows Authorizations and marks active
+			// Mobile drawer shows Auths in order and marks active
 			await page.setViewportSize({ width: 390, height: 844 });
 			await page.getByRole('button', { name: 'Open navigation' }).click();
-			const mobileLink = page
-				.getByRole('dialog', { name: 'Navigation menu' })
-				.getByRole('link', { name: 'Authorizations' });
+			const mobileNav = page.getByRole('dialog', { name: 'Navigation menu' });
+			const mobileLinks = await mobileNav.locator('a').allTextContents();
+			expect(mobileLinks.map((t) => t.trim())).toEqual([
+				'Record',
+				'Report',
+				'Files',
+				'Auths',
+				'Settings'
+			]);
+			const mobileLink = mobileNav.getByRole('link', { name: 'Auths' });
 			await expect(mobileLink).toBeVisible();
 			await expect(mobileLink).toHaveAttribute('aria-current', 'page');
 
@@ -246,16 +253,16 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				expect(res.headers()['cache-control']).toBe('no-store');
 			}
 
-			// Break-glass user without explicit tracker grants sees Authorizations on desktop & mobile
+			// Break-glass user without explicit tracker grants sees Auths on desktop & mobile
 			await page.setViewportSize({ width: 1440, height: 900 });
 			await page.getByRole('button', { name: 'Sign Out', exact: true }).click();
 			await expect(page).toHaveURL(/\/signin$/);
 
 			await signInCustom(page, breakGlassUser.email, breakGlassUser.password);
-			await expect(mainNav.getByRole('tab', { name: 'Authorizations' })).toBeVisible();
-			await mainNav.getByRole('tab', { name: 'Authorizations' }).click();
+			await expect(mainNav.getByRole('tab', { name: 'Auths' })).toBeVisible();
+			await mainNav.getByRole('tab', { name: 'Auths' }).click();
 			await expect(page).toHaveURL(/\/authorizations$/);
-			await expect(mainNav.getByRole('tab', { name: 'Authorizations' })).toHaveAttribute(
+			await expect(mainNav.getByRole('tab', { name: 'Auths' })).toHaveAttribute(
 				'aria-selected',
 				'true'
 			);
@@ -264,7 +271,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await page.getByRole('button', { name: 'Open navigation' }).click();
 			const bgMobileLink = page
 				.getByRole('dialog', { name: 'Navigation menu' })
-				.getByRole('link', { name: 'Authorizations' });
+				.getByRole('link', { name: 'Auths' });
 			await expect(bgMobileLink).toBeVisible();
 			await expect(bgMobileLink).toHaveAttribute('aria-current', 'page');
 		} finally {
