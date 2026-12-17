@@ -14,9 +14,15 @@
 	let editNote = $state('');
 
 	let permissions = $derived((page.data as any).effectivePermissions ?? {});
-	let canCreate = $derived(permissions['insurance.create'] === true || permissions['break_glass.admin'] === true);
-	let canUpdate = $derived(permissions['insurance.update'] === true || permissions['break_glass.admin'] === true);
-	let canDelete = $derived(permissions['insurance.delete'] === true || permissions['break_glass.admin'] === true);
+	let canCreate = $derived(
+		permissions['insurance.create'] === true || permissions['break_glass.admin'] === true
+	);
+	let canUpdate = $derived(
+		permissions['insurance.update'] === true || permissions['break_glass.admin'] === true
+	);
+	let canDelete = $derived(
+		permissions['insurance.delete'] === true || permissions['break_glass.admin'] === true
+	);
 
 	function startEdit(ins: any) {
 		editingId = ins.id;
@@ -39,6 +45,9 @@
 			} else if (result.type === 'failure') {
 				const message = result.data?.error ?? `Failed to ${action} insurance`;
 				actionError = message;
+				if (action === 'deleted') {
+					deleteId = null;
+				}
 				toastError(message);
 			}
 		};
@@ -46,7 +55,9 @@
 
 	function confirmDelete() {
 		if (!deleteId) return;
-		(document.getElementById(`delete-insurance-${deleteId}`) as HTMLFormElement | null)?.requestSubmit();
+		(
+			document.getElementById(`delete-insurance-${deleteId}`) as HTMLFormElement | null
+		)?.requestSubmit();
 	}
 </script>
 
@@ -74,7 +85,10 @@
 	</header>
 
 	{#if actionError}
-		<div class="rounded-base border-l-4 border-error-500 bg-error-50 p-4 text-sm text-error-700" role="alert">
+		<div
+			class="rounded-base border-l-4 border-error-500 bg-error-50 p-4 text-sm text-error-700"
+			role="alert"
+		>
 			{actionError}
 		</div>
 	{/if}
@@ -86,7 +100,7 @@
 			use:enhance={() =>
 				async ({ result, update }) => {
 					handleResult('created')({ result });
-					await update();
+					await update({ reset: result.type === 'success' });
 				}}
 			class="card bg-surface-50 p-4"
 		>
@@ -132,13 +146,19 @@
 										use:enhance={() =>
 											async ({ result, update }) => {
 												handleResult('updated')({ result });
-												await update();
+												await update({ reset: result.type === 'success' });
 											}}
 										class="contents"
 										id="edit-ins-{ins.id}"
 									>
 										<input type="hidden" name="id" value={ins.id} />
-										<input name="name" type="text" bind:value={editName} class="input" aria-label="Insurance name" />
+										<input
+											name="name"
+											type="text"
+											bind:value={editName}
+											class="input"
+											aria-label="Insurance name"
+										/>
 									</form>
 								</td>
 								<td>
@@ -193,7 +213,7 @@
 												use:enhance={() =>
 													async ({ result, update }) => {
 														handleResult('deleted')({ result });
-														await update();
+														await update({ reset: false });
 													}}
 											>
 												<input type="hidden" name="id" value={ins.id} />

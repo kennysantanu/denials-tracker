@@ -92,10 +92,18 @@ export const actions: Actions = {
 
 		const formData = await request.formData();
 		const id = Number(formData.get('id'));
-		if (!id) return fail(400, { error: 'Invalid insurance ID' });
+		if (!Number.isSafeInteger(id) || id <= 0) return fail(400, { error: 'Invalid insurance ID' });
 
 		const { error } = await deleteInsurance(locals.supabase, id);
-		if (error) return fail(500, { error: error.message });
+		if (error) {
+			if (error.code === '23503') {
+				return fail(409, {
+					error: 'This insurance cannot be deleted because it is referenced by existing records.',
+					code: 'in_use'
+				});
+			}
+			return fail(500, { error: 'Failed to delete insurance. Please try again.' });
+		}
 
 		logAudit(buildEventContext(locals, user.id), 'delete', 'insurance', String(id));
 
