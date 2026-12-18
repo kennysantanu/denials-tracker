@@ -1271,6 +1271,14 @@ export type Database = {
 				};
 				Returns: number;
 			};
+			create_facility: {
+				Args: {
+					p_name: string;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
+				};
+				Returns: number;
+			};
 			current_user_has_permission: {
 				Args: { perm_key: string };
 				Returns: boolean;
@@ -1311,6 +1319,16 @@ export type Database = {
 					p_id: number;
 					p_expected_updated_at: string;
 					p_fields: Json;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
+				};
+				Returns: number;
+			};
+			rename_facility: {
+				Args: {
+					p_id: number;
+					p_expected_updated_at: string;
+					p_name: string;
 					p_ip_address?: string | null;
 					p_user_agent?: string | null;
 				};

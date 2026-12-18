@@ -122,3 +122,65 @@ export async function logAuthorizationReadAudit(
 		});
 	}
 }
+
+/**
+ * Non-blocking read audit for facility settings views (`view|facility`).
+ * Uses `logAudit` when a validated client IP is available and falls back to
+ * the trusted `write_event` RPC with User-Agent when IP is unavailable.
+ */
+export async function logFacilityReadAudit(
+	event: Pick<RequestEvent, 'locals' | 'request'>,
+	actorId: string | null,
+	resultCount: number,
+	writerClient?: SupabaseClient<Database>
+): Promise<void> {
+	const context = await resolveAuthorizationAuditContext(event, actorId);
+	const sanitizedDetails = { resultCount };
+
+	if (context.ipAddress) {
+		logAudit(
+			{
+				actorRef: context.actorId,
+				requestId: context.requestId,
+				ipAddress: context.ipAddress
+			},
+			'view',
+			'facility',
+			null,
+			sanitizedDetails
+		);
+		return;
+	}
+
+	if (!context.userAgent) {
+		console.error('[facility-audit] Skipping read audit due to missing request context');
+		return;
+	}
+
+	try {
+		const client = writerClient ?? getEventWriterClient();
+		const { error } = await client.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: context.actorId,
+			p_request_id: context.requestId,
+			p_ip: null,
+			p_user_agent: context.userAgent,
+			p_payload: {
+				action: 'view',
+				resource_type: 'facility',
+				resource_id: null,
+				details: sanitizedDetails
+			}
+		});
+
+		if (error) {
+			console.error('[facility-audit] Failed to write fallback read audit', {
+				code: error.code
+			});
+		}
+	} catch (err) {
+		console.error('[facility-audit] Failed to write fallback read audit', {
+			message: err instanceof Error ? err.message : 'unknown error'
+		});
+	}
+}

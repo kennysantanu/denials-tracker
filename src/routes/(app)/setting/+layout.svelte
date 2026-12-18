@@ -51,6 +51,12 @@
 			permKey: 'label.read'
 		},
 		{
+			href: '/setting/admin/facilities',
+			label: 'Facilities',
+			description: 'Dialysis facility list',
+			permKey: 'facility.manage'
+		},
+		{
 			href: '/setting/admin/preferences',
 			label: 'System',
 			description: 'AI, session, system',
