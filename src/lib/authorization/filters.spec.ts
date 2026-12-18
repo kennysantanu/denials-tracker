@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+	buildRenewalPrintUrl,
+	buildRenewalsUrl,
 	buildTrackerUrl,
+	hasActiveRenewalFilters,
 	hasActiveTrackerFilters,
+	parseRenewalQuery,
 	parseTrackerQuery,
-	sanitizeReturnTo
+	sanitizeReturnTo,
+	splitRenewalGroups
 } from './filters';
 
 const TODAY = '2026-12-16';
@@ -179,10 +184,100 @@ describe('sanitizeReturnTo', () => {
 			'/authorizations?search=Doe&page=2'
 		);
 		expect(sanitizeReturnTo('/authorizations/42')).toBe('/authorizations/42');
+		expect(sanitizeReturnTo('/authorizations/renewals?month=2026-12')).toBe(
+			'/authorizations/renewals?month=2026-12'
+		);
 		expect(sanitizeReturnTo('https://evil.example/authorizations')).toBe('/authorizations');
 		expect(sanitizeReturnTo('//evil.example/authorizations')).toBe('/authorizations');
 		expect(sanitizeReturnTo('/authorizations-evil')).toBe('/authorizations');
 		expect(sanitizeReturnTo('/record')).toBe('/authorizations');
 		expect(sanitizeReturnTo(null)).toBe('/authorizations');
+	});
+});
+
+describe('parseRenewalQuery and renewal URL builders', () => {
+	it('defaults month to clinic calendar month and includeEarlier to true', () => {
+		const res = parseRenewalQuery(new URLSearchParams(), TODAY);
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+
+		expect(res.uiFilters).toEqual({
+			month: '2026-12',
+			facilityId: null,
+			insuranceId: null,
+			progress: null,
+			status: null,
+			includeEarlier: true,
+			page: 1,
+			pageSize: 25
+		});
+		expect(res.monthStart).toBe('2026-12-01');
+		expect(res.nextMonthStart).toBe('2027-01-01');
+		expect(res.printFilters.includeEarlier).toBe(true);
+		expect(hasActiveRenewalFilters(res.uiFilters, '2026-12')).toBe(false);
+	});
+
+	it('parses explicit month, includeEarlier=false, and filter params and builds matching print URL', () => {
+		const res = parseRenewalQuery(
+			new URLSearchParams(
+				'month=2027-01&facilityId=12&insuranceId=7&progress=requested&status=renewal_due&includeEarlier=false&page=2&pageSize=50'
+			),
+			TODAY
+		);
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+
+		expect(res.monthStart).toBe('2027-01-01');
+		expect(res.nextMonthStart).toBe('2027-02-01');
+		expect(res.uiFilters.includeEarlier).toBe(false);
+		expect(hasActiveRenewalFilters(res.uiFilters, '2026-12')).toBe(true);
+		expect(buildRenewalsUrl(res.uiFilters, {}, '2026-12')).toBe(
+			'/authorizations/renewals?month=2027-01&facilityId=12&insuranceId=7&progress=requested&status=renewal_due&includeEarlier=false&pageSize=50&page=2'
+		);
+		expect(buildRenewalPrintUrl(res.uiFilters)).toBe(
+			'/authorizations/renewals/print?month=2027-01&facilityId=12&insuranceId=7&includeEarlier=false&status=renewal_due&progress=requested'
+		);
+	});
+
+	it('handles no-JS checkbox + hidden includeEarlierDefault fallback parameters cleanly', () => {
+		const checkedRes = parseRenewalQuery(
+			new URLSearchParams('month=2026-12&includeEarlier=true&includeEarlierDefault=false'),
+			TODAY
+		);
+		expect(checkedRes.ok).toBe(true);
+		if (checkedRes.ok) {
+			expect(checkedRes.uiFilters.includeEarlier).toBe(true);
+		}
+
+		const uncheckedRes = parseRenewalQuery(
+			new URLSearchParams('month=2026-12&includeEarlierDefault=false'),
+			TODAY
+		);
+		expect(uncheckedRes.ok).toBe(true);
+		if (uncheckedRes.ok) {
+			expect(uncheckedRes.uiFilters.includeEarlier).toBe(false);
+		}
+	});
+
+	it('rejects malformed month and invalid filter values', () => {
+		expect(parseRenewalQuery(new URLSearchParams('month=2026-13'), TODAY).ok).toBe(false);
+		expect(parseRenewalQuery(new URLSearchParams('facilityId=abc'), TODAY).ok).toBe(false);
+		expect(parseRenewalQuery(new URLSearchParams('includeEarlier=maybe'), TODAY).ok).toBe(false);
+	});
+
+	it('splits rows cleanly into earlier outstanding and selected month without duplicates', () => {
+		const groups = splitRenewalGroups(
+			[
+				{ id: 1, renew_on: '2026-11-30' },
+				{ id: 2, renew_on: '2026-12-01' },
+				{ id: 3, renew_on: '2026-12-31' },
+				{ id: 4, renew_on: '2027-01-01' }
+			],
+			'2026-12-01',
+			'2027-01-01'
+		);
+
+		expect(groups.earlier.map((r) => r.id)).toEqual([1]);
+		expect(groups.selectedMonth.map((r) => r.id)).toEqual([2, 3]);
 	});
 });

@@ -5,14 +5,17 @@ import {
 	yearMonthFromIsoDate
 } from '$lib/authorization/dates';
 import type {
+	AuthorizationRenewalItem,
 	AuthorizationSearchFilters,
 	AuthorizationSortDirection,
 	AuthorizationSortKey,
 	AuthorizationStatus,
 	ClosedFilter,
-	RenewalProgress
+	RenewalPrintFilters,
+	RenewalProgress,
+	RenewalWorklistFilters
 } from '$lib/authorization/types';
-import { authorizationFiltersSchema } from '$lib/schemas/authorization';
+import { authorizationFiltersSchema, renewalMonthSchema } from '$lib/schemas/authorization';
 
 export const RENEWAL_WINDOWS = ['overdue', 'this_month', 'next_30_days', 'custom'] as const;
 export type RenewalWindow = (typeof RENEWAL_WINDOWS)[number];
@@ -273,4 +276,185 @@ export function sanitizeReturnTo(raw: string | null | undefined): string {
 		return '/authorizations';
 	}
 	return trimmed;
+}
+
+export interface RenewalUiFilters {
+	month: string;
+	facilityId: number | null;
+	insuranceId: number | null;
+	progress: RenewalProgress | null;
+	status: AuthorizationStatus | null;
+	includeEarlier: boolean;
+	page: number;
+	pageSize: number;
+}
+
+export type ParseRenewalQueryResult =
+	| {
+			ok: true;
+			uiFilters: RenewalUiFilters;
+			sqlFilters: RenewalWorklistFilters;
+			printFilters: RenewalPrintFilters;
+			monthStart: string;
+			nextMonthStart: string;
+	  }
+	| {
+			ok: false;
+			error: string;
+	  };
+
+/**
+ * Parses and validates GET query parameters for `/authorizations/renewals`
+ * and `/authorizations/renewals/print`. Defaults `month` to the current clinic
+ * calendar month and `includeEarlier` to `true`.
+ */
+export function parseRenewalQuery(
+	searchParams: URLSearchParams,
+	today: string
+): ParseRenewalQueryResult {
+	const rawMonth = searchParams.get('month');
+	const monthInput =
+		rawMonth === null || rawMonth.trim() === '' ? yearMonthFromIsoDate(today) : rawMonth;
+
+	const rawIncludeEarlier = searchParams.get('includeEarlier');
+	const includeEarlierInput =
+		rawIncludeEarlier !== null && rawIncludeEarlier.trim() !== ''
+			? rawIncludeEarlier
+			: searchParams.get('includeEarlierDefault') === 'false'
+				? 'false'
+				: undefined;
+
+	const parsed = renewalMonthSchema.safeParse({
+		month: monthInput,
+		facilityId: searchParams.get('facilityId') ?? undefined,
+		insuranceId: searchParams.get('insuranceId') ?? undefined,
+		progress: searchParams.get('progress') ?? undefined,
+		status: searchParams.get('status') ?? undefined,
+		includeEarlier: includeEarlierInput,
+		page: searchParams.get('page') ?? undefined,
+		pageSize: searchParams.get('pageSize') ?? undefined
+	});
+
+	if (!parsed.success) {
+		const issue = parsed.error.issues[0];
+		return {
+			ok: false,
+			error: issue?.message ?? 'Invalid renewal filter parameters.'
+		};
+	}
+
+	const data = parsed.data;
+	const bounds = monthBounds(data.month);
+
+	const uiFilters: RenewalUiFilters = {
+		month: data.month,
+		facilityId: data.facilityId,
+		insuranceId: data.insuranceId,
+		progress: data.progress,
+		status: data.status,
+		includeEarlier: data.includeEarlier,
+		page: data.page,
+		pageSize: data.pageSize
+	};
+
+	const printFilters: RenewalPrintFilters = {
+		monthStart: bounds.start,
+		nextMonthStart: bounds.nextStart,
+		facilityId: data.facilityId,
+		insuranceId: data.insuranceId,
+		progress: data.progress,
+		status: data.status,
+		includeEarlier: data.includeEarlier
+	};
+
+	const sqlFilters: RenewalWorklistFilters = {
+		...printFilters,
+		page: data.page,
+		pageSize: data.pageSize
+	};
+
+	return {
+		ok: true,
+		uiFilters,
+		sqlFilters,
+		printFilters,
+		monthStart: bounds.start,
+		nextMonthStart: bounds.nextStart
+	};
+}
+
+export function hasActiveRenewalFilters(filters: RenewalUiFilters, currentMonth: string): boolean {
+	return (
+		filters.month !== currentMonth ||
+		filters.facilityId !== null ||
+		filters.insuranceId !== null ||
+		filters.progress !== null ||
+		filters.status !== null ||
+		!filters.includeEarlier
+	);
+}
+
+export function buildRenewalsUrl(
+	base: RenewalUiFilters,
+	overrides: Partial<RenewalUiFilters> & { receive?: number | null } = {},
+	currentMonth?: string
+): string {
+	const merged: RenewalUiFilters = { ...base, ...overrides };
+	const params = new URLSearchParams();
+
+	if (!currentMonth || merged.month !== currentMonth) {
+		params.set('month', merged.month);
+	}
+	if (merged.facilityId !== null) params.set('facilityId', String(merged.facilityId));
+	if (merged.insuranceId !== null) params.set('insuranceId', String(merged.insuranceId));
+	if (merged.progress !== null) params.set('progress', merged.progress);
+	if (merged.status !== null) params.set('status', merged.status);
+	if (!merged.includeEarlier) params.set('includeEarlier', 'false');
+	if (merged.pageSize !== 25) params.set('pageSize', String(merged.pageSize));
+	if (merged.page > 1) params.set('page', String(merged.page));
+	if (overrides.receive !== undefined && overrides.receive !== null) {
+		params.set('receive', String(overrides.receive));
+	}
+
+	const qs = params.toString();
+	return `/authorizations/renewals${qs ? `?${qs}` : ''}`;
+}
+
+export function buildRenewalPrintUrl(filters: RenewalUiFilters): string {
+	const params = new URLSearchParams();
+	params.set('month', filters.month);
+	if (filters.facilityId !== null) params.set('facilityId', String(filters.facilityId));
+	if (filters.insuranceId !== null) params.set('insuranceId', String(filters.insuranceId));
+	params.set('includeEarlier', filters.includeEarlier ? 'true' : 'false');
+	if (filters.status !== null) params.set('status', filters.status);
+	if (filters.progress !== null) params.set('progress', filters.progress);
+	return `/authorizations/renewals/print?${params.toString()}`;
+}
+
+/**
+ * Splits worklist rows into earlier outstanding (`renew_on < monthStart`)
+ * and selected month (`monthStart <= renew_on < nextMonthStart`).
+ * Every eligible row belongs to at most one group.
+ */
+export function splitRenewalGroups<T extends Pick<AuthorizationRenewalItem, 'renew_on'>>(
+	rows: readonly T[],
+	monthStart: string,
+	nextMonthStart: string
+): {
+	earlier: T[];
+	selectedMonth: T[];
+} {
+	const earlier: T[] = [];
+	const selectedMonth: T[] = [];
+
+	for (const row of rows) {
+		if (!row.renew_on) continue;
+		if (row.renew_on < monthStart) {
+			earlier.push(row);
+		} else if (row.renew_on < nextMonthStart) {
+			selectedMonth.push(row);
+		}
+	}
+
+	return { earlier, selectedMonth };
 }

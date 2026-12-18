@@ -109,3 +109,35 @@ export function yearMonthFromIsoDate(isoDate: string): string {
 	}
 	return isoDate.slice(0, 7);
 }
+
+const MONTH_NAMES = [
+	'January',
+	'February',
+	'March',
+	'April',
+	'May',
+	'June',
+	'July',
+	'August',
+	'September',
+	'October',
+	'November',
+	'December'
+] as const;
+
+/**
+ * Formats a `YYYY-MM` calendar month string as `"December 2026"` without
+ * timezone conversion.
+ */
+export function formatYearMonthLabel(month: string): string {
+	const match = YEAR_MONTH_RE.exec(month);
+	if (!match) {
+		throw new RangeError(`Invalid calendar month: "${month}"`);
+	}
+	const year = Number(match[1]);
+	const monthNum = Number(match[2]);
+	if (monthNum < 1 || monthNum > 12) {
+		throw new RangeError(`Invalid calendar month: "${month}"`);
+	}
+	return `${MONTH_NAMES[monthNum - 1]} ${year}`;
+}

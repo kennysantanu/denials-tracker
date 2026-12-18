@@ -12,7 +12,11 @@ const {
 	mockUpdateAuthorization,
 	mockCorrectAuthorization,
 	mockSetAuthorizationClosed,
-	mockDeleteAuthorization
+	mockDeleteAuthorization,
+	mockRequestAuthorizationRenewal,
+	mockUndoAuthorizationRequest,
+	mockReceiveAuthorizationRenewal,
+	mockUndoAuthorizationReceipt
 } = vi.hoisted(() => ({
 	mockRequireAuthorizationAccess: vi.fn(),
 	mockRequireInlinePatientCreateAccess: vi.fn(),
@@ -24,7 +28,11 @@ const {
 	mockUpdateAuthorization: vi.fn(),
 	mockCorrectAuthorization: vi.fn(),
 	mockSetAuthorizationClosed: vi.fn(),
-	mockDeleteAuthorization: vi.fn()
+	mockDeleteAuthorization: vi.fn(),
+	mockRequestAuthorizationRenewal: vi.fn(),
+	mockUndoAuthorizationRequest: vi.fn(),
+	mockReceiveAuthorizationRenewal: vi.fn(),
+	mockUndoAuthorizationReceipt: vi.fn()
 }));
 
 vi.mock('$lib/server/authorizationAccess', () => ({
@@ -53,7 +61,11 @@ vi.mock('$lib/server/db/authorizations', async () => {
 		updateAuthorization: (...args: unknown[]) => mockUpdateAuthorization(...args),
 		correctAuthorization: (...args: unknown[]) => mockCorrectAuthorization(...args),
 		setAuthorizationClosed: (...args: unknown[]) => mockSetAuthorizationClosed(...args),
-		deleteAuthorization: (...args: unknown[]) => mockDeleteAuthorization(...args)
+		deleteAuthorization: (...args: unknown[]) => mockDeleteAuthorization(...args),
+		requestAuthorizationRenewal: (...args: unknown[]) => mockRequestAuthorizationRenewal(...args),
+		undoAuthorizationRequest: (...args: unknown[]) => mockUndoAuthorizationRequest(...args),
+		receiveAuthorizationRenewal: (...args: unknown[]) => mockReceiveAuthorizationRenewal(...args),
+		undoAuthorizationReceipt: (...args: unknown[]) => mockUndoAuthorizationReceipt(...args)
 	};
 });
 
@@ -62,7 +74,11 @@ import {
 	handleCreateAuthorizationAction,
 	handleDeleteAuthorizationAction,
 	handleFindPatientAction,
+	handleReceiveRenewalAction,
+	handleRequestRenewalAction,
 	handleSetAuthorizationClosedAction,
+	handleUndoReceiptAction,
+	handleUndoRequestAction,
 	handleUpdateAuthorizationAction
 } from './authorizationActions';
 
@@ -313,5 +329,173 @@ describe('authorizationActions', () => {
 				{ routeAuthId: 12, redirectOnSuccess: true }
 			)
 		).rejects.toMatchObject({ status: 303, location: '/authorizations?search=Doe' });
+	});
+
+	it('request and undoRequest validate tokens, enforce access, and map conflicts', async () => {
+		mockRequestAuthorizationRenewal.mockResolvedValue({ data: 14, error: null });
+		const reqRes = (await handleRequestRenewalAction(
+			makePostEvent({ id: '14', expected_updated_at: TOKEN })
+		)) as any;
+		expect(reqRes).toMatchObject({ success: true, action: 'request', authorizationId: 14 });
+		expect(mockRequireAuthorizationAccess).toHaveBeenCalledWith(expect.anything(), 'request', 14);
+		expect(mockRequestAuthorizationRenewal).toHaveBeenCalledWith(
+			{ marker: 'sb' },
+			{ id: 14, expectedUpdatedAt: TOKEN },
+			expect.anything()
+		);
+
+		mockUndoAuthorizationRequest.mockResolvedValue({
+			data: null,
+			error: {
+				code: 'P0001',
+				hint: 'conflict',
+				details: 'invalid_transition',
+				message: 'cannot undo'
+			}
+		});
+		const undoFail = (await handleUndoRequestAction(
+			makePostEvent({ id: '14', expected_updated_at: TOKEN }),
+			14
+		)) as any;
+		expect(undoFail.status).toBe(409);
+		expect(undoFail.data.code).toBe('invalid_transition');
+
+		mockUndoAuthorizationRequest.mockResolvedValue({ data: 14, error: null });
+		const undoOk = (await handleUndoRequestAction(
+			makePostEvent({ id: '14', expected_updated_at: TOKEN }),
+			14
+		)) as any;
+		expect(undoOk).toMatchObject({ success: true, action: 'undoRequest', authorizationId: 14 });
+	});
+
+	it('receive validates fields, returns successor on worklist, and redirects on detail', async () => {
+		const badDates = (await handleReceiveRenewalAction(
+			makePostEvent({
+				id: '20',
+				expected_updated_at: TOKEN,
+				facility_id: '1',
+				insurance_id: '2',
+				start_date: '2027-01-10',
+				end_date: ''
+			})
+		)) as any;
+		expect(badDates.status).toBe(400);
+		expect(mockReceiveAuthorizationRenewal).not.toHaveBeenCalled();
+
+		mockReceiveAuthorizationRenewal.mockResolvedValue({ data: 21, error: null });
+		const worklistRes = (await handleReceiveRenewalAction(
+			makePostEvent({
+				id: '20',
+				expected_updated_at: TOKEN,
+				facility_id: '1',
+				insurance_id: '2',
+				auth_number: '00999',
+				qty: '36',
+				start_date: '2027-01-01',
+				end_date: '2027-03-31',
+				renew_on: '2027-03-10',
+				request_method: 'Online',
+				notes: 'Carried over'
+			}),
+			{ redirectOnSuccess: false }
+		)) as any;
+		expect(worklistRes).toMatchObject({
+			success: true,
+			action: 'receive',
+			predecessorId: 20,
+			successorId: 21,
+			successorAuthNumber: '00999'
+		});
+		expect(mockReceiveAuthorizationRenewal).toHaveBeenCalledWith(
+			{ marker: 'sb' },
+			expect.objectContaining({
+				id: 20,
+				expectedUpdatedAt: TOKEN,
+				fields: expect.objectContaining({ auth_number: '00999', qty: 36 })
+			}),
+			expect.anything()
+		);
+
+		await expect(
+			handleReceiveRenewalAction(
+				makePostEvent({
+					id: '20',
+					expected_updated_at: TOKEN,
+					facility_id: '1',
+					insurance_id: '2',
+					return_to: '/authorizations/renewals?month=2026-12'
+				}),
+				{ routeAuthId: 20, redirectOnSuccess: true }
+			)
+		).rejects.toMatchObject({
+			status: 303,
+			location: '/authorizations/21?returnTo=%2Fauthorizations%2Frenewals%3Fmonth%3D2026-12'
+		});
+	});
+
+	it('undoReceipt requires confirmation, forwards both opaque tokens, and maps multi-generation conflicts', async () => {
+		const SUCC_TOKEN = '2026-12-16T22:01:02.654321+00:00';
+		const unconfirmed = (await handleUndoReceiptAction(
+			makePostEvent({
+				id: '20',
+				expected_updated_at: TOKEN,
+				successor_id: '21',
+				successor_expected_updated_at: SUCC_TOKEN
+			}),
+			20
+		)) as any;
+		expect(unconfirmed.status).toBe(400);
+		expect(mockUndoAuthorizationReceipt).not.toHaveBeenCalled();
+
+		mockUndoAuthorizationReceipt.mockResolvedValue({
+			data: null,
+			error: {
+				code: 'P0001',
+				hint: 'conflict',
+				details: 'successor_has_successor',
+				message: 'multi-gen'
+			}
+		});
+		const blocked = (await handleUndoReceiptAction(
+			makePostEvent({
+				id: '20',
+				expected_updated_at: TOKEN,
+				successor_id: '21',
+				successor_expected_updated_at: SUCC_TOKEN,
+				confirm_undo: 'true'
+			}),
+			20
+		)) as any;
+		expect(blocked.status).toBe(409);
+		expect(blocked.data.code).toBe('successor_has_successor');
+		expect(blocked.data.error).toContain('Reverse the later renewal receipt');
+
+		mockUndoAuthorizationReceipt.mockResolvedValue({ data: 20, error: null });
+		const ok = (await handleUndoReceiptAction(
+			makePostEvent({
+				id: '20',
+				expected_updated_at: TOKEN,
+				successor_id: '21',
+				successor_expected_updated_at: SUCC_TOKEN,
+				confirm_undo: 'true'
+			}),
+			20
+		)) as any;
+		expect(ok).toMatchObject({
+			success: true,
+			action: 'undoReceipt',
+			authorizationId: 20,
+			removedSuccessorId: 21
+		});
+		expect(mockUndoAuthorizationReceipt).toHaveBeenCalledWith(
+			{ marker: 'sb' },
+			{
+				id: 20,
+				expectedUpdatedAt: TOKEN,
+				successorId: 21,
+				successorExpectedUpdatedAt: SUCC_TOKEN
+			},
+			expect.anything()
+		);
 	});
 });

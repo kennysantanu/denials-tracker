@@ -7,10 +7,13 @@ import type {
 	AuthorizationListItem,
 	AuthorizationMutationFields,
 	AuthorizationPageResult,
+	AuthorizationPrintItem,
+	AuthorizationPrintResult,
 	AuthorizationRenewalItem,
 	AuthorizationSearchFilters,
 	NewPatientFields,
 	PatientSelection,
+	RenewalPrintFilters,
 	RenewalWorklistFilters,
 	VersionedAuthorization
 } from '$lib/authorization/types';
@@ -325,6 +328,56 @@ export async function listRenewals(
 	const parsed = data as unknown as AuthorizationPageResult<AuthorizationRenewalItem> | null;
 	return {
 		data: parsed ?? { rows: [], total: 0 },
+		error: null
+	};
+}
+
+export async function printRenewals(
+	db: DbClient,
+	filters: RenewalPrintFilters,
+	today: string
+): Promise<{
+	data: AuthorizationPrintResult | null;
+	error: PostgrestError | null;
+	countMismatch?: boolean;
+}> {
+	const { data, error } = await db.rpc('print_authorization_renewals', {
+		p_month_start: filters.monthStart,
+		p_next_month_start: filters.nextMonthStart,
+		p_facility_id: filters.facilityId ?? null,
+		p_insurance_id: filters.insuranceId ?? null,
+		p_progress: filters.progress ?? null,
+		p_status: filters.status ?? null,
+		p_today: today,
+		p_include_earlier: filters.includeEarlier ?? true
+	});
+
+	if (error) {
+		return { data: null, error };
+	}
+
+	if (!data || typeof data !== 'object' || Array.isArray(data)) {
+		return { data: null, error: null, countMismatch: true };
+	}
+
+	const raw = data as Record<string, unknown>;
+	const rows = raw.rows;
+	const count = raw.count;
+	if (
+		!Array.isArray(rows) ||
+		typeof count !== 'number' ||
+		!Number.isSafeInteger(count) ||
+		count < 0 ||
+		rows.length !== count
+	) {
+		return { data: null, error: null, countMismatch: true };
+	}
+
+	return {
+		data: {
+			rows: rows as AuthorizationPrintItem[],
+			count
+		},
 		error: null
 	};
 }

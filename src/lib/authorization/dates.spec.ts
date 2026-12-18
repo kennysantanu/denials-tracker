@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	addCalendarDays,
+	formatYearMonthLabel,
 	isValidIsoDate,
 	isValidYearMonth,
 	monthBounds,
@@ -115,5 +116,15 @@ describe('yearMonthFromIsoDate', () => {
 	it('extracts YYYY-MM from valid ISO dates and rejects invalid dates', () => {
 		expect(yearMonthFromIsoDate('2026-12-16')).toBe('2026-12');
 		expect(() => yearMonthFromIsoDate('2026-02-29')).toThrow(RangeError);
+	});
+});
+
+describe('formatYearMonthLabel', () => {
+	it('formats calendar months without timezone shift and rejects invalid values', () => {
+		expect(formatYearMonthLabel('2026-01')).toBe('January 2026');
+		expect(formatYearMonthLabel('2026-12')).toBe('December 2026');
+		expect(formatYearMonthLabel('2027-02')).toBe('February 2027');
+		expect(() => formatYearMonthLabel('2026-13')).toThrow(RangeError);
+		expect(() => formatYearMonthLabel('2026-12-01')).toThrow(RangeError);
 	});
 });

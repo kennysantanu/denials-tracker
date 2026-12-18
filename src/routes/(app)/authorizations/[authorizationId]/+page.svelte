@@ -5,13 +5,21 @@
 	import { untrack } from 'svelte';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
-	import { canManageFacilities, canUpdateAuthorization } from '$lib/authorization/permissions';
+	import {
+		canManageFacilities,
+		canReceiveRenewal,
+		canUndoReceipt,
+		canUpdateAuthorization
+	} from '$lib/authorization/permissions';
 	import AuthorizationActions from '$lib/components/authorization/AuthorizationActions.svelte';
 	import AuthorizationForm, {
 		type AuthorizationFormErrors
 	} from '$lib/components/authorization/AuthorizationForm.svelte';
 	import AuthorizationHistory from '$lib/components/authorization/AuthorizationHistory.svelte';
 	import AuthorizationStatusBadge from '$lib/components/authorization/AuthorizationStatusBadge.svelte';
+	import ReceiveRenewalForm, {
+		type ReceiveRenewalErrors
+	} from '$lib/components/authorization/ReceiveRenewalForm.svelte';
 	import { toastError, toastSuccess } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
 
@@ -21,9 +29,12 @@
 		(page.data as { effectivePermissions?: Record<string, boolean> }).effectivePermissions ?? {}
 	);
 	let canUpdate = $derived(canUpdateAuthorization(effectivePermissions));
+	let canReceive = $derived(canReceiveRenewal(effectivePermissions));
+	let hasUndoReceiptPerm = $derived(canUndoReceipt(effectivePermissions));
 	let canManageFacs = $derived(canManageFacilities(effectivePermissions));
 
 	let isEditing = $state(false);
+	let isReceiving = $state(false);
 	let initializedForRecord = $state<string | null>(null);
 	let consumedInitialModeForId = $state<number | null>(null);
 
@@ -73,12 +84,27 @@
 
 		if (consumedInitialModeForId !== auth.id) {
 			consumedInitialModeForId = auth.id;
+			isEditing = false;
+			isReceiving = false;
 			if (
 				canUpdate &&
 				((data.initialMode === 'edit' && !auth.is_closed) ||
 					(data.initialMode === 'correct' && auth.is_closed))
 			) {
 				isEditing = true;
+			} else if (
+				canReceive &&
+				data.initialMode === 'receive' &&
+				!auth.is_closed &&
+				auth.renewal_received_at === null &&
+				auth.patient_is_active &&
+				auth.auth_number !== null &&
+				auth.qty !== null &&
+				auth.start_date !== null &&
+				auth.end_date !== null &&
+				auth.renew_on !== null
+			) {
+				isReceiving = true;
 			}
 		}
 	});
@@ -101,9 +127,70 @@
 			{}) as AuthorizationFormErrors
 	);
 
+	let serverReceiveErrors = $derived(
+		((form as { receiveForm?: { errors?: ReceiveRenewalErrors } } | null)?.receiveForm?.errors ??
+			{}) as ReceiveRenewalErrors
+	);
+	let serverReceiveFormError = $derived(
+		(form as { receiveForm?: unknown; error?: unknown } | null)?.receiveForm &&
+			typeof (form as { error?: unknown } | null)?.error === 'string'
+			? (form as { error: string }).error
+			: null
+	);
+	let serverReceiveFormCode = $derived(
+		(form as { receiveForm?: unknown; code?: unknown } | null)?.receiveForm &&
+			typeof (form as { code?: unknown } | null)?.code === 'string'
+			? (form as { code: string }).code
+			: null
+	);
+
+	let backLabel = $derived(
+		data.returnTo.startsWith('/authorizations/renewals')
+			? 'Back to Renewals'
+			: 'Back to Authorizations'
+	);
+
+	let successorItem = $derived(
+		data.authorization.successor_id !== null
+			? (data.history.find((item) => item.id === data.authorization.successor_id) ?? null)
+			: null
+	);
+
+	let successorHref = $derived(
+		data.authorization.successor_id !== null
+			? `/authorizations/${data.authorization.successor_id}${data.returnTo && data.returnTo !== '/authorizations' ? `?returnTo=${encodeURIComponent(data.returnTo)}` : ''}`
+			: null
+	);
+
+	let undoReceiptBlockedReason = $derived.by(() => {
+		const auth = data.authorization;
+		if (
+			!hasUndoReceiptPerm ||
+			!auth.is_closed ||
+			auth.renewal_received_at === null ||
+			auth.successor_id === null
+		) {
+			return null;
+		}
+		if (!auth.successor_has_activity && !auth.successor_is_closed) {
+			return null;
+		}
+		if (successorItem?.renewal_received_at) {
+			return 'Undo receipt is unavailable because the successor approval already has a later renewal receipt. Reverse the later renewal receipt on the successor first.';
+		}
+		if (successorItem?.renewal_requested_at) {
+			return 'Undo receipt is unavailable because a renewal request has been recorded on the successor approval. Undo the successor renewal request first.';
+		}
+		if (auth.successor_is_closed) {
+			return 'Undo receipt is unavailable because the successor approval is closed. Reopen the closed successor first.';
+		}
+		return 'Undo receipt is unavailable because the successor approval has later renewal activity. Reverse the later renewal activity on the successor first.';
+	});
+
 	function openEditOrCorrect() {
 		actionError = null;
 		actionConflict = false;
+		isReceiving = false;
 		corrAuthNumber = data.authorization.auth_number ?? '';
 		corrMemberId = data.authorization.member_id ?? '';
 		corrNotes = data.authorization.notes ?? '';
@@ -113,10 +200,22 @@
 		isEditing = true;
 	}
 
+	function openReceiveRenewal() {
+		actionError = null;
+		actionConflict = false;
+		isEditing = false;
+		isReceiving = true;
+	}
+
 	function cancelEdit() {
 		isEditing = false;
 		corrErrors = {};
 		corrFormError = null;
+		stripModeQueryParam();
+	}
+
+	function cancelReceive() {
+		isReceiving = false;
 		stripModeQueryParam();
 	}
 
@@ -130,17 +229,19 @@
 		actionError = null;
 		actionConflict = false;
 		isEditing = false;
+		isReceiving = false;
 	}
 
 	function handleActionError(msg: string, code?: string) {
 		actionError = msg;
-		actionConflict = code === 'stale_record';
+		actionConflict = code === 'stale_record' || code === 'stale_successor';
 	}
 
 	async function refreshRecord() {
 		actionError = null;
 		actionConflict = false;
 		isEditing = false;
+		isReceiving = false;
 		await invalidateAll();
 	}
 
@@ -172,7 +273,7 @@
 			class="inline-flex items-center gap-1.5 text-sm font-medium text-surface-600 hover:text-primary-700 hover:underline"
 		>
 			<ArrowLeft class="h-4 w-4" aria-hidden="true" />
-			<span>Back to Authorizations</span>
+			<span>{backLabel}</span>
 		</a>
 
 		{#if !data.authorization.patient_is_active}
@@ -186,8 +287,9 @@
 					<p class="font-semibold">Archived patient</p>
 					<p class="mt-0.5 text-xs text-amber-900">
 						This patient is archived. Historical authorizations remain visible and permitted
-						corrections or closure remain available, but reopening and new renewals are disabled
-						until the patient is restored in Settings.
+						corrections, closure, or reversing mistaken transitions remain available, but reopening,
+						requesting, and receiving a replacement renewal are disabled until the patient is
+						restored in Settings.
 					</p>
 				</div>
 			</div>
@@ -212,11 +314,27 @@
 				variant="detail"
 				returnTo={data.returnTo}
 				onEdit={openEditOrCorrect}
+				onReceive={openReceiveRenewal}
 				onActionSuccess={handleActionSuccess}
 				onActionError={handleActionError}
 			/>
 		</header>
 	</div>
+
+	{#if undoReceiptBlockedReason}
+		<div
+			class="flex flex-wrap items-center justify-between gap-3 rounded-base border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+			role="status"
+			data-testid="undo-receipt-blocked-notice"
+		>
+			<span>{undoReceiptBlockedReason}</span>
+			{#if successorHref}
+				<a href={successorHref} class="btn preset-tonal btn-sm whitespace-nowrap">
+					Open successor approval
+				</a>
+			{/if}
+		</div>
+	{/if}
 
 	{#if data.optionsLoadError}
 		<div
@@ -242,7 +360,21 @@
 		</div>
 	{/if}
 
-	{#if isEditing && canUpdate && !data.authorization.is_closed}
+	{#if isReceiving && canReceive && !data.authorization.is_closed && data.authorization.patient_is_active}
+		<ReceiveRenewalForm
+			predecessor={data.authorization}
+			facilities={data.facilities}
+			insurances={data.insurances}
+			facilitiesLoadFailed={data.facilitiesLoadFailed}
+			insurancesLoadFailed={data.insurancesLoadFailed}
+			action="?/receive"
+			returnTo={data.returnTo}
+			errors={serverReceiveErrors}
+			formError={serverReceiveFormError}
+			formErrorCode={serverReceiveFormCode}
+			onCancel={cancelReceive}
+		/>
+	{:else if isEditing && canUpdate && !data.authorization.is_closed}
 		<div class="space-y-3" data-testid="open-edit-section">
 			<h2 class="text-lg font-semibold text-surface-900">Edit authorization</h2>
 			<AuthorizationForm

@@ -1314,6 +1314,19 @@ export type Database = {
 				};
 				Returns: Json;
 			};
+			print_authorization_renewals: {
+				Args: {
+					p_month_start: string;
+					p_next_month_start: string;
+					p_facility_id?: number | null;
+					p_insurance_id?: number | null;
+					p_progress?: string | null;
+					p_status?: string | null;
+					p_today: string;
+					p_include_earlier?: boolean;
+				};
+				Returns: Json;
+			};
 			receive_authorization_renewal: {
 				Args: {
 					p_id: number;

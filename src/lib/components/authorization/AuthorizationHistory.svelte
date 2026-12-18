@@ -23,6 +23,29 @@
 			: null
 	);
 
+	let successor = $derived(
+		current.successor_id !== null
+			? (history.find((item) => item.id === current.successor_id) ?? null)
+			: null
+	);
+
+	let successorStatusHint = $derived.by(() => {
+		if (current.successor_id === null) return '';
+		if (successor?.renewal_received_at) {
+			return 'Later renewal received on this successor';
+		}
+		if (successor?.renewal_requested_at) {
+			return 'Renewal requested on this successor';
+		}
+		if (current.successor_has_activity) {
+			return 'Has later renewal activity';
+		}
+		if (current.successor_is_closed) {
+			return 'Closed successor';
+		}
+		return 'Active renewal period';
+	});
+
 	function itemHref(id: number): string {
 		if (returnTo && returnTo !== '/authorizations') {
 			return `/authorizations/${id}?returnTo=${encodeURIComponent(returnTo)}`;
@@ -96,8 +119,13 @@
 						<ArrowRight class="h-4 w-4 shrink-0" aria-hidden="true" />
 					</a>
 					<p class="text-xs text-surface-600">
-						{current.successor_is_closed ? 'Closed successor' : 'Active renewal period'}
+						{successorStatusHint}
 					</p>
+					{#if successor}
+						<p class="text-xs text-surface-500">
+							{formatValidity(successor.start_date, successor.end_date)}
+						</p>
+					{/if}
 				</div>
 			{/if}
 		</div>

@@ -8,7 +8,11 @@ import {
 	createAuthorizationSchema,
 	deleteAuthorizationSchema,
 	patientLookupSchema,
+	receiveRenewalSchema,
+	requestRenewalSchema,
 	setAuthorizationClosedSchema,
+	undoReceiptSchema,
+	undoRequestSchema,
 	updateAuthorizationSchema
 } from '$lib/schemas/authorization';
 import {
@@ -26,7 +30,11 @@ import {
 	deleteAuthorization,
 	getAuthorization,
 	mapAuthorizationRpcError,
+	receiveAuthorizationRenewal,
+	requestAuthorizationRenewal,
 	setAuthorizationClosed,
+	undoAuthorizationReceipt,
+	undoAuthorizationRequest,
 	updateAuthorization
 } from '$lib/server/db/authorizations';
 import { searchPatientOptions } from '$lib/server/db/patients';
@@ -567,5 +575,234 @@ export async function handleDeleteAuthorizationAction(
 	return {
 		success: true,
 		message: 'Authorization deleted.'
+	};
+}
+
+export async function handleRequestRenewalAction(event: RequestEvent, routeAuthId?: number) {
+	const formData = await event.request.formData();
+	const raw = formDataToRecord(formData);
+	const resolvedId = routeAuthId ?? parsePositiveId(raw.id);
+
+	const user = await requireAuthorizationAccess(event, 'request', resolvedId);
+
+	const parsed = requestRenewalSchema.safeParse({
+		...raw,
+		id: routeAuthId ?? raw.id
+	});
+
+	if (!parsed.success) {
+		const issue = parsed.error.issues[0];
+		return fail(400, {
+			error: issue?.message ?? 'Invalid renewal request.',
+			code: 'validation_error'
+		});
+	}
+
+	const auditContext = await resolveAuthorizationAuditContext(event, user.id);
+	const { error } = await requestAuthorizationRenewal(
+		event.locals.supabase,
+		{
+			id: parsed.data.id,
+			expectedUpdatedAt: parsed.data.expected_updated_at
+		},
+		auditContext
+	);
+
+	if (error) {
+		const mapped = mapAuthorizationRpcError(error);
+		return fail(mapped.status, {
+			error: mapped.message,
+			code: mapped.code
+		});
+	}
+
+	return {
+		success: true,
+		action: 'request' as const,
+		authorizationId: parsed.data.id,
+		message: 'Renewal marked as requested.'
+	};
+}
+
+export async function handleUndoRequestAction(event: RequestEvent, routeAuthId?: number) {
+	const formData = await event.request.formData();
+	const raw = formDataToRecord(formData);
+	const resolvedId = routeAuthId ?? parsePositiveId(raw.id);
+
+	const user = await requireAuthorizationAccess(event, 'undoRequest', resolvedId);
+
+	const parsed = undoRequestSchema.safeParse({
+		...raw,
+		id: routeAuthId ?? raw.id
+	});
+
+	if (!parsed.success) {
+		const issue = parsed.error.issues[0];
+		return fail(400, {
+			error: issue?.message ?? 'Invalid undo request.',
+			code: 'validation_error'
+		});
+	}
+
+	const auditContext = await resolveAuthorizationAuditContext(event, user.id);
+	const { error } = await undoAuthorizationRequest(
+		event.locals.supabase,
+		{
+			id: parsed.data.id,
+			expectedUpdatedAt: parsed.data.expected_updated_at
+		},
+		auditContext
+	);
+
+	if (error) {
+		const mapped = mapAuthorizationRpcError(error);
+		return fail(mapped.status, {
+			error: mapped.message,
+			code: mapped.code
+		});
+	}
+
+	return {
+		success: true,
+		action: 'undoRequest' as const,
+		authorizationId: parsed.data.id,
+		message: 'Renewal request undone.'
+	};
+}
+
+export async function handleReceiveRenewalAction(
+	event: RequestEvent,
+	options: { routeAuthId?: number; redirectOnSuccess?: boolean } = {}
+) {
+	const formData = await event.request.formData();
+	const raw = formDataToRecord(formData);
+	const rawReturnTo = typeof raw.return_to === 'string' ? raw.return_to : undefined;
+	delete raw.return_to;
+
+	const resolvedId = options.routeAuthId ?? parsePositiveId(raw.id);
+	const user = await requireAuthorizationAccess(event, 'receive', resolvedId);
+
+	if (options.routeAuthId !== undefined && !('id' in raw)) {
+		raw.id = String(options.routeAuthId);
+	}
+
+	const form = formData.has('__superform_json')
+		? await superValidate(formData, zod(receiveRenewalSchema))
+		: await superValidate(raw, zod(receiveRenewalSchema));
+
+	if (!form.valid) {
+		return fail(400, {
+			receiveForm: form,
+			error: firstFormError(form.errors, 'Please review the highlighted renewal fields.'),
+			code: 'validation_error'
+		});
+	}
+
+	if (options.routeAuthId !== undefined && form.data.id !== options.routeAuthId) {
+		return fail(400, {
+			receiveForm: form,
+			error: 'Authorization ID mismatch.',
+			code: 'validation_error'
+		});
+	}
+
+	const auditContext = await resolveAuthorizationAuditContext(event, user.id);
+	const { data: successorId, error } = await receiveAuthorizationRenewal(
+		event.locals.supabase,
+		{
+			id: form.data.id,
+			expectedUpdatedAt: form.data.expected_updated_at,
+			fields: toMutationFields(form.data)
+		},
+		auditContext
+	);
+
+	if (error || !successorId) {
+		const mapped = error
+			? mapAuthorizationRpcError(error)
+			: {
+					status: 500 as const,
+					code: 'database_error',
+					message: 'An unexpected error occurred while receiving the renewal.'
+				};
+
+		if (mapped.field && UPDATE_FIELDS.has(mapped.field)) {
+			setError(form, mapped.field as keyof typeof form.data, mapped.message);
+		}
+
+		return fail(mapped.status, {
+			receiveForm: form,
+			error: mapped.message,
+			code: mapped.code
+		});
+	}
+
+	if (options.redirectOnSuccess) {
+		const safeReturnTo = sanitizeReturnTo(rawReturnTo);
+		const target =
+			safeReturnTo !== '/authorizations'
+				? `/authorizations/${successorId}?returnTo=${encodeURIComponent(safeReturnTo)}`
+				: `/authorizations/${successorId}`;
+		redirect(303, target);
+	}
+
+	return {
+		receiveForm: form,
+		success: true,
+		action: 'receive' as const,
+		predecessorId: form.data.id,
+		successorId,
+		successorAuthNumber: form.data.auth_number,
+		message: 'Renewal received and new authorization created.'
+	};
+}
+
+export async function handleUndoReceiptAction(event: RequestEvent, routeAuthId?: number) {
+	const formData = await event.request.formData();
+	const raw = formDataToRecord(formData);
+	const resolvedId = routeAuthId ?? parsePositiveId(raw.id);
+
+	const user = await requireAuthorizationAccess(event, 'undoReceipt', resolvedId);
+
+	const parsed = undoReceiptSchema.safeParse({
+		...raw,
+		id: routeAuthId ?? raw.id,
+		confirm_undo: parseCheckboxBoolean(raw.confirm_undo)
+	});
+
+	if (!parsed.success) {
+		const issue = parsed.error.issues[0];
+		return fail(400, {
+			error: issue?.message ?? 'Invalid undo receipt request.',
+			code: 'validation_error'
+		});
+	}
+
+	const auditContext = await resolveAuthorizationAuditContext(event, user.id);
+	const { error } = await undoAuthorizationReceipt(
+		event.locals.supabase,
+		{
+			id: parsed.data.id,
+			expectedUpdatedAt: parsed.data.expected_updated_at,
+			successorId: parsed.data.successor_id,
+			successorExpectedUpdatedAt: parsed.data.successor_expected_updated_at
+		},
+		auditContext
+	);
+
+	if (error) {
+		const mapped = mapAuthorizationRpcError(error);
+		return fail(mapped.status, {
+			error: mapped.message,
+			code: mapped.code
+		});
+	}
+
+	return {
+		success: true,
+		action: 'undoReceipt' as const,
+		authorizationId: parsed.data.id,
+		removedSuccessorId: parsed.data.successor_id,
+		message: 'Renewal receipt undone. Predecessor reopened.'
 	};
 }

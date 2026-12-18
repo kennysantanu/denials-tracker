@@ -12,6 +12,7 @@ import {
 	listAuthorizations,
 	listRenewals,
 	mapAuthorizationRpcError,
+	printRenewals,
 	receiveAuthorizationRenewal,
 	requestAuthorizationRenewal,
 	setAuthorizationClosed,
@@ -31,6 +32,7 @@ const AUTHORIZATION_RPC_SIGNATURES = [
 	'public.search_authorizations(text, bigint, bigint, bigint, text, text, text, date, date, date, integer, integer, text, text)',
 	'public.get_authorization_detail(bigint, date)',
 	'public.list_authorization_renewals(date, date, bigint, bigint, text, text, date, boolean, integer, integer)',
+	'public.print_authorization_renewals(date, date, bigint, bigint, text, text, date, boolean)',
 	'public.create_authorization(bigint, jsonb, jsonb, text, text)',
 	'public.update_authorization(bigint, timestamptz, jsonb, text, text)',
 	'public.set_authorization_closed(bigint, timestamptz, boolean, text, text)',
@@ -116,14 +118,15 @@ async function deletePatientAuthorizationsLeafFirst(
 	dbAdmin: SupabaseClient<Database>,
 	patientId: number
 ) {
-	const { data: rows, error } = await dbAdmin
-		.from('authorizations')
-		.select('id, renewed_from_id')
-		.eq('patient_id', patientId);
-	if (error) throw error;
+	while (true) {
+		const { data: rows, error } = await dbAdmin
+			.from('authorizations')
+			.select('id, renewed_from_id')
+			.eq('patient_id', patientId);
+		if (error) throw error;
+		if (!rows || rows.length === 0) break;
 
-	const remaining = new Map((rows ?? []).map((r) => [r.id, r.renewed_from_id]));
-	while (remaining.size > 0) {
+		const remaining = new Map(rows.map((r) => [r.id, r.renewed_from_id]));
 		const referenced = new Set<number>();
 		for (const predId of remaining.values()) {
 			if (predId !== null && remaining.has(predId)) {
@@ -134,9 +137,13 @@ async function deletePatientAuthorizationsLeafFirst(
 		if (leaves.length === 0) {
 			throw new Error(`Cycle resolving authorization cleanup for patient ${patientId}`);
 		}
-		const { error: delErr } = await dbAdmin.from('authorizations').delete().in('id', leaves);
-		if (delErr) throw delErr;
-		for (const id of leaves) remaining.delete(id);
+		for (let i = 0; i < leaves.length; i += 200) {
+			const { error: delErr } = await dbAdmin
+				.from('authorizations')
+				.delete()
+				.in('id', leaves.slice(i, i + 200));
+			if (delErr) throw delErr;
+		}
 	}
 }
 
@@ -1832,6 +1839,201 @@ test('audit write_event failure after writes rolls back patient and authorizatio
 			 WHERE stream = 'audit' AND event_key = 'create|dialysis_authorization';`
 		);
 		expect(restoredRequiredKeys).toBe('');
+	} finally {
+		await cleanupTracker(dbAdmin, tracker);
+	}
+});
+
+test('print_authorization_renewals enforces privileges, minimal projection, empty result, filter parity, and returns 1001+ rows in one aggregate', async ({
+	dbAdmin
+}) => {
+	const tracker = createTracker();
+	const adminDb = await userClient('admin');
+
+	try {
+		const { tag, patient, facility, insurance } = await createFixtures(dbAdmin, tracker);
+		const viewer = await createUserWithPermissions(dbAdmin, tracker, [
+			'authorization.read',
+			'patient.read',
+			'insurance.read'
+		]);
+		const missingInsuranceRead = await createUserWithPermissions(dbAdmin, tracker, [
+			'authorization.read',
+			'patient.read'
+		]);
+
+		// Missing read grant is denied with 42501 forbidden
+		const deniedRes = await printRenewals(
+			missingInsuranceRead.client,
+			{
+				monthStart: '2026-12-01',
+				nextMonthStart: '2027-01-01',
+				facilityId: facility.id,
+				includeEarlier: true
+			},
+			TODAY
+		);
+		expect(deniedRes.error?.code).toBe('42501');
+
+		// Empty result returns empty array and zero count
+		const emptyRes = await printRenewals(
+			viewer.client,
+			{
+				monthStart: '2026-12-01',
+				nextMonthStart: '2027-01-01',
+				facilityId: facility.id,
+				includeEarlier: true
+			},
+			TODAY
+		);
+		expect(emptyRes.error).toBeNull();
+		expect(emptyRes.data).toEqual({ rows: [], count: 0 });
+
+		// Create 1,001 eligible authorizations for the isolated facility to exceed PostgREST max_rows=1000
+		const batchRows = Array.from({ length: 1001 }, (_, idx) => ({
+			patient_id: patient.id,
+			facility_id: facility.id,
+			insurance_id: insurance.id,
+			auth_number: `00${String(idx + 1).padStart(4, '0')}-${tag}`,
+			member_id: `SECRET-MEM-${idx}`,
+			qty: 36,
+			start_date: '2026-11-01',
+			end_date: '2026-12-31',
+			renew_on: idx === 0 ? '2026-11-20' : '2026-12-18',
+			request_method: 'Fax',
+			notes: `Sensitive note ${idx}`,
+			is_closed: false
+		}));
+
+		for (let i = 0; i < batchRows.length; i += 250) {
+			const insertRes = await dbAdmin.from('authorizations').insert(batchRows.slice(i, i + 250));
+			if (insertRes.error) throw insertRes.error;
+		}
+
+		// Also insert a pending record and a closed record that must be excluded
+		const excludedRes = await dbAdmin.from('authorizations').insert([
+			{
+				patient_id: patient.id,
+				facility_id: facility.id,
+				insurance_id: insurance.id,
+				auth_number: null,
+				qty: 12,
+				start_date: '2026-11-01',
+				end_date: '2026-12-31',
+				renew_on: '2026-12-10',
+				is_closed: false
+			},
+			{
+				patient_id: patient.id,
+				facility_id: facility.id,
+				insurance_id: insurance.id,
+				auth_number: `CLOSED-${tag}`,
+				qty: 12,
+				start_date: '2026-11-01',
+				end_date: '2026-12-31',
+				renew_on: '2026-12-10',
+				is_closed: true
+			}
+		]);
+		if (excludedRes.error) throw excludedRes.error;
+
+		// Complete print returns all 1,001 matching rows with matching count
+		const fullPrint = await printRenewals(
+			viewer.client,
+			{
+				monthStart: '2026-12-01',
+				nextMonthStart: '2027-01-01',
+				facilityId: facility.id,
+				insuranceId: insurance.id,
+				includeEarlier: true
+			},
+			TODAY
+		);
+		expect(fullPrint.error).toBeNull();
+		expect(fullPrint.countMismatch).toBeUndefined();
+		expect(fullPrint.data?.count).toBe(1001);
+		expect(fullPrint.data?.rows).toHaveLength(1001);
+
+		// First row is the overdue Nov 20 row (section 0 before Dec 18 rows)
+		const first = fullPrint.data!.rows[0] as unknown as Record<string, unknown>;
+		expect(first.renew_on).toBe('2026-11-20');
+		expect(first.is_overdue).toBe(true);
+		expect(first.auth_number).toBe(`000001-${tag}`);
+
+		// Minimal print projection excludes DOB, member_id, notes, request_method, and admin metadata
+		for (const forbiddenKey of [
+			'date_of_birth',
+			'patient_date_of_birth',
+			'member_id',
+			'notes',
+			'request_method',
+			'created_at',
+			'updated_at',
+			'deleted_at',
+			'renewal_requested_at',
+			'renewal_received_at',
+			'renewed_from_id'
+		]) {
+			expect(first).not.toHaveProperty(forbiddenKey);
+		}
+
+		// Collect every ID from listRenewals across pages and verify exact ID parity with printRenewals
+		const allFullListIds: number[] = [];
+		for (let page = 1; page <= 11; page++) {
+			const pageRes = await listRenewals(
+				viewer.client,
+				{
+					monthStart: '2026-12-01',
+					nextMonthStart: '2027-01-01',
+					facilityId: facility.id,
+					insuranceId: insurance.id,
+					includeEarlier: true,
+					page,
+					pageSize: 100
+				},
+				TODAY
+			);
+			expect(pageRes.error).toBeNull();
+			expect(pageRes.data?.total).toBe(1001);
+			allFullListIds.push(...(pageRes.data?.rows.map((r) => r.id) ?? []));
+		}
+		const fullPrintIds = fullPrint.data!.rows.map((r) => r.id).sort((a, b) => a - b);
+		expect(allFullListIds.sort((a, b) => a - b)).toEqual(fullPrintIds);
+
+		// Excluding earlier drops the 1 Nov row -> 1,000 rows with exact ID parity against listRenewals
+		const monthOnlyPrint = await printRenewals(
+			adminDb,
+			{
+				monthStart: '2026-12-01',
+				nextMonthStart: '2027-01-01',
+				facilityId: facility.id,
+				includeEarlier: false
+			},
+			TODAY
+		);
+		expect(monthOnlyPrint.error).toBeNull();
+		expect(monthOnlyPrint.data?.count).toBe(1000);
+
+		const allMonthOnlyListIds: number[] = [];
+		for (let page = 1; page <= 10; page++) {
+			const pageRes = await listRenewals(
+				adminDb,
+				{
+					monthStart: '2026-12-01',
+					nextMonthStart: '2027-01-01',
+					facilityId: facility.id,
+					includeEarlier: false,
+					page,
+					pageSize: 100
+				},
+				TODAY
+			);
+			expect(pageRes.error).toBeNull();
+			expect(pageRes.data?.total).toBe(1000);
+			allMonthOnlyListIds.push(...(pageRes.data?.rows.map((r) => r.id) ?? []));
+		}
+		const monthOnlyPrintIds = monthOnlyPrint.data!.rows.map((r) => r.id).sort((a, b) => a - b);
+		expect(allMonthOnlyListIds.sort((a, b) => a - b)).toEqual(monthOnlyPrintIds);
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
 	}
