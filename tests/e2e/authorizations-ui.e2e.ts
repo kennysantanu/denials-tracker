@@ -1134,6 +1134,11 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			const futureEnd = addCalendarDays(today, 90);
 			const futureRenew = addCalendarDays(today, 75);
 			const overdueRenew = addCalendarDays(today, -5);
+			const facilityName = `Compact Regional Comprehensive Outpatient Dialysis Facility ${suffix}`;
+			const insuranceName = `Compact Blue Cross Blue Shield Advantage Medicare Supplement ${suffix}`;
+			const futureFirstName = 'FutureOne Alexandra Elizabeth Catherine Josephine';
+			const futurePatientName = `Compact_${suffix}, ${futureFirstName}`;
+			const futureAuthNumber = `00042-${'AB'.repeat(40)}-${suffix}`;
 
 			const editor = await createUserWithPermissions(dbAdmin, tracker, [
 				'patient.read',
@@ -1144,17 +1149,13 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				'authorization.delete'
 			]);
 
-			const fac = await dbAdmin
-				.from('facilities')
-				.insert({ name: `Compact Fac ${suffix}` })
-				.select()
-				.single();
+			const fac = await dbAdmin.from('facilities').insert({ name: facilityName }).select().single();
 			if (fac.error) throw fac.error;
 			tracker.facilityIds.push(fac.data.id);
 
 			const ins = await dbAdmin
 				.from('insurances')
-				.insert({ name: `Compact Ins ${suffix}` })
+				.insert({ name: insuranceName })
 				.select()
 				.single();
 			if (ins.error) throw ins.error;
@@ -1176,7 +1177,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			}
 
 			// 1. Future-start active authorization
-			const futurePatientId = await makePatient('FutureOne');
+			const futurePatientId = await makePatient(futureFirstName);
 			const futureRes = await createAuthorization(
 				editor.client,
 				{
@@ -1184,7 +1185,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 					fields: {
 						facility_id: fac.data.id,
 						insurance_id: ins.data.id,
-						auth_number: `FUT-${suffix}`,
+						auth_number: futureAuthNumber,
 						member_id: `HIDE-MEM-FUT-${suffix}`,
 						qty: 36,
 						start_date: futureStart,
@@ -1364,8 +1365,72 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await expect(futureRow.getByTestId('future-start-text')).toHaveText(
 				`Starts ${formatDate(futureStart)}`
 			);
-			await expect(futureRow.locator('td').nth(1)).toHaveText(`Compact Fac ${suffix}`);
-			await expect(futureRow.locator('td').nth(2)).toHaveText(`Compact Ins ${suffix}`);
+			await expect(futureRow.locator('td').nth(1)).toHaveText(facilityName);
+			await expect(futureRow.locator('td').nth(2)).toHaveText(insuranceName);
+
+			const copyButtonName = `Copy auth number ${futureAuthNumber}`;
+			const desktopCopy = futureRow.getByRole('button', { name: copyButtonName, exact: true });
+			await expect(desktopCopy).toHaveAttribute('title', `${futureAuthNumber} — click to copy`);
+			const patient = futureRow.getByRole('link', { name: futurePatientName, exact: true });
+			const facility = futureRow.getByText(facilityName, { exact: true });
+			const insurance = futureRow.getByText(insuranceName, { exact: true });
+			await expect(patient).toHaveAttribute('title', futurePatientName);
+			await expect(facility).toHaveAttribute('title', facilityName);
+			await expect(insurance).toHaveAttribute('title', insuranceName);
+			for (const value of [patient, facility, insurance, desktopCopy.getByText(futureAuthNumber)]) {
+				await expect(value).toBeVisible();
+				await expect(value).toHaveCSS('text-overflow', 'ellipsis');
+				await expect(value).toHaveCSS('white-space', 'nowrap');
+				await expect(value).toHaveCSS('overflow', 'hidden');
+				expect(await value.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(
+					true
+				);
+			}
+
+			await page.evaluate(() => {
+				document.execCommand = (command) => {
+					const active = document.activeElement;
+					if (command !== 'copy' || !(active instanceof HTMLTextAreaElement)) return false;
+					document.body.dataset.copiedAuthNumber = active.value.slice(
+						active.selectionStart,
+						active.selectionEnd
+					);
+					return true;
+				};
+			});
+			await desktopCopy.click();
+			await expect(page.locator('body')).toHaveAttribute(
+				'data-copied-auth-number',
+				futureAuthNumber
+			);
+			const copiedToast = page.getByText('Auth number copied', { exact: true });
+			await expect(copiedToast).toBeVisible();
+			await page.getByRole('button', { name: 'Dismiss', exact: true }).click();
+			await expect(copiedToast).toBeHidden();
+
+			await page.setViewportSize({ width: 390, height: 844 });
+			const futureCard = page.locator(`article[data-authorization-card-id="${futureId}"]`);
+			const mobileCopy = futureCard.getByRole('button', { name: copyButtonName, exact: true });
+			const mobileNumber = mobileCopy.getByText(futureAuthNumber, { exact: true });
+			await expect(mobileNumber).toBeVisible();
+			expect(
+				await mobileNumber.evaluate((element) => {
+					const text = document.createRange();
+					text.selectNodeContents(element);
+					return text.getClientRects().length;
+				})
+			).toBeGreaterThan(1);
+			await page.evaluate(() => {
+				delete document.body.dataset.copiedAuthNumber;
+			});
+			await mobileCopy.click();
+			await expect(page.locator('body')).toHaveAttribute(
+				'data-copied-auth-number',
+				futureAuthNumber
+			);
+			await expect(copiedToast).toBeVisible();
+			await page.getByRole('button', { name: 'Dismiss', exact: true }).click();
+			await page.setViewportSize({ width: 1440, height: 900 });
 
 			const requestedRow = page.locator(`tbody tr[data-authorization-id="${reqCreate.data}"]`);
 			await expect(requestedRow.getByTestId('authorization-status-badge')).toHaveText('Requested');
@@ -1378,6 +1443,9 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await expect(pendingRow.getByTestId('authorization-status-badge')).toHaveText(
 				'Pending approval'
 			);
+			const pendingAuthNumber = pendingRow.getByRole('cell').nth(3);
+			await expect(pendingAuthNumber).toHaveText('—');
+			await expect(pendingAuthNumber.getByRole('button')).toHaveCount(0);
 
 			const closedTr = page.locator(`tbody tr[data-authorization-id="${closedCreate.data}"]`);
 			await expect(closedTr.getByTestId('authorization-status-badge')).toHaveText('Closed');
@@ -1425,7 +1493,6 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 
 			// Mobile cards omit Member ID, keep single badge + future-start text, and open kebab menu
 			await page.setViewportSize({ width: 390, height: 844 });
-			const futureCard = page.locator(`article[data-authorization-card-id="${futureId}"]`);
 			await expect(futureCard).toBeVisible();
 			await expect(futureCard).not.toContainText('Member ID');
 			await expect(futureCard).not.toContainText('HIDE-MEM-');

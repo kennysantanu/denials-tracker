@@ -1,8 +1,9 @@
 import { page } from 'vitest/browser';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import '../../../routes/layout.css';
 import type { AuthorizationListItem } from '$lib/authorization/types';
+import { toastSuccess } from '$lib/toast';
 import AuthorizationTable from './AuthorizationTable.svelte';
 
 vi.mock('$app/forms', () => ({
@@ -100,6 +101,59 @@ const sampleRows: AuthorizationListItem[] = [
 ];
 
 describe('AuthorizationTable.svelte', () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it('bounds and ellipsizes long values, preserves full titles, and copies the full auth number', async () => {
+		const row = {
+			...sampleRows[0],
+			patient_first_name: 'Jane Alexandra Elizabeth Catherine Josephine',
+			auth_number: `0042-${'AB'.repeat(32)}`
+		};
+		const patientName = `${row.patient_last_name}, ${row.patient_first_name}`;
+		const { container } = render(AuthorizationTable, { authorizations: [row, sampleRows[1]] });
+
+		const patientLink = page.getByRole('link', { name: patientName, exact: true });
+		await expect.element(patientLink).toHaveAttribute('href', '/authorizations/1');
+		for (const [locator, value, width] of [
+			[patientLink, patientName, 'max-w-[11rem]'],
+			[page.getByText(row.facility_name, { exact: true }), row.facility_name, 'max-w-[10rem]'],
+			[page.getByText(row.insurance_name, { exact: true }), row.insurance_name, 'max-w-[10rem]']
+		] as const) {
+			await expect.element(locator).toHaveAttribute('title', value);
+			await expect.element(locator).toHaveClass('truncate', width);
+			const element = locator.element();
+			expect(getComputedStyle(element).textOverflow).toBe('ellipsis');
+			expect(getComputedStyle(element).whiteSpace).toBe('nowrap');
+			expect(element.scrollWidth).toBeGreaterThan(element.clientWidth);
+		}
+
+		const button = page.getByRole('button', {
+			name: `Copy auth number ${row.auth_number}`,
+			exact: true
+		});
+		await expect.element(button).toHaveAttribute('title', `${row.auth_number} — click to copy`);
+		const text = button.getByText(row.auth_number, { exact: true });
+		await expect.element(text).toHaveClass('truncate');
+		expect(text.element().scrollWidth).toBeGreaterThan(text.element().clientWidth);
+		expect(button.element().parentElement?.classList.contains('max-w-[10rem]')).toBe(true);
+		expect(
+			container
+				.querySelector<HTMLTableRowElement>('tr[data-authorization-id="2"]')
+				?.cells[3].textContent?.trim()
+		).toBe('—');
+
+		let copied = '';
+		vi.spyOn(document, 'execCommand').mockImplementation(() => {
+			const active = document.activeElement;
+			if (!(active instanceof HTMLTextAreaElement)) return false;
+			copied = active.value.slice(active.selectionStart, active.selectionEnd);
+			return true;
+		});
+		await button.click();
+		expect(copied).toBe(row.auth_number);
+		expect(toastSuccess).toHaveBeenCalledWith('Auth number copied');
+	});
+
 	it('announces the active sort and requests the opposite or a new ascending sort', async () => {
 		const onSort = vi.fn();
 		render(AuthorizationTable, { authorizations: sampleRows, sort: 'patient', dir: 'asc', onSort });

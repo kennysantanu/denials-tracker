@@ -9,6 +9,7 @@
 		type AuthorizationSortKey
 	} from '$lib/authorization/types';
 	import { formatDate } from '$lib/utils';
+	import AuthNumberCopy from './AuthNumberCopy.svelte';
 	import AuthorizationActions from './AuthorizationActions.svelte';
 	import AuthorizationStatusBadge from './AuthorizationStatusBadge.svelte';
 
@@ -72,11 +73,16 @@
 			</thead>
 			<tbody class="divide-y divide-surface-100">
 				{#each authorizations as auth (auth.id)}
+					{@const patientName = `${auth.patient_last_name}, ${auth.patient_first_name}`}
 					<tr class="hover:bg-surface-50/70" data-authorization-id={auth.id}>
 						<td class="px-3 py-2 align-middle">
 							<div class="flex flex-col gap-0.5">
-								<a href={detailHref(auth.id)} class="font-medium text-primary-700 hover:underline">
-									{auth.patient_last_name}, {auth.patient_first_name}
+								<a
+									href={detailHref(auth.id)}
+									title={patientName}
+									class="max-w-[11rem] truncate font-medium text-primary-700 hover:underline"
+								>
+									{patientName}
 								</a>
 								{#if !auth.patient_is_active}
 									<span
@@ -88,20 +94,22 @@
 							</div>
 						</td>
 
-						<td class="max-w-[180px] px-3 py-2 align-middle text-xs break-words text-surface-700">
-							{auth.facility_name}
+						<td class="px-3 py-2 align-middle text-xs text-surface-700">
+							<div class="max-w-[10rem] truncate" title={auth.facility_name}>
+								{auth.facility_name}
+							</div>
 						</td>
 
-						<td class="max-w-[180px] px-3 py-2 align-middle text-xs break-words text-surface-700">
-							{auth.insurance_name}
+						<td class="px-3 py-2 align-middle text-xs text-surface-700">
+							<div class="max-w-[10rem] truncate" title={auth.insurance_name}>
+								{auth.insurance_name}
+							</div>
 						</td>
 
-						<td class="px-3 py-2 align-middle font-mono text-xs break-all text-surface-800">
-							{#if auth.auth_number}
-								{auth.auth_number}
-							{:else}
-								<span class="font-sans text-surface-400">—</span>
-							{/if}
+						<td class="px-3 py-2 align-middle text-xs">
+							<div class="max-w-[10rem]">
+								<AuthNumberCopy value={auth.auth_number} />
+							</div>
 						</td>
 
 						<td class="px-3 py-2 align-middle text-xs text-surface-800 tabular-nums">

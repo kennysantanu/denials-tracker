@@ -62,6 +62,9 @@ describe('AuthorizationCard.svelte', () => {
 			.element(page.getByText('UnitedHealthcare Dual Complete Special Needs Plan'))
 			.toBeVisible();
 		await expect.element(page.getByText('000991')).toBeVisible();
+		const copyButton = page.getByRole('button', { name: 'Copy auth number 000991', exact: true });
+		await expect.element(copyButton).toHaveAttribute('title', '000991 — click to copy');
+		await expect.element(copyButton.getByText('000991')).toHaveClass('break-all');
 		await expect.element(page.getByText('Member ID')).not.toBeInTheDocument();
 		await expect.element(page.getByText('UHC-7712')).not.toBeInTheDocument();
 
@@ -77,6 +80,16 @@ describe('AuthorizationCard.svelte', () => {
 		await expect.element(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
 		await expect.element(page.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible();
 		await expect.element(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible();
+	});
+
+	it('shows a muted dash without a copy button when the auth number is missing', async () => {
+		render(AuthorizationCard, { authorization: { ...cardAuth, auth_number: null } });
+		await expect
+			.element(page.getByText('—', { exact: true }))
+			.toHaveClass('font-sans', 'text-surface-400');
+		await expect
+			.element(page.getByRole('button', { name: /^Copy auth number/ }))
+			.not.toBeInTheDocument();
 	});
 
 	it('renders future-start secondary text beneath the single badge', async () => {

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { AuthorizationListItem } from '$lib/authorization/types';
 	import { formatDate } from '$lib/utils';
+	import AuthNumberCopy from './AuthNumberCopy.svelte';
 	import AuthorizationActions from './AuthorizationActions.svelte';
 	import AuthorizationStatusBadge from './AuthorizationStatusBadge.svelte';
 
@@ -81,8 +82,8 @@
 
 		<div class="min-w-0">
 			<dt class="text-surface-500">Auth #</dt>
-			<dd class="font-mono break-all text-surface-800">
-				{authorization.auth_number ?? '—'}
+			<dd>
+				<AuthNumberCopy value={authorization.auth_number} truncate={false} />
 			</dd>
 		</div>
 
