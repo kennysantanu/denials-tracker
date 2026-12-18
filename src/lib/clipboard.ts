@@ -14,6 +14,8 @@ export function copyTextToClipboard(text: string): boolean {
 		textarea.value = text;
 		textarea.readOnly = true;
 		textarea.tabIndex = -1;
+		textarea.setAttribute('aria-hidden', 'true');
+		textarea.style.fontSize = '16px';
 		Object.assign(textarea.style, { position: 'fixed', top: '0', left: '-9999px', opacity: '0' });
 		document.body.append(textarea);
 		textarea.focus({ preventScroll: true });
