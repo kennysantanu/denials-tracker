@@ -377,6 +377,47 @@ function serviceClient() {
 	});
 }
 
+async function deleteSyntheticPatient(db, patientId) {
+	const { data: authRows, error: fetchError } = await db
+		.from('authorizations')
+		.select('id, renewed_from_id')
+		.eq('patient_id', patientId);
+	if (fetchError) throw fetchError;
+
+	const remaining = new Map((authRows ?? []).map((row) => [row.id, row.renewed_from_id]));
+	while (remaining.size > 0) {
+		const referencedPredecessors = new Set();
+		for (const predId of remaining.values()) {
+			if (predId !== null && remaining.has(predId)) {
+				referencedPredecessors.add(predId);
+			}
+		}
+
+		const leafIds = [];
+		for (const id of remaining.keys()) {
+			if (!referencedPredecessors.has(id)) {
+				leafIds.push(id);
+			}
+		}
+
+		if (leafIds.length === 0) {
+			throw new Error(
+				`Cannot resolve authorization deletion order for synthetic patient ${patientId}`
+			);
+		}
+
+		const { error: deleteAuthError } = await db.from('authorizations').delete().in('id', leafIds);
+		if (deleteAuthError) throw deleteAuthError;
+
+		for (const id of leafIds) {
+			remaining.delete(id);
+		}
+	}
+
+	const { error: deletePatientError } = await db.from('patients').delete().eq('id', patientId);
+	if (deletePatientError) throw deletePatientError;
+}
+
 async function driveSignInSignOut(page, outDir) {
 	await page.goto(`${APP_URL}/signin`);
 	await captureProof(page, outDir, '01-signin');
@@ -423,7 +464,7 @@ async function driveCreatePatient(page, outDir) {
 		.maybeSingle();
 	if (error) throw error;
 	if (!data) throw new Error('Patient row missing after create');
-	await db.from('patients').delete().eq('id', data.id);
+	await deleteSyntheticPatient(db, data.id);
 	writeFileSync(
 		resolve(outDir, 'result.json'),
 		JSON.stringify({ feature: 'create-patient', ok: true, patient: data }, null, 2),
@@ -487,7 +528,7 @@ async function driveCreateUpdateDenial(page, outDir) {
 			{ mode: 0o600 }
 		);
 	} finally {
-		await db.from('patients').delete().eq('id', patient.id);
+		await deleteSyntheticPatient(db, patient.id);
 	}
 }
 
@@ -548,7 +589,7 @@ async function driveCloseDenialAsPaid(page, outDir) {
 			{ mode: 0o600 }
 		);
 	} finally {
-		await db.from('patients').delete().eq('id', patient.id);
+		await deleteSyntheticPatient(db, patient.id);
 	}
 }
 
