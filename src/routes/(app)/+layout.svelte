@@ -123,13 +123,13 @@
 
 			<!-- Center: Desktop nav -->
 			<nav
-				class="hidden h-full flex-1 items-end justify-center lg:flex"
+				class="hidden h-full flex-1 items-start justify-center pt-4 lg:flex"
 				aria-label="Main navigation"
 			>
 				<Tabs value={tabValue} navigate={() => {}}>
 					<Tabs.List class="justify-center gap-6 border-b-0 xl:gap-10">
 						{#each navItems as item (item.href)}
-							<Tabs.Trigger value={item.href} class="pb-3 text-sm whitespace-nowrap">
+							<Tabs.Trigger value={item.href} class="text-sm whitespace-nowrap">
 								{#snippet element(attrs)}
 									<!-- eslint-disable-next-line @typescript-eslint/no-explicit-any -->
 									<a href={resolve(item.href)} {...attrs as any}>{item.label}</a>
