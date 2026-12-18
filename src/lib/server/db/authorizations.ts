@@ -218,7 +218,9 @@ export async function listAuthorizations(
 		p_renew_before: filters.renewBefore ?? null,
 		p_today: today,
 		p_limit: pageSize,
-		p_offset: offset
+		p_offset: offset,
+		p_sort: filters.sort ?? null,
+		p_sort_dir: filters.dir ?? 'asc'
 	});
 
 	if (error) {

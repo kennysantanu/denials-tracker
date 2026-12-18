@@ -1358,6 +1358,8 @@ export type Database = {
 			};
 			search_authorizations: {
 				Args: {
+					p_sort?: string | null;
+					p_sort_dir?: string;
 					p_search?: string | null;
 					p_patient_id?: number | null;
 					p_facility_id?: number | null;

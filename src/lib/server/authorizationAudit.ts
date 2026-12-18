@@ -184,3 +184,71 @@ export async function logFacilityReadAudit(
 		});
 	}
 }
+
+/**
+ * Non-blocking read audit for patient lookup actions (`view|patients`).
+ * Excludes query strings and submitted PHI from audit details.
+ */
+export async function logPatientLookupAudit(
+	event: Pick<RequestEvent, 'locals' | 'request'>,
+	actorId: string | null,
+	details: AuthorizationReadAuditDetails,
+	writerClient?: SupabaseClient<Database>
+): Promise<void> {
+	const context = await resolveAuthorizationAuditContext(event, actorId);
+	const sanitizedDetails = {
+		endpoint: details.endpoint,
+		resultCount: details.resultCount
+	};
+
+	if (context.ipAddress) {
+		logAudit(
+			{
+				actorRef: context.actorId,
+				requestId: context.requestId,
+				ipAddress: context.ipAddress
+			},
+			'view',
+			'patients',
+			null,
+			sanitizedDetails
+		);
+		return;
+	}
+
+	if (!context.userAgent) {
+		console.error('[authorization-audit] Skipping patient lookup audit due to missing context', {
+			endpoint: details.endpoint
+		});
+		return;
+	}
+
+	try {
+		const client = writerClient ?? getEventWriterClient();
+		const { error } = await client.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: context.actorId,
+			p_request_id: context.requestId,
+			p_ip: null,
+			p_user_agent: context.userAgent,
+			p_payload: {
+				action: 'view',
+				resource_type: 'patients',
+				resource_id: null,
+				details: sanitizedDetails
+			}
+		});
+
+		if (error) {
+			console.error('[authorization-audit] Failed to write fallback patient lookup audit', {
+				endpoint: details.endpoint,
+				code: error.code
+			});
+		}
+	} catch (err) {
+		console.error('[authorization-audit] Failed to write fallback patient lookup audit', {
+			endpoint: details.endpoint,
+			message: err instanceof Error ? err.message : 'unknown error'
+		});
+	}
+}

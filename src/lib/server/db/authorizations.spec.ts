@@ -25,11 +25,18 @@ function makeDb(returnValue: { data: unknown; error: PostgrestError | null }) {
 }
 
 describe('authorization DB wrappers', () => {
-	it('forwards search filters, pagination, and clinic date to search_authorizations', async () => {
+	it('forwards search filters, sorting, pagination, and clinic date to search_authorizations', async () => {
 		const db = makeDb({ data: { rows: [], total: 0 }, error: null });
 		const res = await listAuthorizations(
 			db,
-			{ search: 'Doe, Jane', status: 'pending_approval', page: 2, pageSize: 50 },
+			{
+				search: 'Doe, Jane',
+				status: 'pending_approval',
+				sort: 'patient',
+				dir: 'desc',
+				page: 2,
+				pageSize: 50
+			},
 			'2026-12-16'
 		);
 
@@ -46,8 +53,19 @@ describe('authorization DB wrappers', () => {
 			p_renew_before: null,
 			p_today: '2026-12-16',
 			p_limit: 50,
-			p_offset: 50
+			p_offset: 50,
+			p_sort: 'patient',
+			p_sort_dir: 'desc'
 		});
+	});
+
+	it('uses the default SQL ordering when no sort is specified', async () => {
+		const db = makeDb({ data: { rows: [], total: 0 }, error: null });
+		await listAuthorizations(db, {}, '2026-12-16');
+		expect(db.rpc).toHaveBeenCalledWith(
+			'search_authorizations',
+			expect.objectContaining({ p_sort: null, p_sort_dir: 'asc' })
+		);
 	});
 
 	it('forwards detail, history, and renewal read calls with expected RPC names', async () => {
@@ -71,6 +89,7 @@ describe('authorization DB wrappers', () => {
 				p_today: '2026-12-16'
 			})
 		);
+		expect(historyDb.rpc.mock.calls[0][1]).not.toHaveProperty('p_sort');
 
 		const renewalsDb = makeDb({ data: { rows: [], total: 0 }, error: null });
 		await listRenewals(

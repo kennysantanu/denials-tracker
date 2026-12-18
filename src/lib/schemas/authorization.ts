@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { isValidIsoDate, isValidYearMonth } from '$lib/authorization/dates';
 import {
+	AUTHORIZATION_SORT_COLUMNS,
+	AUTHORIZATION_SORT_DIRECTIONS,
 	AUTHORIZATION_STATUSES,
 	CLOSED_FILTERS,
 	RENEWAL_PROGRESSES,
@@ -345,6 +347,16 @@ const optionalFilterEnum = <T extends readonly [string, ...string[]]>(values: T)
 
 export const authorizationFiltersSchema = z
 	.object({
+		sort: z
+			.enum(
+				AUTHORIZATION_SORT_COLUMNS.map(({ key }) => key),
+				{ message: 'Invalid sort column.' }
+			)
+			.nullable()
+			.default(null),
+		dir: z
+			.enum(AUTHORIZATION_SORT_DIRECTIONS, { message: 'Invalid sort direction.' })
+			.default('asc'),
 		search: optionalTrimmedText('Search', 200),
 		patientId: optionalPositiveSafeInt('Patient'),
 		facilityId: optionalPositiveSafeInt('Facility'),
@@ -387,3 +399,26 @@ export const renewalMonthSchema = z
 		pageSize: optionalPageSizeParam.transform((v) => v ?? 25)
 	})
 	.strict();
+
+export const patientLookupSchema = z
+	.object({
+		first_name: optionalTrimmedText('First name', 200),
+		last_name: optionalTrimmedText('Last name', 200),
+		date_of_birth: optionalIsoDate('Date of birth')
+	})
+	.strict()
+	.superRefine((data, ctx) => {
+		const first = data.first_name ?? '';
+		const last = data.last_name ?? '';
+		const hasDob = data.date_of_birth !== null;
+		const meaningful =
+			hasDob || first.length >= 2 || last.length >= 2 || (first.length >= 1 && last.length >= 1);
+
+		if (!meaningful) {
+			ctx.addIssue({
+				code: 'custom',
+				path: ['last_name'],
+				message: 'Enter at least 2 characters of a name or a date of birth to search.'
+			});
+		}
+	});

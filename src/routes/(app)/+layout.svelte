@@ -10,6 +10,7 @@
 	import Menu from '@lucide/svelte/icons/menu';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import X from '@lucide/svelte/icons/x';
+	import { hasTrackerReadAccess } from '$lib/authorization/permissions';
 	import {
 		isChatDrawerOpen,
 		toggleChatDrawer,
@@ -22,12 +23,28 @@
 	let closeButtonRef = $state<HTMLButtonElement>();
 	let userMenuOpen = $state(false);
 
-	const navItems = [
+	type TopNavHref = '/record' | '/report' | '/file' | '/authorizations' | '/setting';
+	interface TopNavItem {
+		href: TopNavHref;
+		label: string;
+		visible?: (permissions: Record<string, boolean>) => boolean;
+	}
+
+	const allNavItems: readonly TopNavItem[] = [
 		{ href: '/record', label: 'Record' },
 		{ href: '/report', label: 'Report' },
 		{ href: '/file', label: 'Files' },
+		{
+			href: '/authorizations',
+			label: 'Auths',
+			visible: (permissions) => hasTrackerReadAccess(permissions)
+		},
 		{ href: '/setting', label: 'Settings' }
-	] as const;
+	];
+
+	let navItems = $derived(
+		allNavItems.filter((item) => !item.visible || item.visible(data.effectivePermissions ?? {}))
+	);
 
 	let currentPath = $derived(page.url.pathname);
 	let userInitial = $derived((data.user?.email?.[0] ?? '?').toUpperCase());
@@ -89,9 +106,9 @@
 <div class="flex h-screen flex-col overflow-hidden bg-surface-50">
 	<!-- Top navbar -->
 	<header class="shrink-0 border-b border-surface-200 bg-white">
-		<div class="relative flex h-16 items-center justify-between px-4 lg:px-8">
+		<div class="flex h-16 items-center justify-between gap-4 px-4 lg:px-8">
 			<!-- Left: Hamburger (mobile) + Logo -->
-			<div class="flex items-center gap-3">
+			<div class="flex shrink-0 items-center gap-3">
 				<button
 					class="btn p-2 hover:preset-tonal lg:hidden"
 					onclick={() => (drawerOpen = true)}
@@ -99,15 +116,20 @@
 				>
 					<Menu class="h-6 w-6" />
 				</button>
-				<h1 class="text-2xl font-bold text-primary-500">Denials Tracker</h1>
+				<h1 class="text-xl font-bold whitespace-nowrap text-primary-500 xl:text-2xl">
+					Denials Tracker
+				</h1>
 			</div>
 
 			<!-- Center: Desktop nav -->
-			<nav class="absolute top-4 left-1/2 hidden -translate-x-1/2 lg:block">
+			<nav
+				class="hidden h-full flex-1 items-end justify-center lg:flex"
+				aria-label="Main navigation"
+			>
 				<Tabs value={tabValue} navigate={() => {}}>
-					<Tabs.List class="justify-center gap-16">
+					<Tabs.List class="justify-center gap-6 border-b-0 xl:gap-10">
 						{#each navItems as item (item.href)}
-							<Tabs.Trigger value={item.href} class="text-sm">
+							<Tabs.Trigger value={item.href} class="pb-3 text-sm whitespace-nowrap">
 								{#snippet element(attrs)}
 									<!-- eslint-disable-next-line @typescript-eslint/no-explicit-any -->
 									<a href={resolve(item.href)} {...attrs as any}>{item.label}</a>
@@ -120,7 +142,7 @@
 			</nav>
 
 			<!-- Right: User actions -->
-			<div class="flex items-center gap-2">
+			<div class="flex shrink-0 items-center gap-2">
 				{#if showAiButton}
 					<!-- Desktop-only AI Chat button -->
 					<button
@@ -145,7 +167,7 @@
 							{userInitial}
 						</div>
 						<span
-							class="text-sm text-surface-600"
+							class="max-w-44 truncate text-sm text-surface-600 xl:max-w-xs"
 							aria-label="Signed in as {data.user?.email ?? ''}"
 						>
 							{data.user?.email ?? ''}

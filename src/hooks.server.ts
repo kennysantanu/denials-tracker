@@ -111,6 +111,7 @@ const securityHeadersHandle: Handle = async ({ event, resolve }) => {
 	if (
 		path.startsWith('/dashboard') ||
 		path.startsWith('/record') ||
+		path.startsWith('/authorizations') ||
 		path.startsWith('/file') ||
 		path.startsWith('/report') ||
 		path.startsWith('/setting') ||

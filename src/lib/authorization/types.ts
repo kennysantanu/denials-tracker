@@ -37,6 +37,20 @@ export const RENEWAL_PROGRESS_LABELS: Record<RenewalProgress, string> = {
 export const CLOSED_FILTERS = ['open', 'closed', 'all'] as const;
 export type ClosedFilter = (typeof CLOSED_FILTERS)[number];
 
+export const AUTHORIZATION_SORT_COLUMNS = [
+	{ key: 'patient', label: 'Patient' },
+	{ key: 'facility', label: 'Facility' },
+	{ key: 'insurance', label: 'Insurance' },
+	{ key: 'auth_number', label: 'Auth #' },
+	{ key: 'qty', label: 'Qty' },
+	{ key: 'validity', label: 'Validity' },
+	{ key: 'renew_on', label: 'Renew on' },
+	{ key: 'status', label: 'Status' }
+] as const;
+export type AuthorizationSortKey = (typeof AUTHORIZATION_SORT_COLUMNS)[number]['key'];
+export const AUTHORIZATION_SORT_DIRECTIONS = ['asc', 'desc'] as const;
+export type AuthorizationSortDirection = (typeof AUTHORIZATION_SORT_DIRECTIONS)[number];
+
 export type PatientSelection =
 	| {
 			mode: 'existing';
@@ -152,6 +166,8 @@ export interface AuthorizationCorrectionFields {
 }
 
 export interface AuthorizationSearchFilters {
+	sort?: AuthorizationSortKey | null;
+	dir?: AuthorizationSortDirection;
 	search?: string | null;
 	patientId?: number | null;
 	facilityId?: number | null;

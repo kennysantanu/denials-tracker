@@ -345,6 +345,8 @@ describe('authorizationFiltersSchema and renewalMonthSchema', () => {
 	it('applies defaults and supports pending_approval filter', () => {
 		const defaults = authorizationFiltersSchema.parse({});
 		expect(defaults).toEqual({
+			sort: null,
+			dir: 'asc',
 			search: null,
 			patientId: null,
 			facilityId: null,
