@@ -28,7 +28,7 @@ const AUDIT_CTX = {
 };
 
 const AUTHORIZATION_RPC_SIGNATURES = [
-	'public.search_authorizations(text, bigint, bigint, bigint, text, text, text, date, date, date, integer, integer)',
+	'public.search_authorizations(text, bigint, bigint, bigint, text, text, text, date, date, date, integer, integer, text, text)',
 	'public.get_authorization_detail(bigint, date)',
 	'public.list_authorization_renewals(date, date, bigint, bigint, text, text, date, boolean, integer, integer)',
 	'public.create_authorization(bigint, jsonb, jsonb, text, text)',
@@ -432,6 +432,21 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		});
 
 		// Verify statuses via search_authorizations
+		for (const [sortArgs, field] of [
+			[{ p_sort: 'actions' }, 'sort'],
+			[{ p_sort: 'patient', p_sort_dir: 'up' }, 'dir']
+		] as const) {
+			const invalidSort = await adminDb.rpc('search_authorizations', {
+				p_today: TODAY,
+				...sortArgs
+			});
+			expect(invalidSort.error).toMatchObject({
+				code: '22023',
+				hint: 'validation_error',
+				details: field
+			});
+		}
+
 		const allRes = await listAuthorizations(
 			adminDb,
 			{ patientId: patient.id, closed: 'all', pageSize: 50 },

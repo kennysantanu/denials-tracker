@@ -524,6 +524,157 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 		}
 	});
 
+	test('toggles advanced filters and sorts matching authorizations across pages on desktop and mobile', async ({
+		page,
+		dbAdmin
+	}) => {
+		const tracker = createTracker();
+		try {
+			const search = `SORT-${randomUUID().slice(0, 8)}`;
+			const today = clinicToday();
+			const facility = await dbAdmin
+				.from('facilities')
+				.insert({ name: `Sort facility ${search}` })
+				.select('id')
+				.single();
+			if (facility.error) throw facility.error;
+			tracker.facilityIds.push(facility.data.id);
+
+			const insurance = await dbAdmin
+				.from('insurances')
+				.insert({ name: `Sort insurance ${search}` })
+				.select('id')
+				.single();
+			if (insurance.error) throw insurance.error;
+			tracker.insuranceIds.push(insurance.data.id);
+
+			const fixtures = [
+				{ firstName: 'Zed', lastName: 'Baker', qty: 30, daysUntilRenewal: 3 },
+				{ firstName: 'Ann', lastName: 'baker', qty: 20, daysUntilRenewal: 2 },
+				{ firstName: 'Bob', lastName: 'Clark', qty: null, daysUntilRenewal: 1 }
+			];
+			for (const { firstName, lastName, qty, daysUntilRenewal } of fixtures) {
+				const patient = await dbAdmin
+					.from('patients')
+					.insert({ first_name: firstName, last_name: lastName, date_of_birth: '1980-01-01' })
+					.select('id')
+					.single();
+				if (patient.error) throw patient.error;
+				tracker.patientIds.push(patient.data.id);
+
+				const auth = await dbAdmin.from('authorizations').insert({
+					patient_id: patient.data.id,
+					facility_id: facility.data.id,
+					insurance_id: insurance.data.id,
+					auth_number: `${search}-${firstName}`,
+					qty,
+					start_date: today,
+					end_date: addCalendarDays(today, 30),
+					renew_on: addCalendarDays(today, daysUntilRenewal)
+				});
+				if (auth.error) throw auth.error;
+			}
+
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await signIn(page, 'admin');
+			await page.goto(`/authorizations?search=${search}&pageSize=2`);
+
+			const filterForm = page.getByRole('form', { name: 'Filter authorizations' });
+			const toggle = page.getByTestId('authorization-advanced-filters-toggle');
+			const panel = page.getByTestId('authorization-advanced-filters-panel');
+			const apply = filterForm.getByRole('button', { name: 'Apply', exact: true });
+			await expect(filterForm.getByRole('searchbox')).toHaveValue(search);
+			await expect(toggle).toHaveText('More filters');
+			await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+			await expect(panel).toBeHidden();
+			await expect(apply).toBeVisible();
+			await toggle.click();
+			await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+			await expect(panel).toBeVisible();
+			await expect(apply).toHaveCount(1);
+
+			const patientHeader = page.getByRole('columnheader', { name: 'Patient', exact: true });
+			const patientSort = patientHeader.getByRole('button', { name: 'Patient', exact: true });
+			const patientLinks = page.locator('tbody tr td:first-child a');
+			const nextPage = page.getByRole('button', { name: 'Next', exact: true });
+			await expect(patientLinks).toHaveText(['Clark, Bob', 'baker, Ann']);
+
+			await patientSort.click();
+			await expect(page).toHaveURL((url) => {
+				return url.searchParams.get('sort') === 'patient' && url.searchParams.get('dir') === 'asc';
+			});
+			await expect(patientHeader).toHaveAttribute('aria-sort', 'ascending');
+			await expect(patientLinks).toHaveText(['baker, Ann', 'Baker, Zed']);
+
+			await nextPage.click();
+			await expect(page).toHaveURL(/page=2/);
+			await expect(patientLinks).toHaveText(['Clark, Bob']);
+
+			await patientSort.click();
+			await expect(page).toHaveURL((url) => {
+				return (
+					url.searchParams.get('sort') === 'patient' &&
+					url.searchParams.get('dir') === 'desc' &&
+					!url.searchParams.has('page')
+				);
+			});
+			await expect(patientHeader).toHaveAttribute('aria-sort', 'descending');
+			await expect(patientLinks).toHaveText(['Clark, Bob', 'Baker, Zed']);
+
+			await panel.locator('select[name="facilityId"]').selectOption(String(facility.data.id));
+			await expect(page).toHaveURL((url) => {
+				return (
+					url.searchParams.get('facilityId') === String(facility.data.id) &&
+					url.searchParams.get('sort') === 'patient' &&
+					url.searchParams.get('dir') === 'desc'
+				);
+			});
+			await expect(toggle).toHaveText('More filters (1)');
+
+			await panel.locator('select[name="insuranceId"]').selectOption(String(insurance.data.id));
+			await expect(toggle).toHaveText('More filters (2)');
+			await page.reload();
+			await expect(toggle).toHaveText('More filters (2)');
+			await expect(panel).toBeVisible();
+			await toggle.click();
+			await expect(panel).toBeHidden();
+			await apply.click();
+			await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+			await expect(toggle).toHaveText('More filters (2)');
+
+			await nextPage.click();
+			await expect(page).toHaveURL(/page=2/);
+			await expect(patientLinks).toHaveText(['baker, Ann']);
+			await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+			await page.setViewportSize({ width: 390, height: 844 });
+			const mobileSort = page.getByRole('combobox', { name: 'Sort by' });
+			await expect(mobileSort).toHaveValue('patient');
+			await mobileSort.selectOption('qty');
+			await expect(page).toHaveURL((url) => {
+				return (
+					url.searchParams.get('sort') === 'qty' &&
+					url.searchParams.get('dir') === 'asc' &&
+					!url.searchParams.has('page')
+				);
+			});
+			const cards = page.locator('article[data-authorization-card-id]');
+			await expect(cards.nth(0)).toContainText('baker, Ann');
+			await expect(cards.nth(1)).toContainText('Baker, Zed');
+			await page.getByRole('button', { name: 'Sort direction: Ascending' }).click();
+			await expect(page).toHaveURL((url) => {
+				return url.searchParams.get('sort') === 'qty' && url.searchParams.get('dir') === 'desc';
+			});
+			await expect(cards.nth(0)).toContainText('Baker, Zed');
+			await expect(cards.nth(1)).toContainText('baker, Ann');
+			await nextPage.click();
+			await expect(cards).toHaveCount(1);
+			await expect(cards.first()).toContainText('Clark, Bob');
+		} finally {
+			await cleanupTracker(dbAdmin, tracker);
+		}
+	});
+
 	test('searches across full dataset, preserves GET state across pagination/refresh/back, excludes closed by default, and enforces historical correction rules', async ({
 		page,
 		dbAdmin
@@ -697,7 +848,9 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			);
 
 			// 3. Closed filter reveals closed predecessor -> open via list Correct link (?mode=correct)
-			await page.locator('select[name="closed"]').selectOption('closed');
+			const advancedFilters = page.getByTestId('authorization-advanced-filters-panel');
+			await expect(advancedFilters).toBeVisible();
+			await advancedFilters.locator('select[name="closed"]').selectOption('closed');
 			await expect(page).toHaveURL(/closed=closed/);
 			await expect(page.getByText(`PRED-${suffix}`).first()).toBeVisible();
 
@@ -1228,6 +1381,15 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 
 			const closedTr = page.locator(`tbody tr[data-authorization-id="${closedCreate.data}"]`);
 			await expect(closedTr.getByTestId('authorization-status-badge')).toHaveText('Closed');
+
+			await page.getByRole('button', { name: 'Status', exact: true }).click();
+			await expect(page.locator('tbody').getByTestId('authorization-status-badge')).toHaveText([
+				'Closed',
+				'Pending approval',
+				'Expired',
+				'Requested',
+				'Active'
+			]);
 
 			// Kebab View navigates to detail page
 			await futureRow.getByRole('button', { name: /Actions for/ }).click();

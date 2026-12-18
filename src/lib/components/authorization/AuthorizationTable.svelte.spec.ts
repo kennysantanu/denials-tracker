@@ -100,6 +100,21 @@ const sampleRows: AuthorizationListItem[] = [
 ];
 
 describe('AuthorizationTable.svelte', () => {
+	it('announces the active sort and requests the opposite or a new ascending sort', async () => {
+		const onSort = vi.fn();
+		render(AuthorizationTable, { authorizations: sampleRows, sort: 'patient', dir: 'asc', onSort });
+
+		const patientHeader = page.getByRole('columnheader', { name: 'Patient', exact: true });
+		await expect.element(patientHeader).toHaveAttribute('aria-sort', 'ascending');
+		await page.getByRole('button', { name: 'Patient', exact: true }).click();
+		expect(onSort).toHaveBeenLastCalledWith('patient', 'desc');
+		await page.getByRole('button', { name: 'Validity', exact: true }).click();
+		expect(onSort).toHaveBeenLastCalledWith('validity', 'asc');
+		await expect
+			.element(page.getByRole('columnheader', { name: 'Actions', exact: true }).getByRole('button'))
+			.not.toBeInTheDocument();
+	});
+
 	it('omits Member ID, keeps Facility and Insurance separate, uses compact row styling, single badge, and kebab actions', async () => {
 		const { container } = render(AuthorizationTable, {
 			authorizations: sampleRows,

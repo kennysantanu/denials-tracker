@@ -41,6 +41,8 @@ vi.mock('$lib/toast', () => ({ toastSuccess: vi.fn(), toastError: vi.fn() }));
 import AuthorizationsPage from './+page.svelte';
 
 const defaultFilters: TrackerUiFilters = {
+	sort: null,
+	dir: 'asc',
 	search: '',
 	patientId: null,
 	facilityId: null,
@@ -105,7 +107,7 @@ describe('/authorizations +page.svelte', () => {
 		expect(mockGoto).toHaveBeenCalledWith('/authorizations');
 	});
 
-	it('preserves search and filters when navigating to the next page', async () => {
+	it('preserves filters and sorting during pagination and resets the page when sorting changes', async () => {
 		render(AuthorizationsPage, {
 			data: {
 				authorizations: [
@@ -137,14 +139,16 @@ describe('/authorizations +page.svelte', () => {
 						is_overdue: false
 					}
 				],
-				total: 30,
+				total: 80,
 				hasAnyAuthorizations: true,
 				filters: {
 					...defaultFilters,
 					search: 'Doe',
 					patientId: 10,
 					facilityId: 1,
-					page: 1,
+					sort: 'patient',
+					dir: 'desc',
+					page: 2,
 					pageSize: 25
 				},
 				today: '2026-12-16',
@@ -158,10 +162,26 @@ describe('/authorizations +page.svelte', () => {
 
 		await expect
 			.element(page.getByTestId('authorization-result-count'))
-			.toHaveTextContent('Showing 1–25 of 30 authorizations');
+			.toHaveTextContent('Showing 26–50 of 80 authorizations');
 		await page.getByRole('button', { name: 'Next', exact: true }).click();
 		expect(mockGoto).toHaveBeenCalledWith(
-			'/authorizations?search=Doe&patientId=10&facilityId=1&page=2'
+			'/authorizations?search=Doe&patientId=10&facilityId=1&sort=patient&dir=desc&page=3'
+		);
+
+		await page.viewport(1440, 900);
+		await page.getByRole('button', { name: 'Patient', exact: true }).click();
+		expect(mockGoto).toHaveBeenLastCalledWith(
+			'/authorizations?search=Doe&patientId=10&facilityId=1&sort=patient&dir=asc',
+			{ keepFocus: true, noScroll: true }
+		);
+
+		await page.viewport(390, 844);
+		const sortField = page.getByRole('combobox', { name: 'Sort by' });
+		await expect.element(sortField).toHaveValue('patient');
+		await sortField.selectOptions('qty');
+		expect(mockGoto).toHaveBeenLastCalledWith(
+			'/authorizations?search=Doe&patientId=10&facilityId=1&sort=qty&dir=asc',
+			{ keepFocus: true, noScroll: true }
 		);
 	});
 

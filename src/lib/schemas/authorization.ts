@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { isValidIsoDate, isValidYearMonth } from '$lib/authorization/dates';
 import {
+	AUTHORIZATION_SORT_COLUMNS,
+	AUTHORIZATION_SORT_DIRECTIONS,
 	AUTHORIZATION_STATUSES,
 	CLOSED_FILTERS,
 	RENEWAL_PROGRESSES,
@@ -345,6 +347,16 @@ const optionalFilterEnum = <T extends readonly [string, ...string[]]>(values: T)
 
 export const authorizationFiltersSchema = z
 	.object({
+		sort: z
+			.enum(
+				AUTHORIZATION_SORT_COLUMNS.map(({ key }) => key),
+				{ message: 'Invalid sort column.' }
+			)
+			.nullable()
+			.default(null),
+		dir: z
+			.enum(AUTHORIZATION_SORT_DIRECTIONS, { message: 'Invalid sort direction.' })
+			.default('asc'),
 		search: optionalTrimmedText('Search', 200),
 		patientId: optionalPositiveSafeInt('Patient'),
 		facilityId: optionalPositiveSafeInt('Facility'),

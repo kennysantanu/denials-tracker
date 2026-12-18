@@ -1,17 +1,31 @@
 <script lang="ts">
-	import type { AuthorizationListItem } from '$lib/authorization/types';
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
+	import ArrowUp from '@lucide/svelte/icons/arrow-up';
+	import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
+	import {
+		AUTHORIZATION_SORT_COLUMNS,
+		type AuthorizationListItem,
+		type AuthorizationSortDirection,
+		type AuthorizationSortKey
+	} from '$lib/authorization/types';
 	import { formatDate } from '$lib/utils';
 	import AuthorizationActions from './AuthorizationActions.svelte';
 	import AuthorizationStatusBadge from './AuthorizationStatusBadge.svelte';
 
 	let {
 		authorizations,
+		sort = null,
+		dir = 'asc',
+		onSort,
 		effectivePermissions = {},
 		returnTo = '/authorizations',
 		onActionSuccess,
 		onActionError
 	}: {
 		authorizations: AuthorizationListItem[];
+		sort?: AuthorizationSortKey | null;
+		dir?: AuthorizationSortDirection;
+		onSort?: (sort: AuthorizationSortKey, dir: AuthorizationSortDirection) => void;
 		effectivePermissions?: Record<string, boolean>;
 		returnTo?: string;
 		onActionSuccess?: (msg: string) => void;
@@ -31,15 +45,29 @@
 		<table class="table w-full text-left text-sm">
 			<thead>
 				<tr class="border-b border-surface-200 bg-surface-50 text-xs text-surface-600 uppercase">
-					<th class="px-3 py-2 font-semibold">Patient</th>
-					<th class="px-3 py-2 font-semibold">Facility</th>
-					<th class="px-3 py-2 font-semibold">Insurance</th>
-					<th class="px-3 py-2 font-semibold">Auth #</th>
-					<th class="px-3 py-2 font-semibold">Qty</th>
-					<th class="px-3 py-2 font-semibold">Validity</th>
-					<th class="px-3 py-2 font-semibold">Renew on</th>
-					<th class="px-3 py-2 font-semibold">Status</th>
-					<th class="px-3 py-2 text-right font-semibold">Actions</th>
+					{#each AUTHORIZATION_SORT_COLUMNS as { key, label } (key)}
+						<th
+							scope="col"
+							aria-sort={sort === key ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}
+							class="px-3 py-2 font-semibold"
+						>
+							<button
+								type="button"
+								onclick={() => onSort?.(key, sort === key && dir === 'asc' ? 'desc' : 'asc')}
+								class="inline-flex items-center gap-1 rounded whitespace-nowrap uppercase hover:text-primary-700"
+							>
+								{label}
+								{#if sort !== key}
+									<ChevronsUpDown class="h-3 w-3 text-surface-500" aria-hidden="true" />
+								{:else if dir === 'asc'}
+									<ArrowUp class="h-3 w-3" aria-hidden="true" />
+								{:else}
+									<ArrowDown class="h-3 w-3" aria-hidden="true" />
+								{/if}
+							</button>
+						</th>
+					{/each}
+					<th scope="col" class="px-3 py-2 text-right font-semibold">Actions</th>
 				</tr>
 			</thead>
 			<tbody class="divide-y divide-surface-100">

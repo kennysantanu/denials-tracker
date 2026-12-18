@@ -79,6 +79,8 @@ describe('/authorizations load', () => {
 			status: 400
 		});
 		await expect(load(makeGetEvent('pageSize=150'))).rejects.toMatchObject({ status: 400 });
+		await expect(load(makeGetEvent('sort=actions'))).rejects.toMatchObject({ status: 400 });
+		await expect(load(makeGetEvent('sort=patient&dir=up'))).rejects.toMatchObject({ status: 400 });
 		expect(mockListAuthorizations).not.toHaveBeenCalled();
 	});
 

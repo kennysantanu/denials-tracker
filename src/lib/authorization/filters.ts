@@ -6,6 +6,8 @@ import {
 } from '$lib/authorization/dates';
 import type {
 	AuthorizationSearchFilters,
+	AuthorizationSortDirection,
+	AuthorizationSortKey,
 	AuthorizationStatus,
 	ClosedFilter,
 	RenewalProgress
@@ -16,6 +18,8 @@ export const RENEWAL_WINDOWS = ['overdue', 'this_month', 'next_30_days', 'custom
 export type RenewalWindow = (typeof RENEWAL_WINDOWS)[number];
 
 export interface TrackerUiFilters {
+	sort: AuthorizationSortKey | null;
+	dir: AuthorizationSortDirection;
 	search: string;
 	patientId: number | null;
 	facilityId: number | null;
@@ -134,6 +138,8 @@ export function parseTrackerQuery(
 		overdue && !searchParams.get('closed') ? 'open' : (searchParams.get('closed') ?? undefined);
 
 	const parsed = authorizationFiltersSchema.safeParse({
+		sort: searchParams.get('sort'),
+		dir: searchParams.get('dir') ?? undefined,
 		search: searchParams.get('search') ?? undefined,
 		patientId: searchParams.get('patientId') ?? undefined,
 		facilityId: searchParams.get('facilityId') ?? undefined,
@@ -157,6 +163,8 @@ export function parseTrackerQuery(
 
 	const data = parsed.data;
 	const sqlFilters: AuthorizationSearchFilters = {
+		sort: data.sort,
+		dir: data.dir,
 		search: data.search,
 		patientId: data.patientId,
 		facilityId: data.facilityId,
@@ -171,6 +179,8 @@ export function parseTrackerQuery(
 	};
 
 	const uiFilters: TrackerUiFilters = {
+		sort: data.sort,
+		dir: data.dir,
 		search: data.search ?? '',
 		patientId: data.patientId,
 		facilityId: data.facilityId,
@@ -193,16 +203,19 @@ export function hasActiveTrackerFilters(filters: TrackerUiFilters): boolean {
 	return (
 		filters.search.trim().length > 0 ||
 		filters.patientId !== null ||
-		filters.facilityId !== null ||
-		filters.insuranceId !== null ||
-		filters.closed !== 'open' ||
-		filters.status !== null ||
-		filters.progress !== null ||
-		filters.overdue ||
-		filters.window !== '' ||
-		filters.renewFrom.length > 0 ||
-		filters.renewTo.length > 0
+		countAdvancedTrackerFilters(filters) > 0
 	);
+}
+
+export function countAdvancedTrackerFilters(filters: TrackerUiFilters): number {
+	return [
+		filters.facilityId !== null,
+		filters.insuranceId !== null,
+		filters.closed !== 'open',
+		filters.status !== null,
+		filters.progress !== null,
+		filters.overdue || filters.window !== '' || filters.renewFrom !== '' || filters.renewTo !== ''
+	].filter(Boolean).length;
 }
 
 export function buildTrackerUrl(
@@ -230,6 +243,10 @@ export function buildTrackerUrl(
 		if (merged.renewTo) params.set('renewTo', merged.renewTo);
 	}
 
+	if (merged.sort !== null) {
+		params.set('sort', merged.sort);
+		params.set('dir', merged.dir);
+	}
 	if (merged.pageSize !== 25) params.set('pageSize', String(merged.pageSize));
 	if (merged.page > 1) params.set('page', String(merged.page));
 

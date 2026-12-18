@@ -10,6 +10,11 @@
 		type TrackerUiFilters
 	} from '$lib/authorization/filters';
 	import { canCreateAuthorization } from '$lib/authorization/permissions';
+	import {
+		AUTHORIZATION_SORT_COLUMNS,
+		type AuthorizationSortDirection,
+		type AuthorizationSortKey
+	} from '$lib/authorization/types';
 	import AuthorizationCard from '$lib/components/authorization/AuthorizationCard.svelte';
 	import AuthorizationFilters from '$lib/components/authorization/AuthorizationFilters.svelte';
 	import AuthorizationTable from '$lib/components/authorization/AuthorizationTable.svelte';
@@ -40,6 +45,7 @@
 	);
 	let currentReturnTo = $derived(buildTrackerUrl(data.filters));
 	let filtersActive = $derived(hasActiveTrackerFilters(data.filters));
+	let directionLabel = $derived(data.filters.dir === 'asc' ? 'Ascending' : 'Descending');
 
 	let newAuthHref = $derived(
 		currentReturnTo !== '/authorizations'
@@ -62,6 +68,13 @@
 	async function goToPage(targetPage: number) {
 		if (targetPage < 1 || targetPage > totalPages) return;
 		await goto(buildTrackerUrl(data.filters, { page: targetPage }));
+	}
+
+	async function changeSort(sort: AuthorizationSortKey | null, dir: AuthorizationSortDirection) {
+		await goto(buildTrackerUrl(data.filters, { sort, dir, page: 1 }), {
+			keepFocus: true,
+			noScroll: true
+		});
 	}
 
 	async function handlePageSizeChange(event: Event) {
@@ -173,6 +186,39 @@
 		</label>
 	</div>
 
+	{#if data.total > 0}
+		<div class="flex flex-wrap items-center gap-2 lg:hidden">
+			<label class="flex items-center gap-2 text-xs text-surface-600">
+				<span>Sort by</span>
+				<select
+					aria-label="Sort by"
+					value={data.filters.sort ?? ''}
+					onchange={(event) => {
+						const column = AUTHORIZATION_SORT_COLUMNS.find(
+							({ key }) => key === event.currentTarget.value
+						);
+						void changeSort(column?.key ?? null, 'asc');
+					}}
+					class="select w-auto py-1 text-xs"
+				>
+					<option value="">Default</option>
+					{#each AUTHORIZATION_SORT_COLUMNS as { key, label } (key)}
+						<option value={key}>{label}</option>
+					{/each}
+				</select>
+			</label>
+			<button
+				type="button"
+				aria-label={`Sort direction: ${directionLabel}`}
+				disabled={data.filters.sort === null}
+				onclick={() => changeSort(data.filters.sort, data.filters.dir === 'asc' ? 'desc' : 'asc')}
+				class="btn preset-tonal btn-sm"
+			>
+				{directionLabel}
+			</button>
+		</div>
+	{/if}
+
 	{#if data.authorizations.length === 0 && !data.loadError}
 		{#if isOutOfRangePage || data.total > 0}
 			<div
@@ -253,6 +299,9 @@
 		<div class="hidden lg:block">
 			<AuthorizationTable
 				authorizations={data.authorizations}
+				sort={data.filters.sort}
+				dir={data.filters.dir}
+				onSort={changeSort}
 				{effectivePermissions}
 				returnTo={currentReturnTo}
 				onActionSuccess={handleActionSuccess}
