@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { canManageFacilities } from '$lib/authorization/permissions';
 
 	let { data, children } = $props();
 	let currentPath = $derived(page.url.pathname);
@@ -8,7 +9,6 @@
 		(data as any).effectivePermissions ?? ({} as Record<string, boolean>)
 	);
 	type NavItem = { href: string; label: string; description?: string; permKey?: string };
-	type AdminNavItem = NavItem & { permKey: string };
 
 	const allManageItems: NavItem[] = [
 		{ href: '/setting/manage/account', label: 'Account', description: 'Email and password' },
@@ -31,7 +31,7 @@
 		}
 	];
 
-	const allAdminItems: AdminNavItem[] = [
+	const allAdminItems: NavItem[] = [
 		{
 			href: '/setting/admin/users',
 			label: 'Users',
@@ -53,8 +53,7 @@
 		{
 			href: '/setting/admin/facilities',
 			label: 'Facilities',
-			description: 'Dialysis facility list',
-			permKey: 'facility.manage'
+			description: 'Dialysis facility list'
 		},
 		{
 			href: '/setting/admin/preferences',
@@ -90,16 +89,19 @@
 			effectivePermissions['break_glass.admin'] === true
 	);
 	let adminItems = $derived(
-		canAccessAdminSettings
-			? allAdminItems.filter(
-					(i) =>
-						(i.href !== '/setting/admin/backups' || data.backupUiEnabled === true) &&
-						(effectivePermissions[i.permKey] === true ||
-							effectivePermissions['break_glass.admin'] === true)
-				)
-			: []
+		allAdminItems.filter((item) => {
+			if (item.href === '/setting/admin/facilities') {
+				return canManageFacilities(effectivePermissions);
+			}
+
+			return (
+				canAccessAdminSettings &&
+				(item.href !== '/setting/admin/backups' || data.backupUiEnabled === true) &&
+				canAccess(item)
+			);
+		})
 	);
-	let isAdmin = $derived(adminItems.length > 0);
+	let hasAdminItems = $derived(adminItems.length > 0);
 
 	function isActive(href: string): boolean {
 		return currentPath === href || currentPath.startsWith(href + '/');
@@ -148,7 +150,7 @@
 						{item.label}
 					</a>
 				{/each}
-				{#if isAdmin}
+				{#if hasAdminItems}
 					<span class="mx-2 h-5 w-px shrink-0 bg-surface-300" aria-hidden="true"></span>
 					<span
 						class="mr-1 shrink-0 text-xs font-semibold tracking-wide text-surface-500 uppercase"
@@ -198,7 +200,7 @@
 				</ul>
 			</nav>
 
-			{#if isAdmin}
+			{#if hasAdminItems}
 				<nav aria-label="Admin settings" class="space-y-2">
 					<h2 class="px-2 text-xs font-semibold tracking-wide text-surface-500 uppercase">Admin</h2>
 					<ul class="space-y-1">

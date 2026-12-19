@@ -1,0 +1,207 @@
+CREATE OR REPLACE FUNCTION public.create_facility(
+  p_name text,
+  p_ip_address text DEFAULT NULL,
+  p_user_agent text DEFAULT NULL
+)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_actor_id uuid;
+  v_ip inet;
+  v_ua text;
+  v_request_id uuid;
+  v_name text;
+  v_facility_id bigint;
+BEGIN
+  v_actor_id := auth.uid();
+  IF v_actor_id IS NULL THEN
+    RAISE EXCEPTION 'Authentication required'
+      USING ERRCODE = '42501', HINT = 'unauthenticated';
+  END IF;
+
+  IF NOT public.current_user_has_permission('facility.manage') THEN
+    RAISE EXCEPTION 'Missing permission to manage facilities'
+      USING ERRCODE = '42501', HINT = 'forbidden';
+  END IF;
+
+  v_name := NULLIF(pg_catalog.btrim(p_name, E' \t\n\r\f\x0b'), '');
+  IF v_name IS NULL THEN
+    RAISE EXCEPTION 'Facility name is required'
+      USING ERRCODE = '22023', HINT = 'validation_error', DETAIL = 'name';
+  END IF;
+
+  IF pg_catalog.char_length(v_name) > 200 THEN
+    RAISE EXCEPTION 'Facility name must be 200 characters or fewer'
+      USING ERRCODE = '22023', HINT = 'validation_error', DETAIL = 'name';
+  END IF;
+
+  SELECT ctx.ip_address, ctx.user_agent
+  INTO v_ip, v_ua
+  FROM authorization_internal.resolve_audit_context(p_ip_address, p_user_agent) ctx;
+
+  BEGIN
+    INSERT INTO public.facilities (name)
+    VALUES (v_name)
+    RETURNING id INTO v_facility_id;
+  EXCEPTION WHEN unique_violation THEN
+    RAISE EXCEPTION 'A facility with this name already exists'
+      USING ERRCODE = 'P0001', HINT = 'conflict', DETAIL = 'duplicate_name';
+  END;
+
+  v_request_id := pg_catalog.gen_random_uuid();
+
+  PERFORM public.write_event(
+    'audit',
+    v_actor_id,
+    v_request_id,
+    v_ip,
+    v_ua,
+    pg_catalog.jsonb_build_object(
+      'action', 'create',
+      'resource_type', 'facility',
+      'resource_id', v_facility_id::text,
+      'details', '{}'::jsonb
+    )
+  );
+
+  RETURN v_facility_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rename_facility(
+  p_id bigint,
+  p_expected_updated_at timestamptz,
+  p_name text,
+  p_ip_address text DEFAULT NULL,
+  p_user_agent text DEFAULT NULL
+)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_actor_id uuid;
+  v_ip inet;
+  v_ua text;
+  v_request_id uuid;
+  v_name text;
+  v_facility public.facilities%ROWTYPE;
+  v_row_count integer;
+BEGIN
+  v_actor_id := auth.uid();
+  IF v_actor_id IS NULL THEN
+    RAISE EXCEPTION 'Authentication required'
+      USING ERRCODE = '42501', HINT = 'unauthenticated';
+  END IF;
+
+  IF NOT public.current_user_has_permission('facility.manage') THEN
+    RAISE EXCEPTION 'Missing permission to manage facilities'
+      USING ERRCODE = '42501', HINT = 'forbidden';
+  END IF;
+
+  IF p_id IS NULL OR p_id <= 0 THEN
+    RAISE EXCEPTION 'Invalid facility ID'
+      USING ERRCODE = '22023', HINT = 'validation_error', DETAIL = 'id';
+  END IF;
+
+  IF p_expected_updated_at IS NULL THEN
+    RAISE EXCEPTION 'Concurrency token is required'
+      USING ERRCODE = '22023', HINT = 'validation_error', DETAIL = 'expected_updated_at';
+  END IF;
+
+  v_name := NULLIF(pg_catalog.btrim(p_name, E' \t\n\r\f\x0b'), '');
+  IF v_name IS NULL THEN
+    RAISE EXCEPTION 'Facility name is required'
+      USING ERRCODE = '22023', HINT = 'validation_error', DETAIL = 'name';
+  END IF;
+
+  IF pg_catalog.char_length(v_name) > 200 THEN
+    RAISE EXCEPTION 'Facility name must be 200 characters or fewer'
+      USING ERRCODE = '22023', HINT = 'validation_error', DETAIL = 'name';
+  END IF;
+
+  SELECT ctx.ip_address, ctx.user_agent
+  INTO v_ip, v_ua
+  FROM authorization_internal.resolve_audit_context(p_ip_address, p_user_agent) ctx;
+
+  SELECT f.*
+  INTO v_facility
+  FROM public.facilities f
+  WHERE f.id = p_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Facility not found'
+      USING ERRCODE = 'P0002', HINT = 'not_found', DETAIL = 'id';
+  END IF;
+
+  IF v_facility.updated_at IS DISTINCT FROM p_expected_updated_at THEN
+    RAISE EXCEPTION 'Facility was modified by another user. Refresh and try again.'
+      USING ERRCODE = 'P0001', HINT = 'conflict', DETAIL = 'stale_record';
+  END IF;
+
+  BEGIN
+    UPDATE public.facilities
+    SET name = v_name
+    WHERE id = v_facility.id;
+  EXCEPTION WHEN unique_violation THEN
+    RAISE EXCEPTION 'A facility with this name already exists'
+      USING ERRCODE = 'P0001', HINT = 'conflict', DETAIL = 'duplicate_name';
+  END;
+
+  GET DIAGNOSTICS v_row_count = ROW_COUNT;
+  IF v_row_count <> 1 THEN
+    RAISE EXCEPTION 'Failed to rename facility'
+      USING ERRCODE = 'P0001', HINT = 'conflict', DETAIL = 'stale_record';
+  END IF;
+
+  v_request_id := pg_catalog.gen_random_uuid();
+
+  PERFORM public.write_event(
+    'audit',
+    v_actor_id,
+    v_request_id,
+    v_ip,
+    v_ua,
+    pg_catalog.jsonb_build_object(
+      'action', 'update',
+      'resource_type', 'facility',
+      'resource_id', v_facility.id::text,
+      'details', '{}'::jsonb
+    )
+  );
+
+  RETURN v_facility.id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_facility(text, text, text)
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.create_facility(text, text, text)
+  TO authenticated;
+
+REVOKE ALL ON FUNCTION public.rename_facility(bigint, timestamptz, text, text, text)
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.rename_facility(bigint, timestamptz, text, text, text)
+  TO authenticated;
+
+DROP POLICY IF EXISTS facilities_select
+  ON public.facilities;
+
+CREATE POLICY facilities_select
+  ON public.facilities
+  FOR SELECT TO authenticated
+  USING (
+    (SELECT public.current_user_has_permission('facility.manage'))
+    OR (
+      (SELECT public.current_user_has_permission('authorization.read'))
+      AND (SELECT public.current_user_has_permission('patient.read'))
+      AND (SELECT public.current_user_has_permission('insurance.read'))
+    )
+  );
+
+NOTIFY pgrst, 'reload schema';
