@@ -29,7 +29,6 @@ export const load: PageServerLoad = async (event) => {
 	const user = await locals.getUser();
 	if (!user) redirect(303, '/signin');
 
-	await requirePermission(event, 'admin.read', { resourceType: 'facility' });
 	await requirePermission(event, 'facility.manage', { resourceType: 'facility' });
 
 	const { data: facilities, error } = await getFacilities(locals.supabase);
@@ -58,7 +57,6 @@ export const actions: Actions = {
 		const user = await locals.getUser();
 		if (!user) redirect(303, '/signin');
 
-		await requirePermission(event, 'admin.read', { resourceType: 'facility' });
 		await requirePermission(event, 'facility.manage', { resourceType: 'facility' });
 
 		const form = await superValidate(request, zod(createFacilitySchema));
@@ -93,7 +91,6 @@ export const actions: Actions = {
 		const user = await locals.getUser();
 		if (!user) redirect(303, '/signin');
 
-		await requirePermission(event, 'admin.read', { resourceType: 'facility' });
 		await requirePermission(event, 'facility.manage', { resourceType: 'facility' });
 
 		const form = await superValidate(request, zod(renameFacilitySchema));

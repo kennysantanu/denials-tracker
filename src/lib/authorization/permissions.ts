@@ -71,8 +71,5 @@ export function canCreatePatientInline(
 export function canManageFacilities(
 	permissions: Record<string, boolean> | null | undefined
 ): boolean {
-	return (
-		hasEffectivePermission(permissions, 'admin.read') &&
-		hasEffectivePermission(permissions, 'facility.manage')
-	);
+	return hasEffectivePermission(permissions, 'facility.manage');
 }
