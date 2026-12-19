@@ -220,6 +220,17 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				'Settings'
 			]);
 
+			const headingBox = await page.locator('header h1').boundingBox();
+			const recordTabBox = await mainNav
+				.getByRole('tab', { name: 'Record', exact: true })
+				.boundingBox();
+			if (!headingBox || !recordTabBox) {
+				throw new Error('Expected the header heading and Record tab to be visible');
+			}
+			const headingCenterY = headingBox.y + headingBox.height / 2;
+			const recordTabCenterY = recordTabBox.y + recordTabBox.height / 2;
+			expect(Math.abs(recordTabCenterY - headingCenterY)).toBeLessThanOrEqual(2);
+
 			// Navigate via tab and verify active state on nested /authorizations/new
 			await mainNav.getByRole('tab', { name: 'Auths' }).click();
 			await expect(page).toHaveURL(/\/authorizations$/);
