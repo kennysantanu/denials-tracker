@@ -123,7 +123,7 @@
 
 			<!-- Center: Desktop nav -->
 			<nav
-				class="hidden h-full flex-1 items-start justify-center pt-4 lg:flex"
+				class="desktop-nav hidden h-full flex-1 items-start justify-center pt-4 lg:flex"
 				aria-label="Main navigation"
 			>
 				<Tabs value={tabValue} navigate={() => {}}>
@@ -136,7 +136,6 @@
 								{/snippet}
 							</Tabs.Trigger>
 						{/each}
-						<Tabs.Indicator class="bg-primary-500" />
 					</Tabs.List>
 				</Tabs>
 			</nav>
@@ -299,3 +298,63 @@
 {#if data.aiEnabled}
 	<AIChatDrawer />
 {/if}
+
+<style>
+	.desktop-nav :global {
+		[data-scope='tabs'][data-part='trigger'] {
+			position: relative;
+			border-radius: 0.5rem 0.5rem 0 0;
+			padding: 6px 12px;
+			background-color: transparent;
+			color: var(--color-surface-600);
+			font-weight: 500;
+			filter: none;
+			transition:
+				background-color 160ms ease,
+				color 160ms ease;
+		}
+
+		[data-scope='tabs'][data-part='trigger']::after {
+			content: '';
+			position: absolute;
+			inset: auto 10px 0;
+			height: 2px;
+			border-radius: 9999px;
+			background-color: var(--color-primary-400);
+			opacity: 0.75;
+			transform: scaleX(0);
+			transition:
+				transform 160ms ease,
+				background-color 160ms ease,
+				height 160ms ease;
+		}
+
+		[data-scope='tabs'][data-part='trigger']:hover {
+			background-color: color-mix(in oklab, var(--color-primary-500) 4%, transparent);
+			color: var(--color-primary-700);
+			filter: none;
+		}
+
+		[data-scope='tabs'][data-part='trigger']:hover::after,
+		[data-scope='tabs'][data-part='trigger'][aria-selected='true']::after {
+			transform: scaleX(1);
+		}
+
+		[data-scope='tabs'][data-part='trigger'][aria-selected='true'] {
+			background-color: color-mix(in oklab, var(--color-primary-500) 11%, transparent);
+			color: var(--color-primary-800);
+			font-weight: 600;
+		}
+
+		[data-scope='tabs'][data-part='trigger'][aria-selected='true']::after {
+			height: 3px;
+			background-color: var(--color-primary-700);
+			opacity: 1;
+		}
+
+		[data-scope='tabs'][data-part='trigger']:focus-visible {
+			outline: 2px solid var(--color-primary-500);
+			outline-offset: 2px;
+		}
+	}
+</style>
