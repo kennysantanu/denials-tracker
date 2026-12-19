@@ -41,7 +41,7 @@ describe('authorization permission helpers', () => {
 		expect(canManageFacilities(bg)).toBe(true);
 	});
 
-	it('enforces combined grants for create, inline patient create, update, delete, renewal receipt, undo receipt, and facility management', () => {
+	it('enforces combined grants for authorization mutations and inline patient creation', () => {
 		const readOnly = {
 			'authorization.read': true,
 			'patient.read': true,
@@ -63,8 +63,10 @@ describe('authorization permission helpers', () => {
 		expect(canCreateAuthorization(creator)).toBe(true);
 		expect(canCreatePatientInline(creator)).toBe(false);
 		expect(canCreatePatientInline({ ...creator, 'patient.create': true })).toBe(true);
+	});
 
-		expect(canManageFacilities({ 'facility.manage': true })).toBe(false);
-		expect(canManageFacilities({ 'admin.read': true, 'facility.manage': true })).toBe(true);
+	it('grants facility management with facility.manage alone', () => {
+		expect(canManageFacilities({ 'facility.manage': true })).toBe(true);
+		expect(canManageFacilities({ 'admin.read': true })).toBe(false);
 	});
 });

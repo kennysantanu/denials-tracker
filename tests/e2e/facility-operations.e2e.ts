@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import type { Page } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../../src/lib/supabase';
 import {
@@ -184,6 +185,331 @@ async function createUserWithPermissions(
 
 	return { userId, email, password, client };
 }
+
+async function signInWithCredentials(page: Page, user: { email: string; password: string }) {
+	await page.goto('/signin');
+	await page.locator('input[name="email"]').fill(user.email);
+	await page.locator('input[name="password"]').fill(user.password);
+	await page.getByRole('button', { name: /sign in/i }).click();
+	await expect(page).toHaveURL(/\/record$/);
+}
+
+const facilitiesPath = '/setting/admin/facilities';
+const siblingAdminPaths = ['users', 'roles', 'labels', 'preferences', 'audit', 'backups'].map(
+	(route) => `/setting/admin/${route}`
+);
+
+const standaloneTest = test.extend<{
+	tracker: CleanupTracker;
+	facilityManager: Awaited<ReturnType<typeof createUserWithPermissions>>;
+	adminReadOnly: Awaited<ReturnType<typeof createUserWithPermissions>>;
+	seededFacility: Database['public']['Tables']['facilities']['Row'];
+	newFacilityName: string;
+}>({
+	tracker: async ({ dbAdmin }, use) => {
+		const tracker = createTracker();
+		try {
+			await use(tracker);
+		} finally {
+			await cleanupTracker(dbAdmin, tracker);
+		}
+	},
+	facilityManager: async ({ dbAdmin, tracker }, use) => {
+		await use(await createUserWithPermissions(dbAdmin, tracker, ['facility.manage']));
+	},
+	adminReadOnly: async ({ dbAdmin, tracker }, use) => {
+		await use(await createUserWithPermissions(dbAdmin, tracker, ['admin.read']));
+	},
+	seededFacility: async ({ dbAdmin, tracker }, use) => {
+		const { data, error } = await dbAdmin
+			.from('facilities')
+			.insert({ name: `Facility ${randomUUID().slice(0, 8)}` })
+			.select()
+			.single();
+		if (error) throw error;
+		tracker.facilityIds.push(data.id);
+		await use(data);
+	},
+	newFacilityName: async ({ dbAdmin }, use) => {
+		const name = `New Facility ${randomUUID().slice(0, 8)}`;
+		try {
+			await use(name);
+		} finally {
+			const { error } = await dbAdmin.from('facilities').delete().eq('name', name);
+			if (error) throw error;
+		}
+	}
+});
+
+async function expectNoFacilityChanges(
+	dbAdmin: SupabaseClient<Database>,
+	seededFacility: Database['public']['Tables']['facilities']['Row'],
+	newFacilityName: string
+) {
+	const seeded = await dbAdmin.from('facilities').select().eq('id', seededFacility.id).single();
+	expect(seeded.error).toBeNull();
+	expect(seeded.data).toEqual(seededFacility);
+	const created = await dbAdmin.from('facilities').select('id').eq('name', newFacilityName);
+	expect(created.error).toBeNull();
+	expect(created.data).toEqual([]);
+}
+
+standaloneTest.describe('standalone facility', () => {
+	standaloneTest(
+		'lists a seeded row through RLS with facility.manage alone',
+		async ({ facilityManager, seededFacility }) => {
+			const list = await getFacilities(facilityManager.client);
+			expect(list.error).toBeNull();
+			expect(list.data).toContainEqual(seededFacility);
+		}
+	);
+
+	standaloneTest(
+		'persists a create through the REST RPC',
+		async ({ dbAdmin, facilityManager, newFacilityName }) => {
+			const created = await createFacility(
+				facilityManager.client,
+				{ name: newFacilityName },
+				AUDIT_CTX
+			);
+			expect(created.error).toBeNull();
+			expect(created.data).toEqual(expect.any(Number));
+
+			const stored = await dbAdmin
+				.from('facilities')
+				.select('id')
+				.eq('name', newFacilityName)
+				.single();
+			expect(stored.error).toBeNull();
+			expect(stored.data?.id).toBe(created.data);
+		}
+	);
+
+	standaloneTest(
+		'persists a rename through the REST RPC',
+		async ({ dbAdmin, facilityManager, seededFacility }) => {
+			const name = `Renamed ${seededFacility.name}`;
+			const renamed = await renameFacility(
+				facilityManager.client,
+				{ id: seededFacility.id, expectedUpdatedAt: seededFacility.updated_at, name },
+				AUDIT_CTX
+			);
+			expect(renamed.error).toBeNull();
+			expect(renamed.data).toBe(seededFacility.id);
+
+			const stored = await dbAdmin
+				.from('facilities')
+				.select('name')
+				.eq('id', seededFacility.id)
+				.single();
+			expect(stored.error).toBeNull();
+			expect(stored.data?.name).toBe(name);
+		}
+	);
+
+	for (const { device, viewport, navSelector } of [
+		{
+			device: 'desktop',
+			viewport: { width: 1280, height: 800 },
+			navSelector: '[aria-label="Admin settings"]'
+		},
+		{ device: 'mobile', viewport: { width: 375, height: 812 }, navSelector: '.md\\:hidden' }
+	]) {
+		standaloneTest(
+			`opens Facilities from ${device} Settings navigation`,
+			async ({ page, facilityManager }) => {
+				await signInWithCredentials(page, facilityManager);
+				await page.setViewportSize(viewport);
+				await page.goto('/setting/manage/account');
+
+				const link = page.locator(navSelector).locator(`a[href="${facilitiesPath}"]`);
+				await expect(link).toBeVisible();
+				await link.click();
+				await expect(page).toHaveURL(new RegExp(`${facilitiesPath}$`));
+				await expect(page.getByRole('heading', { name: 'Facilities', exact: true })).toBeVisible();
+			}
+		);
+	}
+
+	standaloneTest(
+		'returns 200 for the Facilities page and displays the seeded row',
+		async ({ page, facilityManager, seededFacility }) => {
+			await signInWithCredentials(page, facilityManager);
+			const response = await page.goto(facilitiesPath);
+			expect(response?.status()).toBe(200);
+			await expect(page).toHaveURL(new RegExp(`${facilitiesPath}$`));
+			await expect(
+				page.getByRole('cell', { name: seededFacility.name, exact: true })
+			).toBeVisible();
+		}
+	);
+
+	standaloneTest(
+		'persists a create through the Facilities form',
+		async ({ dbAdmin, page, facilityManager, newFacilityName }) => {
+			await signInWithCredentials(page, facilityManager);
+			await page.goto(facilitiesPath);
+			await page.getByRole('button', { name: 'Add facility' }).click();
+			await page.getByLabel('Facility name', { exact: true }).fill(newFacilityName);
+			await page.getByRole('button', { name: 'Create facility' }).click();
+			await expect(page.getByRole('cell', { name: newFacilityName, exact: true })).toBeVisible();
+
+			const stored = await dbAdmin
+				.from('facilities')
+				.select('id')
+				.eq('name', newFacilityName)
+				.single();
+			expect(stored.error).toBeNull();
+			expect(stored.data?.id).toEqual(expect.any(Number));
+		}
+	);
+
+	standaloneTest(
+		'persists a rename through the Facilities form',
+		async ({ dbAdmin, page, facilityManager, seededFacility }) => {
+			await signInWithCredentials(page, facilityManager);
+			await page.goto(facilitiesPath);
+			const name = `Renamed ${seededFacility.name}`;
+			const row = page.getByRole('row').filter({
+				has: page.getByRole('cell', { name: seededFacility.name, exact: true })
+			});
+			await row.getByRole('button', { name: 'Rename' }).click();
+			await page.getByRole('textbox', { name: 'Facility name', exact: true }).fill(name);
+			await page.getByRole('button', { name: 'Save', exact: true }).click();
+			await expect(page.getByRole('cell', { name, exact: true })).toBeVisible();
+
+			const stored = await dbAdmin
+				.from('facilities')
+				.select('name')
+				.eq('id', seededFacility.id)
+				.single();
+			expect(stored.error).toBeNull();
+			expect(stored.data?.name).toBe(name);
+		}
+	);
+
+	standaloneTest(
+		'denies direct table writes with facility.manage alone',
+		async ({ dbAdmin, facilityManager, seededFacility, newFacilityName }) => {
+			const insert = await facilityManager.client
+				.from('facilities')
+				.insert({ name: newFacilityName });
+			expect(insert.error?.code).toBe('42501');
+			const update = await facilityManager.client
+				.from('facilities')
+				.update({ name: `Renamed ${seededFacility.name}` })
+				.eq('id', seededFacility.id);
+			expect(update.error?.code).toBe('42501');
+			const remove = await facilityManager.client
+				.from('facilities')
+				.delete()
+				.eq('id', seededFacility.id);
+			expect(remove.error?.code).toBe('42501');
+
+			await expectNoFacilityChanges(dbAdmin, seededFacility, newFacilityName);
+		}
+	);
+
+	standaloneTest(
+		'hides facilities from admin.read alone under RLS',
+		async ({ adminReadOnly, seededFacility }) => {
+			const result = await adminReadOnly.client
+				.from('facilities')
+				.select('id')
+				.eq('id', seededFacility.id);
+			expect(result.error).toBeNull();
+			expect(result.data).toEqual([]);
+		}
+	);
+
+	standaloneTest(
+		'denies both facility RPCs with admin.read alone',
+		async ({ dbAdmin, adminReadOnly, seededFacility, newFacilityName }) => {
+			const create = await createFacility(
+				adminReadOnly.client,
+				{ name: newFacilityName },
+				AUDIT_CTX
+			);
+			expect(create.error).toMatchObject({ code: '42501', hint: 'forbidden' });
+
+			const rename = await renameFacility(
+				adminReadOnly.client,
+				{
+					id: seededFacility.id,
+					expectedUpdatedAt: seededFacility.updated_at,
+					name: `Renamed ${seededFacility.name}`
+				},
+				AUDIT_CTX
+			);
+			expect(rename.error).toMatchObject({ code: '42501', hint: 'forbidden' });
+
+			await expectNoFacilityChanges(dbAdmin, seededFacility, newFacilityName);
+		}
+	);
+
+	standaloneTest(
+		'denies the Facilities link, page, and both actions with admin.read alone',
+		async ({ dbAdmin, page, adminReadOnly, seededFacility, newFacilityName }) => {
+			await signInWithCredentials(page, adminReadOnly);
+			await page.goto('/setting/manage/account');
+			await expect(page.locator(`a[href="${facilitiesPath}"]`)).toHaveCount(0);
+
+			const response = await page.request.get(facilitiesPath, { maxRedirects: 0 });
+			expect(response.status()).toBe(403);
+
+			const origin = new URL(page.url()).origin;
+			const create = await page.request.post(`${facilitiesPath}?/createFacility`, {
+				form: { name: newFacilityName },
+				headers: { Origin: origin },
+				maxRedirects: 0
+			});
+			expect(create.status()).toBe(403);
+
+			const rename = await page.request.post(`${facilitiesPath}?/renameFacility`, {
+				form: {
+					id: String(seededFacility.id),
+					expected_updated_at: seededFacility.updated_at,
+					name: `Renamed ${seededFacility.name}`
+				},
+				headers: { Origin: origin },
+				maxRedirects: 0
+			});
+			expect(rename.status()).toBe(403);
+
+			await expectNoFacilityChanges(dbAdmin, seededFacility, newFacilityName);
+		}
+	);
+
+	standaloneTest(
+		'hides sibling admin links and denies all sibling pages in hosted mode',
+		async ({ page, facilityManager }) => {
+			expect(process.env.BACKUP_UI).not.toBe('selfhosted');
+			await signInWithCredentials(page, facilityManager);
+			await page.goto('/setting/manage/account');
+
+			for (const path of siblingAdminPaths) {
+				await expect(page.locator(`a[href="${path}"]`)).toHaveCount(0);
+				const response = await page.request.get(path, { maxRedirects: 0 });
+				expect(response.status(), path).toBe(403);
+			}
+		}
+	);
+
+	standaloneTest(
+		'denies Users even with facility.manage and user.read',
+		async ({ dbAdmin, page, tracker }) => {
+			const user = await createUserWithPermissions(dbAdmin, tracker, [
+				'facility.manage',
+				'user.read'
+			]);
+			await signInWithCredentials(page, user);
+			await page.goto('/setting/manage/account');
+			await expect(page.locator('a[href="/setting/admin/users"]')).toHaveCount(0);
+			const response = await page.request.get('/setting/admin/users', { maxRedirects: 0 });
+			expect(response.status()).toBe(403);
+		}
+	);
+});
 
 test('facility RPC privileges revoke PUBLIC/anon and enforce authenticated execution', async () => {
 	const anonDb = createClient<Database>(
@@ -691,75 +1017,6 @@ test('RLS and permissions allow coordinator dropdown reads, block non-managers, 
 			AUDIT_CTX
 		);
 		expect(coordRename.error?.code).toBe('42501');
-
-		// Partial permission users: facility.manage without admin.read, and admin.read without facility.manage
-		const facilityOnly = await createUserWithPermissions(dbAdmin, tracker, ['facility.manage']);
-		const adminReadOnly = await createUserWithPermissions(dbAdmin, tracker, ['admin.read']);
-
-		for (const partial of [
-			{ label: 'facilityOnly', user: facilityOnly },
-			{ label: 'adminReadOnly', user: adminReadOnly }
-		]) {
-			const partialCreateRpc = await createFacility(
-				partial.user.client,
-				{ name: `PartialCreate-${partial.label}-${tag}` },
-				AUDIT_CTX
-			);
-			expect(partialCreateRpc.error?.code).toBe('42501');
-			expect(partialCreateRpc.error?.hint).toBe('forbidden');
-
-			const partialRenameRpc = await renameFacility(
-				partial.user.client,
-				{
-					id: seededFac.data.id,
-					expectedUpdatedAt: seededFac.data.updated_at,
-					name: `PartialRename-${partial.label}-${tag}`
-				},
-				AUDIT_CTX
-			);
-			expect(partialRenameRpc.error?.code).toBe('42501');
-			expect(partialRenameRpc.error?.hint).toBe('forbidden');
-		}
-
-		// Verify partial permission users are independently blocked on page load and BOTH server actions
-		for (const partial of [
-			{ label: 'facilityOnly', user: facilityOnly },
-			{ label: 'adminReadOnly', user: adminReadOnly }
-		]) {
-			await page.context().clearCookies();
-			await page.goto('/signin');
-			await page.locator('input[name="email"]').fill(partial.user.email);
-			await page.locator('input[name="password"]').fill(partial.user.password);
-			await page.getByRole('button', { name: /sign in/i }).click();
-			await expect(page).toHaveURL(/\/record$/);
-
-			const origin = new URL(page.url()).origin;
-			const pageRes = await page.request.get('/setting/admin/facilities', { maxRedirects: 0 });
-			expect(pageRes.status()).toBe(403);
-
-			const createActionRes = await page.request.post('/setting/admin/facilities?/createFacility', {
-				form: { name: `PartialActionCreate-${partial.label}-${tag}` },
-				headers: { Origin: origin }
-			});
-			expect(createActionRes.status()).toBe(403);
-
-			const renameActionRes = await page.request.post('/setting/admin/facilities?/renameFacility', {
-				form: {
-					id: String(seededFac.data.id),
-					expected_updated_at: seededFac.data.updated_at,
-					name: `PartialActionRename-${partial.label}-${tag}`
-				},
-				headers: { Origin: origin }
-			});
-			expect(renameActionRes.status()).toBe(403);
-		}
-
-		const seededAfterPartial = await dbAdmin
-			.from('facilities')
-			.select('name')
-			.eq('id', seededFac.data.id)
-			.single();
-		expect(seededAfterPartial.data!.name).toBe(`Coord Visible ${tag}`);
 
 		// Coordinator UI check: no Facilities link in Settings, 403 on /setting/admin/facilities
 		await page.context().clearCookies();
