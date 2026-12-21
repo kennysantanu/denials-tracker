@@ -8,6 +8,14 @@ import {
 	type AuthorizationsDefaultView,
 	type DefaultViewSource
 } from '$lib/authorization/defaultView';
+import {
+	BUILT_IN_REPORT_DEFAULT_VIEW,
+	encodeReportDefaultView,
+	parseReportDefaultViewJson,
+	REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+	validateReportDefaultView,
+	type ReportDefaultView
+} from '$lib/report/defaultView';
 import { logAudit } from '$lib/server/audit';
 import type { EventContext } from '$lib/server/auditContext';
 import type { Database } from '$lib/supabase';
@@ -54,6 +62,7 @@ export interface LoadedPageDefaultView<T> extends ResolvedPageDefaultView<T> {
 }
 
 export type LoadedAuthorizationsDefaultView = LoadedPageDefaultView<AuthorizationsDefaultView>;
+export type LoadedReportDefaultView = LoadedPageDefaultView<ReportDefaultView>;
 
 export type SavePageDefaultViewResult<T> =
 	| {
@@ -95,6 +104,7 @@ export type RemovePageDefaultViewResult =
 
 export interface StructuredDefaultViewRegistryEntry {
 	readonly name: string;
+	readonly dataType: 'json';
 	readonly validateAndEncodeJson: (
 		raw: string | null
 	) => { ok: true; encoded: string } | { ok: false; error: string };
@@ -105,6 +115,7 @@ function toRegistryEntry<T>(
 ): StructuredDefaultViewRegistryEntry {
 	return {
 		name: definition.name,
+		dataType: 'json',
 		validateAndEncodeJson(raw: string | null) {
 			const parsed = definition.parseJson(raw);
 			if (!parsed.ok) return parsed;
@@ -122,12 +133,21 @@ export const AUTHORIZATIONS_DEFAULT_VIEW_DEFINITION: PageDefaultViewDefinition<A
 		encode: encodeAuthorizationsDefaultView
 	};
 
+export const REPORT_DEFAULT_VIEW_DEFINITION: PageDefaultViewDefinition<ReportDefaultView> = {
+	name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+	builtIn: BUILT_IN_REPORT_DEFAULT_VIEW,
+	validate: validateReportDefaultView,
+	parseJson: parseReportDefaultViewJson,
+	encode: encodeReportDefaultView
+};
+
 export const PAGE_DEFAULT_VIEW_REGISTRY: ReadonlyMap<string, StructuredDefaultViewRegistryEntry> =
 	new Map([
 		[
 			AUTHORIZATIONS_DEFAULT_VIEW_DEFINITION.name,
 			toRegistryEntry(AUTHORIZATIONS_DEFAULT_VIEW_DEFINITION)
-		]
+		],
+		[REPORT_DEFAULT_VIEW_DEFINITION.name, toRegistryEntry(REPORT_DEFAULT_VIEW_DEFINITION)]
 	]);
 
 export function getPageDefaultViewRegistryEntry(
@@ -368,6 +388,13 @@ export function loadAuthorizationsDefaultViewPreference(
 	userId: string
 ): Promise<LoadedAuthorizationsDefaultView> {
 	return loadPageDefaultViewPreference(supabase, userId, AUTHORIZATIONS_DEFAULT_VIEW_DEFINITION);
+}
+
+export function loadReportDefaultViewPreference(
+	supabase: SupabaseClient<Database>,
+	userId: string
+): Promise<LoadedReportDefaultView> {
+	return loadPageDefaultViewPreference(supabase, userId, REPORT_DEFAULT_VIEW_DEFINITION);
 }
 
 export async function savePageDefaultViewPreference<T>(

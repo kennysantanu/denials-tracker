@@ -1,6 +1,10 @@
 import { error } from '@sveltejs/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME } from '$lib/authorization/defaultView';
+import {
+	BUILT_IN_REPORT_DEFAULT_VIEW,
+	REPORT_DEFAULT_VIEW_PREFERENCE_NAME
+} from '$lib/report/defaultView';
 
 const {
 	mockRequirePermission,
@@ -217,5 +221,129 @@ describe('/setting/admin/preferences setPreference for authorizations_default_vi
 		}
 		expect(mockSetSystemPreference).not.toHaveBeenCalled();
 		expect(mockLogAudit).not.toHaveBeenCalled();
+	});
+});
+
+describe('/setting/admin/preferences setPreference for report_default_view', () => {
+	beforeEach(() => {
+		mockGetSystemPreference.mockResolvedValue({
+			data: {
+				id: 19,
+				name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+				data_type: 'json',
+				value: null
+			},
+			error: null
+		});
+		mockSetSystemPreference.mockResolvedValue({ data: { id: 19 }, error: null });
+	});
+
+	it('validates and canonicalizes Report JSON, writes via service role, and audits without payload', async () => {
+		const validJson = JSON.stringify({
+			...BUILT_IN_REPORT_DEFAULT_VIEW,
+			dateMode: 'service',
+			includeClosed: true,
+			status: 'closed',
+			insuranceIds: [8, 2, 8],
+			columns: {
+				preset: null,
+				visible: ['status', 'patient']
+			}
+		});
+
+		const result = await actions.setPreference(
+			makeEvent({
+				name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+				value: validJson
+			})
+		);
+
+		expect(result).toEqual({ success: true });
+		expect(mockSetSystemPreference).toHaveBeenCalledTimes(1);
+		const [client, name, storedValue, dataType] = mockSetSystemPreference.mock.calls[0];
+		expect(client).toBe(ADMIN_CLIENT);
+		expect(name).toBe(REPORT_DEFAULT_VIEW_PREFERENCE_NAME);
+		expect(dataType).toBe('json');
+		expect(JSON.parse(storedValue)).toMatchObject({
+			dateMode: 'service',
+			includeClosed: true,
+			status: 'closed',
+			insuranceIds: [2, 8],
+			columns: { preset: null, visible: ['patient', 'status'] }
+		});
+		expect(mockLogAudit).toHaveBeenCalledWith(
+			expect.objectContaining({ actorRef: 'admin-1' }),
+			'update',
+			'preference',
+			REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+			{
+				name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+				dataType: 'json',
+				cleared: false
+			}
+		);
+		expect(mockLogAudit.mock.calls[0][4]).not.toHaveProperty('value');
+	});
+
+	it('maps blank Report JSON to SQL NULL and audits cleared without payload', async () => {
+		const result = await actions.setPreference(
+			makeEvent({
+				name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+				value: '   '
+			})
+		);
+
+		expect(result).toEqual({ success: true });
+		expect(mockSetSystemPreference).toHaveBeenCalledWith(
+			ADMIN_CLIENT,
+			REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+			null,
+			'json'
+		);
+		expect(mockLogAudit).toHaveBeenCalledWith(
+			expect.objectContaining({ actorRef: 'admin-1' }),
+			'update',
+			'preference',
+			REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+			{
+				name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+				dataType: 'json',
+				cleared: true
+			}
+		);
+	});
+
+	it('rejects invalid Report JSON including status "closed" with includeClosed false without writing', async () => {
+		for (const badValue of [
+			'{not-json',
+			JSON.stringify({ ...BUILT_IN_REPORT_DEFAULT_VIEW, includeClosed: false, status: 'closed' }),
+			JSON.stringify({ ...BUILT_IN_REPORT_DEFAULT_VIEW, pf: 'Jane' }),
+			JSON.stringify({
+				...BUILT_IN_REPORT_DEFAULT_VIEW,
+				columns: { preset: 'all', visible: ['patient', 'status'] }
+			})
+		]) {
+			const res = (await actions.setPreference(
+				makeEvent({
+					name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+					value: badValue
+				})
+			)) as any;
+			expect(res.status).toBe(400);
+		}
+		expect(mockSetSystemPreference).not.toHaveBeenCalled();
+		expect(mockLogAudit).not.toHaveBeenCalled();
+	});
+
+	it('returns 404 when the seeded report_default_view row does not exist', async () => {
+		mockGetSystemPreference.mockResolvedValueOnce({ data: null, error: null });
+		const res = (await actions.setPreference(
+			makeEvent({
+				name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+				value: JSON.stringify(BUILT_IN_REPORT_DEFAULT_VIEW)
+			})
+		)) as any;
+		expect(res.status).toBe(404);
+		expect(mockSetSystemPreference).not.toHaveBeenCalled();
 	});
 });

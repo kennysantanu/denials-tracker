@@ -1,8 +1,25 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import {
+		AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
+		BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW
+	} from '$lib/authorization/defaultView';
+	import {
+		REPORT_DEFAULT_VIEW_EXAMPLE_JSON,
+		REPORT_DEFAULT_VIEW_PREFERENCE_NAME
+	} from '$lib/report/defaultView';
 	import { toastSuccess, toastError } from '$lib/toast';
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
+
+	const STRUCTURED_EXAMPLES: Record<string, string> = {
+		[AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME]: JSON.stringify(
+			BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW,
+			null,
+			2
+		),
+		[REPORT_DEFAULT_VIEW_PREFERENCE_NAME]: REPORT_DEFAULT_VIEW_EXAMPLE_JSON
+	};
 
 	const DEFAULT_CHAT_PROMPT =
 		'You are a helpful medical billing assistant for a denials tracking application. You help users understand denial claims, generate appeal letters, and analyze billing data. Be concise and professional. When generating appeal letters, use a formal business letter format. Always base your responses on the actual data provided through tool calls.';
@@ -25,6 +42,16 @@
 	let canUpdate = $derived(
 		permissions['system_preferences.update'] === true || permissions['break_glass.admin'] === true
 	);
+	let structuredNames = $derived(new Set<string>(data.structuredPreferenceNames ?? []));
+
+	async function copyExample(text: string) {
+		try {
+			await navigator.clipboard.writeText(text);
+			toastSuccess('Example JSON copied');
+		} catch {
+			toastError('Unable to copy example JSON');
+		}
+	}
 
 	function handleResult() {
 		return ({ result }: any) => {
@@ -363,37 +390,85 @@
 		{:else}
 			<div class="space-y-3">
 				{#each data.preferences as pref (pref.id)}
+					{@const isStructured = structuredNames.has(pref.name)}
+					{@const exampleJson = STRUCTURED_EXAMPLES[pref.name] ?? null}
 					<form
 						method="POST"
 						action="?/setPreference"
 						use:enhance={() =>
 							async ({ result, update }) => {
 								handleResult()({ result });
-								await update();
+								await update({ reset: false });
 							}}
-						class="card border border-surface-200 bg-white p-4 shadow-sm"
+						class="space-y-3 card border border-surface-200 bg-white p-4 shadow-sm"
 					>
 						<input type="hidden" name="name" value={pref.name} />
 						<input type="hidden" name="data_type" value={pref.data_type ?? 'string'} />
-						<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
-							<label class="label flex-1" for="pref-{pref.id}">
-								<span class="label-text">{pref.name}</span>
-								<input
-									id="pref-{pref.id}"
-									name="value"
-									type="text"
-									value={pref.value ?? ''}
-									class="input"
-									disabled={!canUpdate}
-								/>
-								<span class="text-xs text-surface-500">
-									Type: <code>{pref.data_type ?? 'string'}</code>
-								</span>
-							</label>
-							{#if canUpdate}
-								<button type="submit" class="btn preset-filled-primary-500 btn-sm"> Save </button>
-							{/if}
-						</div>
+						{#if isStructured}
+							<div class="space-y-2">
+								<label class="label" for="pref-{pref.id}">
+									<span class="label-text font-medium">{pref.name}</span>
+									<textarea
+										id="pref-{pref.id}"
+										name="value"
+										rows="8"
+										value={pref.value ?? ''}
+										placeholder={exampleJson ?? ''}
+										class="textarea font-mono text-xs"
+										disabled={!canUpdate}
+									></textarea>
+									<span class="text-xs text-surface-500">
+										Type: <code>{pref.data_type ?? 'json'}</code> · Leave blank to clear the system default
+										and inherit built-in behavior.
+									</span>
+								</label>
+								{#if exampleJson}
+									<details class="rounded-base border border-surface-200 bg-surface-50 p-3">
+										<summary class="cursor-pointer text-xs font-medium text-surface-700">
+											Valid JSON example
+										</summary>
+										<div class="mt-2 space-y-2">
+											<pre
+												class="overflow-x-auto rounded-base bg-white p-2 font-mono text-xs text-surface-800">{exampleJson}</pre>
+											<button
+												type="button"
+												onclick={() => copyExample(exampleJson)}
+												class="btn preset-tonal btn-sm"
+											>
+												Copy example
+											</button>
+										</div>
+									</details>
+								{/if}
+								{#if canUpdate}
+									<div>
+										<button type="submit" class="btn preset-filled-primary-500 btn-sm">
+											Save
+										</button>
+									</div>
+								{/if}
+							</div>
+						{:else}
+							<div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+								<label class="label flex-1" for="pref-{pref.id}">
+									<span class="label-text">{pref.name}</span>
+									<input
+										id="pref-{pref.id}"
+										name="value"
+										type="text"
+										value={pref.value ?? ''}
+										class="input"
+										disabled={!canUpdate}
+									/>
+									<span class="text-xs text-surface-500">
+										Type: <code>{pref.data_type ?? 'string'}</code>
+									</span>
+								</label>
+								{#if canUpdate}
+									<button type="submit" class="btn preset-filled-primary-500 btn-sm"> Save </button>
+								{/if}
+							</div>
+						{/if}
 					</form>
 				{/each}
 			</div>

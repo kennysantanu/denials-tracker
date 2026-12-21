@@ -5,6 +5,10 @@ import {
 	encodeAuthorizationsDefaultView,
 	type AuthorizationsDefaultView
 } from '$lib/authorization/defaultView';
+import {
+	BUILT_IN_REPORT_DEFAULT_VIEW,
+	REPORT_DEFAULT_VIEW_PREFERENCE_NAME
+} from '$lib/report/defaultView';
 import type { EventContext } from '$lib/server/auditContext';
 
 const { mockLogAudit } = vi.hoisted(() => ({
@@ -146,9 +150,11 @@ describe('page default view registry', () => {
 		expect(STRUCTURED_USER_PREFERENCE_NAMES.has(AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME)).toBe(
 			true
 		);
+		expect(STRUCTURED_USER_PREFERENCE_NAMES.has(REPORT_DEFAULT_VIEW_PREFERENCE_NAME)).toBe(true);
 
 		const entry = getPageDefaultViewRegistryEntry(AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME);
 		expect(entry).not.toBeNull();
+		expect(entry!.dataType).toBe('json');
 		const encoded = entry!.validateAndEncodeJson(
 			JSON.stringify({
 				...PERSONAL_VIEW,
@@ -160,6 +166,29 @@ describe('page default view registry', () => {
 		if (encoded.ok) {
 			expect(JSON.parse(encoded.encoded).closed).toBe('open');
 		}
+
+		const reportEntry = getPageDefaultViewRegistryEntry(REPORT_DEFAULT_VIEW_PREFERENCE_NAME);
+		expect(reportEntry).not.toBeNull();
+		expect(reportEntry!.dataType).toBe('json');
+		const reportEncoded = reportEntry!.validateAndEncodeJson(
+			JSON.stringify({
+				...BUILT_IN_REPORT_DEFAULT_VIEW,
+				insuranceIds: [9, 2, 9]
+			})
+		);
+		expect(reportEncoded.ok).toBe(true);
+		if (reportEncoded.ok) {
+			expect(JSON.parse(reportEncoded.encoded).insuranceIds).toEqual([2, 9]);
+		}
+		expect(
+			reportEntry!.validateAndEncodeJson(
+				JSON.stringify({
+					...BUILT_IN_REPORT_DEFAULT_VIEW,
+					includeClosed: false,
+					status: 'closed'
+				})
+			).ok
+		).toBe(false);
 
 		expect(getPageDefaultViewRegistryEntry('unknown_preference')).toBeNull();
 		expect(getPageDefaultViewRegistryEntry('constructor')).toBeNull();

@@ -59,7 +59,7 @@
 
 <div class="space-y-6">
 	<nav class="text-sm text-surface-500">
-		<a href="/report" class="hover:text-primary-600">Reports</a>
+		<a href="/report" data-sveltekit-preload-data="off" class="hover:text-primary-600">Reports</a>
 		<span class="mx-2">/</span>
 		<span class="text-surface-700">KPIs</span>
 	</nav>

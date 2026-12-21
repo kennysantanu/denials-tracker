@@ -10,7 +10,8 @@ import {
 	getSystemPreferences,
 	getSystemPreference,
 	setSystemPreference,
-	MANAGED_PREFERENCE_NAMES
+	MANAGED_PREFERENCE_NAMES,
+	STRUCTURED_USER_PREFERENCE_NAMES
 } from '$lib/server/db/preferences';
 import { getWikiStatus } from '$lib/server/ai/wiki';
 import { requirePermission } from '$lib/server/authz';
@@ -56,6 +57,7 @@ export const load: PageServerLoad = async (event) => {
 
 	return {
 		preferences,
+		structuredPreferenceNames: Array.from(STRUCTURED_USER_PREFERENCE_NAMES),
 		aiBaseUrl: aiBaseUrlResult.data?.value ?? '',
 		aiModelName: aiModelNameResult.data?.value ?? '',
 		idleTimeoutMinutes: idleTimeoutResult.data?.value
@@ -316,13 +318,13 @@ export const actions: Actions = {
 				getAdminClient(),
 				name,
 				normalizedValue,
-				existing.data_type
+				structuredEntry.dataType
 			);
 			if (error) return fail(500, { error: error.message });
 
 			logAudit(buildEventContext(locals, user.id), 'update', 'preference', name, {
 				name,
-				dataType: existing.data_type,
+				dataType: structuredEntry.dataType,
 				cleared: normalizedValue === null
 			});
 

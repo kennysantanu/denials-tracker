@@ -4,14 +4,21 @@ import {
 	AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
 	BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW
 } from '$lib/authorization/defaultView';
+import {
+	BUILT_IN_REPORT_DEFAULT_VIEW,
+	REPORT_DEFAULT_VIEW_PREFERENCE_NAME
+} from '$lib/report/defaultView';
 
 const {
 	mockRequireAuthorizationAccess,
+	mockRequirePermission,
 	mockGetFacilities,
 	mockGetInsurances,
+	mockGetLabels,
 	mockGetSystemPreferences,
 	mockGetUserPreferences,
 	mockLoadAuthorizationsDefaultViewPreference,
+	mockLoadReportDefaultViewPreference,
 	mockSetUserPreference,
 	mockNamedPrefMaybeSingle,
 	mockUserPrefUpsert,
@@ -22,11 +29,14 @@ const {
 	mockLogAudit
 } = vi.hoisted(() => ({
 	mockRequireAuthorizationAccess: vi.fn(),
+	mockRequirePermission: vi.fn(),
 	mockGetFacilities: vi.fn(),
 	mockGetInsurances: vi.fn(),
+	mockGetLabels: vi.fn(),
 	mockGetSystemPreferences: vi.fn(),
 	mockGetUserPreferences: vi.fn(),
 	mockLoadAuthorizationsDefaultViewPreference: vi.fn(),
+	mockLoadReportDefaultViewPreference: vi.fn(),
 	mockSetUserPreference: vi.fn(),
 	mockNamedPrefMaybeSingle: vi.fn(),
 	mockUserPrefUpsert: vi.fn(),
@@ -46,11 +56,17 @@ vi.mock('$lib/server/authorizationAccess', async () => {
 		requireAuthorizationAccess: (...args: unknown[]) => mockRequireAuthorizationAccess(...args)
 	};
 });
+vi.mock('$lib/server/authz', () => ({
+	requirePermission: (...args: unknown[]) => mockRequirePermission(...args)
+}));
 vi.mock('$lib/server/db/facilities', () => ({
 	getFacilities: (...args: unknown[]) => mockGetFacilities(...args)
 }));
 vi.mock('$lib/server/db/insurances', () => ({
 	getInsurances: (...args: unknown[]) => mockGetInsurances(...args)
+}));
+vi.mock('$lib/server/db/labels', () => ({
+	getLabels: (...args: unknown[]) => mockGetLabels(...args)
 }));
 vi.mock('$lib/server/db/preferences', async () => {
 	const actual = await vi.importActual<typeof import('$lib/server/db/preferences')>(
@@ -62,6 +78,8 @@ vi.mock('$lib/server/db/preferences', async () => {
 		getUserPreferences: (...args: unknown[]) => mockGetUserPreferences(...args),
 		loadAuthorizationsDefaultViewPreference: (...args: unknown[]) =>
 			mockLoadAuthorizationsDefaultViewPreference(...args),
+		loadReportDefaultViewPreference: (...args: unknown[]) =>
+			mockLoadReportDefaultViewPreference(...args),
 		setUserPreference: (...args: unknown[]) => mockSetUserPreference(...args)
 	};
 });
@@ -122,10 +140,17 @@ function makeLoadEvent(effectivePermissions: Record<string, boolean>) {
 }
 
 function makePostEvent(
-	fields: Record<string, string>,
+	fields: Record<string, string | string[]>,
 	prefLookup?: { data: { id: number; name: string } | null; error: unknown }
 ) {
-	const body = new URLSearchParams(fields);
+	const body = new URLSearchParams();
+	for (const [key, value] of Object.entries(fields)) {
+		if (Array.isArray(value)) {
+			for (const entry of value) body.append(key, entry);
+		} else {
+			body.set(key, value);
+		}
+	}
 	const supabase = makeSupabase(prefLookup);
 	return {
 		request: new Request('http://localhost/setting/manage/preferences', {
@@ -146,11 +171,13 @@ function makePostEvent(
 beforeEach(() => {
 	vi.clearAllMocks();
 	mockRequireAuthorizationAccess.mockResolvedValue({ id: 'user-1' });
+	mockRequirePermission.mockResolvedValue(undefined);
 	mockGetSystemPreferences.mockResolvedValue({
 		data: [
 			{ id: 1, name: 'ai_enabled', data_type: 'boolean', value: 'false' },
 			{ id: 2, name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME, data_type: 'json', value: null },
-			{ id: 3, name: 'theme_density', data_type: 'string', value: 'comfortable' }
+			{ id: 3, name: 'theme_density', data_type: 'string', value: 'comfortable' },
+			{ id: 4, name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME, data_type: 'json', value: null }
 		],
 		error: null
 	});
@@ -167,6 +194,12 @@ beforeEach(() => {
 				user_id: 'user-1',
 				user_value: 'compact',
 				preferences: { name: 'theme_density', data_type: 'string' }
+			},
+			{
+				preference_id: 4,
+				user_id: 'user-1',
+				user_value: '{"version":1}',
+				preferences: { name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME, data_type: 'json' }
 			}
 		],
 		error: null
@@ -191,12 +224,27 @@ beforeEach(() => {
 		systemView: null,
 		systemInvalid: false
 	});
+	mockLoadReportDefaultViewPreference.mockResolvedValue({
+		available: true,
+		preferenceId: 4,
+		effectiveView: BUILT_IN_REPORT_DEFAULT_VIEW,
+		effectiveSource: 'builtin',
+		hasPersonalOverride: false,
+		personalView: null,
+		personalInvalid: false,
+		systemView: null,
+		systemInvalid: false
+	});
 	mockGetFacilities.mockResolvedValue({
 		data: [{ id: 1, name: 'North Dialysis' }],
 		error: null
 	});
 	mockGetInsurances.mockResolvedValue({
 		data: [{ id: 10, name: 'Blue Cross' }],
+		error: null
+	});
+	mockGetLabels.mockResolvedValue({
+		data: [{ id: 20, label_name: 'Priority', bg_color: '#fef3c7', txt_color: '#92400e' }],
 		error: null
 	});
 	mockSetUserPreference.mockResolvedValue({ data: { preference_id: 2 }, error: null });
@@ -211,13 +259,16 @@ describe('/setting/manage/preferences load', () => {
 		)) as any;
 
 		expect(data.authorizationDefaultView).toBeNull();
+		expect(data.reportDefaultView).toBeNull();
 		expect(data.systemPreferences.map((p: { name: string }) => p.name)).toEqual(['theme_density']);
 		expect(data.userPreferences.map((p: { preference_id: number }) => p.preference_id)).toEqual([
 			3
 		]);
 		expect(mockLoadAuthorizationsDefaultViewPreference).not.toHaveBeenCalled();
+		expect(mockLoadReportDefaultViewPreference).not.toHaveBeenCalled();
 		expect(mockGetFacilities).not.toHaveBeenCalled();
 		expect(mockGetInsurances).not.toHaveBeenCalled();
+		expect(mockGetLabels).not.toHaveBeenCalled();
 	});
 
 	it('loads structured default view, facilities, and insurances for permitted users while excluding it from generic lists', async () => {
@@ -240,22 +291,66 @@ describe('/setting/manage/preferences load', () => {
 			facilities: [{ id: 1, name: 'North Dialysis' }],
 			insurances: [{ id: 10, name: 'Blue Cross' }]
 		});
+		expect(data.reportDefaultView).toBeNull();
 		expect(mockLoadAuthorizationsDefaultViewPreference).toHaveBeenCalledTimes(1);
+		expect(mockLoadReportDefaultViewPreference).not.toHaveBeenCalled();
 		expect(mockGetFacilities).toHaveBeenCalledTimes(1);
 		expect(mockGetInsurances).toHaveBeenCalledTimes(1);
+		expect(mockGetLabels).not.toHaveBeenCalled();
+	});
+
+	it('gates Report card independently and skips catalog lookups when insurance.read and label.read are absent', async () => {
+		const data = (await load(makeLoadEvent({ 'report.read': true }))) as any;
+
+		expect(data.authorizationDefaultView).toBeNull();
+		expect(data.reportDefaultView).toMatchObject({
+			available: true,
+			effectiveSource: 'builtin',
+			hasPersonalOverride: false,
+			insurances: { permissionGranted: false, loadError: null, options: [] },
+			labels: { permissionGranted: false, loadError: null, options: [] }
+		});
+		expect(mockLoadAuthorizationsDefaultViewPreference).not.toHaveBeenCalled();
+		expect(mockLoadReportDefaultViewPreference).toHaveBeenCalledTimes(1);
+		expect(mockGetFacilities).not.toHaveBeenCalled();
+		expect(mockGetInsurances).not.toHaveBeenCalled();
+		expect(mockGetLabels).not.toHaveBeenCalled();
+	});
+
+	it('loads permitted Report catalogs and reports lookup failures distinctly', async () => {
+		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		mockGetInsurances.mockResolvedValueOnce({ data: null, error: { code: '50000' } });
+
+		const data = (await load(
+			makeLoadEvent({ 'report.read': true, 'insurance.read': true, 'label.read': true })
+		)) as any;
+
+		expect(data.reportDefaultView.insurances).toMatchObject({
+			permissionGranted: true,
+			options: []
+		});
+		expect(data.reportDefaultView.insurances.loadError).toMatch(/unable to load insurance/i);
+		expect(data.reportDefaultView.labels).toEqual({
+			permissionGranted: true,
+			loadError: null,
+			options: [{ id: 20, name: 'Priority', bgColor: '#fef3c7', txtColor: '#92400e' }]
+		});
+		errSpy.mockRestore();
 	});
 });
 
 describe('/setting/manage/preferences actions', () => {
-	it('rejects structured preferences in the generic setPreference action', async () => {
-		const result = (await actions.setPreference(
-			makePostEvent(
-				{ preference_id: '2', value: '{}' },
-				{ data: { id: 2, name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME }, error: null }
-			)
-		)) as any;
+	it('rejects both structured preferences in the generic setPreference action', async () => {
+		for (const pref of [
+			{ id: 2, name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME },
+			{ id: 4, name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME }
+		]) {
+			const result = (await actions.setPreference(
+				makePostEvent({ preference_id: String(pref.id), value: '{}' }, { data: pref, error: null })
+			)) as any;
 
-		expect(result.status).toBe(400);
+			expect(result.status).toBe(400);
+		}
 		expect(mockSetUserPreference).not.toHaveBeenCalled();
 		expect(mockLogAudit).not.toHaveBeenCalled();
 	});
@@ -294,7 +389,7 @@ describe('/setting/manage/preferences actions', () => {
 				pageSize: '50'
 			})
 		);
-		expect(validResult).toEqual({ success: true });
+		expect(validResult).toEqual({ success: true, section: 'authorizations' });
 		expect(mockUserPrefUpsert).toHaveBeenCalledTimes(1);
 		const [row, options] = mockUserPrefUpsert.mock.calls[0];
 		expect(row.preference_id).toBe(2);
@@ -339,7 +434,7 @@ describe('/setting/manage/preferences actions', () => {
 
 		const event = makePostEvent({});
 		const result = await actions.removeAuthorizationsDefaultView(event);
-		expect(result).toEqual({ success: true });
+		expect(result).toEqual({ success: true, section: 'authorizations' });
 		expect(event.locals.supabase.from).toHaveBeenCalledWith('preference_users');
 		expect(mockUserPrefDelete).toHaveBeenCalledTimes(1);
 		expect(mockUserPrefDeleteEq).toHaveBeenNthCalledWith(1, 'preference_id', 2);
@@ -351,6 +446,135 @@ describe('/setting/manage/preferences actions', () => {
 			'2',
 			{
 				name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
+				operation: 'remove_default_view'
+			}
+		);
+	});
+
+	it('saveReportDefaultView enforces report.read, rejects closed-only combo without writing, saves canonical JSON, and audits without payload', async () => {
+		mockNamedPrefMaybeSingle.mockResolvedValue({
+			data: {
+				id: 4,
+				name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+				data_type: 'json',
+				value: null
+			},
+			error: null
+		});
+
+		mockRequirePermission.mockImplementationOnce(async () => {
+			error(403, 'Forbidden');
+		});
+		await expect(
+			actions.saveReportDefaultView(
+				makePostEvent({
+					dateMode: 'lastNote',
+					dateRangeKind: 'last_30',
+					status: 'all',
+					visibleCols: ['patient']
+				})
+			)
+		).rejects.toMatchObject({ status: 403 });
+		expect(mockUserPrefUpsert).not.toHaveBeenCalled();
+
+		// Reject status: closed with includeClosed: false without writing
+		const invalidClosed = (await actions.saveReportDefaultView(
+			makePostEvent({
+				dateMode: 'lastNote',
+				dateRangeKind: 'last_30',
+				status: 'closed',
+				visibleCols: ['patient']
+			})
+		)) as any;
+		expect(invalidClosed.status).toBe(400);
+		expect(invalidClosed.data.section).toBe('report');
+		expect(mockUserPrefUpsert).not.toHaveBeenCalled();
+
+		const validResult = await actions.saveReportDefaultView(
+			makePostEvent({
+				dateMode: 'service',
+				dateRangeKind: 'this_year',
+				includeClosed: 'true',
+				status: 'closed',
+				insuranceIds: ['10', '3', '10'],
+				labelIds: ['20'],
+				followUpUrgency: 'overdue',
+				billedMin: '0',
+				billedMax: '250.50',
+				sortKey: '',
+				sortDir: 'asc',
+				visibleCols: ['status', 'patient']
+			})
+		);
+		expect(validResult).toEqual({ success: true, section: 'report' });
+		expect(mockRequirePermission).toHaveBeenCalledWith(expect.anything(), 'report.read', {
+			resourceType: 'report'
+		});
+		expect(mockUserPrefUpsert).toHaveBeenCalledTimes(1);
+		const [row, options] = mockUserPrefUpsert.mock.calls[0];
+		expect(row.preference_id).toBe(4);
+		expect(row.user_id).toBe('user-1');
+		expect(options).toEqual({ onConflict: 'preference_id,user_id' });
+		expect(JSON.parse(row.user_value)).toEqual({
+			version: 1,
+			dateMode: 'service',
+			dateRange: { kind: 'this_year' },
+			includeClosed: true,
+			status: 'closed',
+			insuranceIds: [3, 10],
+			labelIds: [20],
+			followUpUrgency: 'overdue',
+			followUpDateRange: { from: null, through: null },
+			serviceDateRange: { from: null, through: null },
+			billed: { min: 0, max: 250.5 },
+			noteDateRange: { from: null, through: null },
+			sort: { key: null, dir: 'asc' },
+			columns: { preset: null, visible: ['patient', 'status'] }
+		});
+		expect(mockLogAudit).toHaveBeenCalledWith(
+			expect.objectContaining({ actorRef: 'user-1' }),
+			'update',
+			'preference',
+			'4',
+			{
+				name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+				operation: 'save_default_view'
+			}
+		);
+	});
+
+	it('removeReportDefaultView enforces report.read, deletes caller-scoped row, and audits without payload', async () => {
+		mockNamedPrefMaybeSingle.mockResolvedValue({
+			data: {
+				id: 4,
+				name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
+				data_type: 'json',
+				value: null
+			},
+			error: null
+		});
+
+		mockRequirePermission.mockImplementationOnce(async () => {
+			error(403, 'Forbidden');
+		});
+		await expect(actions.removeReportDefaultView(makePostEvent({}))).rejects.toMatchObject({
+			status: 403
+		});
+		expect(mockUserPrefDelete).not.toHaveBeenCalled();
+
+		const event = makePostEvent({});
+		const result = await actions.removeReportDefaultView(event);
+		expect(result).toEqual({ success: true, section: 'report' });
+		expect(mockUserPrefDelete).toHaveBeenCalledTimes(1);
+		expect(mockUserPrefDeleteEq).toHaveBeenNthCalledWith(1, 'preference_id', 4);
+		expect(mockUserPrefDeleteEq).toHaveBeenNthCalledWith(2, 'user_id', 'user-1');
+		expect(mockLogAudit).toHaveBeenCalledWith(
+			expect.objectContaining({ actorRef: 'user-1' }),
+			'delete',
+			'preference',
+			'4',
+			{
+				name: REPORT_DEFAULT_VIEW_PREFERENCE_NAME,
 				operation: 'remove_default_view'
 			}
 		);

@@ -1,11 +1,35 @@
 ﻿<script lang="ts">
-	import { goto, replaceState } from '$app/navigation';
+	import { afterNavigate, goto, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { Combobox, Popover } from '@skeletonlabs/skeleton-svelte';
 	import { ListCollection } from '@zag-js/collection';
 	import { formatDate } from '$lib/utils';
 	import { updateChatContext } from '$lib/stores/chatContext.svelte';
+	import { deriveReportColumnPreset, resolveReportDatePreset } from '$lib/report/defaultView';
+	import {
+		buildCompleteReportUrl,
+		buildReportShallowEditUrl,
+		extractAppliedReportScopeQuery,
+		hasRecognizedReportQuery,
+		parseExplicitReportQuery,
+		type AppliedReportScopeQuery,
+		type ReportClientQueryState
+	} from '$lib/report/query';
+	import {
+		REPORT_ALL_COLS,
+		REPORT_DATE_PRESETS,
+		REPORT_DATE_PRESET_LABELS,
+		REPORT_FOLLOW_UP_URGENCY_LABELS,
+		REPORT_PRESETS,
+		type ReportColKey,
+		type ReportColumnPreset,
+		type ReportDateMode,
+		type ReportDatePresetKey,
+		type ReportFollowUpUrgency,
+		type ReportSortDirection,
+		type ReportStatusFilter
+	} from '$lib/report/types';
 	import type { ReportRow } from '$lib/server/db/reports';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronUp from '@lucide/svelte/icons/chevron-up';
@@ -17,266 +41,367 @@
 
 	const canExport = $derived((page.data as any).effectivePermissions?.['report.export'] === true);
 
-	// -- column definitions ----------------------------------------------------
+	// -- date range presets (clinic calendar date from server) -----------------
 
-	type ColKey =
-		| 'patient'
-		| 'service_date'
-		| 'follow_up_date'
-		| 'billed'
-		| 'insurances'
-		| 'labels'
-		| 'last_note'
-		| 'status';
-
-	const ALL_COLS: { key: ColKey; label: string }[] = [
-		{ key: 'patient', label: 'Patient' },
-		{ key: 'service_date', label: 'Service Date' },
-		{ key: 'follow_up_date', label: 'Follow-up Date' },
-		{ key: 'billed', label: 'Billed Amount' },
-		{ key: 'insurances', label: 'Insurance' },
-		{ key: 'labels', label: 'Labels' },
-		{ key: 'last_note', label: 'Last Note' },
-		{ key: 'status', label: 'Status' }
-	];
-
-	type Preset = 'all' | 'followup' | 'billing' | 'activity';
-
-	const PRESETS: Record<Preset, { label: string; cols: ColKey[] }> = {
-		all: {
-			label: 'All',
-			cols: [
-				'patient',
-				'service_date',
-				'follow_up_date',
-				'billed',
-				'insurances',
-				'labels',
-				'last_note'
-			]
-		},
-		followup: {
-			label: 'Follow-up',
-			cols: ['patient', 'follow_up_date', 'insurances', 'labels']
-		},
-		billing: {
-			label: 'Billing',
-			cols: ['patient', 'service_date', 'billed', 'insurances']
-		},
-		activity: {
-			label: 'Activity',
-			cols: ['patient', 'service_date', 'insurances', 'last_note']
-		}
-	};
-
-	const STORAGE_KEY = 'report_visible_cols';
-
-	// -- date range presets ---------------------------------------------------
-
-	type DatePresetKey = 'today' | 'last_30' | 'last_90' | 'this_year' | 'last_year';
-
-	function toDateStr(d: Date): string {
-		return d.toISOString().slice(0, 10);
+	function applyDatePreset(key: ReportDatePresetKey) {
+		const { from, through } = resolveReportDatePreset(key, data.today);
+		startDate = from;
+		endDate = through;
 	}
 
-	const DATE_PRESETS: {
-		key: DatePresetKey;
-		label: string;
-		getDates: () => { start: string; end: string };
-	}[] = [
-		{
-			key: 'today',
-			label: 'Today',
-			getDates: () => {
-				const today = toDateStr(new Date());
-				return { start: today, end: today };
-			}
-		},
-		{
-			key: 'last_30',
-			label: 'Last 30 Days',
-			getDates: () => {
-				const end = new Date();
-				end.setHours(0, 0, 0, 0);
-				const start = new Date(end);
-				start.setDate(start.getDate() - 29);
-				return { start: toDateStr(start), end: toDateStr(end) };
-			}
-		},
-		{
-			key: 'last_90',
-			label: 'Last 90 Days',
-			getDates: () => {
-				const end = new Date();
-				end.setHours(0, 0, 0, 0);
-				const start = new Date(end);
-				start.setDate(start.getDate() - 89);
-				return { start: toDateStr(start), end: toDateStr(end) };
-			}
-		},
-		{
-			key: 'this_year',
-			label: 'This Year',
-			getDates: () => {
-				const y = new Date().getFullYear();
-				return { start: `${y}-01-01`, end: `${y}-12-31` };
-			}
-		},
-		{
-			key: 'last_year',
-			label: 'Last Year',
-			getDates: () => {
-				const y = new Date().getFullYear() - 1;
-				return { start: `${y}-01-01`, end: `${y}-12-31` };
-			}
-		}
-	];
-
-	function applyDatePreset(key: DatePresetKey) {
-		const preset = DATE_PRESETS.find((p) => p.key === key);
-		if (!preset) return;
-		const { start, end } = preset.getDates();
-		startDate = start;
-		endDate = end;
-	}
-
-	let activeDatePreset = $derived.by<DatePresetKey | null>(() => {
-		const match = DATE_PRESETS.find((p) => {
-			const { start, end } = p.getDates();
-			return start === startDate && end === endDate;
+	let activeDatePreset = $derived.by<ReportDatePresetKey | null>(() => {
+		if (showAll) return null;
+		const match = REPORT_DATE_PRESETS.find((key) => {
+			const { from, through } = resolveReportDatePreset(key, data.today);
+			return from === startDate && through === endDate;
 		});
-		return match?.key ?? null;
+		return match ?? null;
 	});
 
-	function loadStoredCols(): ColKey[] | null {
-		if (typeof localStorage === 'undefined') return null;
-		try {
-			const raw = localStorage.getItem(STORAGE_KEY);
-			if (!raw) return null;
-			const parsed = JSON.parse(raw) as unknown;
-			if (!Array.isArray(parsed)) return null;
-			const valid = ALL_COLS.map((c) => c.key);
-			const filtered = (parsed as string[]).filter((k): k is ColKey => valid.includes(k as ColKey));
-			return filtered.length > 0 ? filtered : null;
-		} catch {
-			return null;
-		}
-	}
+	// -- initial seed from server-parsed explicit URL --------------------------
 
-	// -- sort / filter / url types ---------------------------------------------
+	const seed = untrack(() => ({
+		startDate: data.startDate,
+		endDate: data.endDate,
+		showAll: data.showAll,
+		includeClosed: data.includeClosed,
+		dateMode: data.dateMode as ReportDateMode,
+		appliedScopeQuery: { ...data.query.appliedScopeQuery },
+		sortKey: data.query.sortKey,
+		sortDir: data.query.sortDir,
+		visibleCols: [...data.query.visibleCols],
+		patientFilter: data.query.patientFilter,
+		noteFilter: data.query.noteFilter,
+		insuranceIds: [...data.query.insuranceIds],
+		labelIds: [...data.query.labelIds],
+		showFilters: data.query.showFilters,
+		followUpUrgency: data.query.followUpUrgency,
+		followUpStart: data.query.followUpStart,
+		followUpEnd: data.query.followUpEnd,
+		serviceDateStart: data.query.serviceDateStart,
+		serviceDateEnd: data.query.serviceDateEnd,
+		billedMin: data.query.billedMin,
+		billedMax: data.query.billedMax,
+		noteStart: data.query.noteStart,
+		noteEnd: data.query.noteEnd,
+		statusFilter: data.query.statusFilter
+	}));
 
-	type SortKey = ColKey;
-	const VALID_SORT_KEYS: SortKey[] = ALL_COLS.map((c) => c.key);
+	// Applied server scope URL params (independent of Generate drafts)
+	let appliedScopeQuery = $state<AppliedReportScopeQuery>(seed.appliedScopeQuery);
 
-	type FollowUpUrgency = 'all' | 'overdue' | 'today' | 'this_week' | 'upcoming' | 'none';
-	const VALID_FOLLOW_UP_URGENCIES: FollowUpUrgency[] = [
-		'all',
-		'overdue',
-		'today',
-		'this_week',
-		'upcoming',
-		'none'
-	];
-
-	const seed = untrack(() => {
-		const sp = new URL(page.url).searchParams;
-		const sk = sp.get('sortKey');
-		const presetParam = sp.get('preset') as Preset | null;
-		const fuu = sp.get('fuu') as FollowUpUrgency | null;
-		const bminRaw = sp.get('bmin');
-		const bmaxRaw = sp.get('bmax');
-		return {
-			startDate: data.startDate,
-			endDate: data.endDate,
-			includeClosed: data.includeClosed,
-			dateMode: data.dateMode,
-			sortKey: sk && VALID_SORT_KEYS.includes(sk as SortKey) ? (sk as SortKey) : null,
-			sortDir: (sp.get('sortDir') === 'asc'
-				? 'asc'
-				: sp.get('sortDir') === 'desc'
-					? 'desc'
-					: null) as 'asc' | 'desc' | null,
-			patientFilter: sp.get('pf') ?? '',
-			noteFilter: sp.get('nf') ?? '',
-			insuranceFilter:
-				sp
-					.get('ins')
-					?.split(',')
-					.map(Number)
-					.filter((n) => !isNaN(n) && n > 0) ?? [],
-			labelFilter:
-				sp
-					.get('lbl')
-					?.split(',')
-					.map(Number)
-					.filter((n) => !isNaN(n) && n > 0) ?? [],
-			showFilters: sp.get('sf') === '1',
-			preset: (presetParam && presetParam in PRESETS ? presetParam : 'all') as Preset,
-			showAll: sp.get('all') === '1',
-			followUpUrgency: fuu && VALID_FOLLOW_UP_URGENCIES.includes(fuu) ? fuu : 'all',
-			followUpStart: sp.get('fus') ?? '',
-			followUpEnd: sp.get('fue') ?? '',
-			serviceDateStart: sp.get('sds') ?? '',
-			serviceDateEnd: sp.get('sde') ?? '',
-			billedMin: bminRaw !== null ? parseFloat(bminRaw) : NaN,
-			billedMax: bmaxRaw !== null ? parseFloat(bmaxRaw) : NaN,
-			noteStart: sp.get('lns') ?? '',
-			noteEnd: sp.get('lne') ?? '',
-			statusFilter: (sp.get('st') === 'open'
-				? 'open'
-				: sp.get('st') === 'closed'
-					? 'closed'
-					: 'all') as 'all' | 'open' | 'closed'
-		};
-	});
-
+	// Generate drafts (only applied when Generate Report is clicked)
 	let startDate = $state(seed.startDate);
 	let endDate = $state(seed.endDate);
 	let showAll = $state(seed.showAll);
 	let includeClosed = $state(seed.includeClosed);
-	let dateMode = $state<'service' | 'lastNote'>(seed.dateMode);
-	let activePreset = $state<Preset>(seed.preset);
-	let visibleCols = $state<ColKey[]>(loadStoredCols() ?? PRESETS[seed.preset].cols);
+	let dateMode = $state<ReportDateMode>(seed.dateMode);
 
-	function applyPreset(p: Preset) {
-		activePreset = p;
-		visibleCols = [...PRESETS[p].cols];
-		if (typeof localStorage !== 'undefined') {
-			localStorage.setItem(STORAGE_KEY, JSON.stringify(visibleCols));
+	// Client view & filter state (applies immediately)
+	let sortKey = $state<ReportColKey>(seed.sortKey);
+	let sortDir = $state<ReportSortDirection>(seed.sortDir);
+	let visibleCols = $state<ReportColKey[]>(seed.visibleCols);
+	const activePreset = $derived<ReportColumnPreset | null>(deriveReportColumnPreset(visibleCols));
+
+	let patientFilter = $state(seed.patientFilter);
+	let patientFilterRaw = $state(seed.patientFilter);
+	let noteFilter = $state(seed.noteFilter);
+	let noteFilterRaw = $state(seed.noteFilter);
+	let insuranceFilter = $state<number[]>(seed.insuranceIds);
+	let labelFilter = $state<number[]>(seed.labelIds);
+	let showFilters = $state(seed.showFilters);
+	let showMoreFilters = $state(false);
+	let followUpUrgency = $state<ReportFollowUpUrgency>(seed.followUpUrgency);
+	let followUpStart = $state(seed.followUpStart);
+	let followUpEnd = $state(seed.followUpEnd);
+	let serviceDateStart = $state(seed.serviceDateStart);
+	let serviceDateEnd = $state(seed.serviceDateEnd);
+	let billedMin = $state<number | null>(seed.billedMin);
+	let billedMax = $state<number | null>(seed.billedMax);
+	let noteStart = $state(seed.noteStart);
+	let noteEnd = $state(seed.noteEnd);
+	let statusFilter = $state<ReportStatusFilter>(seed.statusFilter);
+
+	let insSearchInput = $state('');
+	let lblSearchInput = $state('');
+
+	// -- URL sync & Generate coordination -------------------------------------
+
+	let patientDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	let noteDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	let deferredFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+	interface PendingGenerate {
+		seq: number;
+		targetHref: string;
+		submittedPatient: string;
+		submittedNote: string;
+	}
+
+	let generateSeq = 0;
+	let activeGenerate: PendingGenerate | null = null;
+	let deferredUrlSync = false;
+
+	function clearPendingTextTimers() {
+		if (patientDebounceTimer !== null) {
+			clearTimeout(patientDebounceTimer);
+			patientDebounceTimer = null;
+		}
+		if (noteDebounceTimer !== null) {
+			clearTimeout(noteDebounceTimer);
+			noteDebounceTimer = null;
+		}
+		if (deferredFlushTimer !== null) {
+			clearTimeout(deferredFlushTimer);
+			deferredFlushTimer = null;
 		}
 	}
 
-	function toggleCol(key: ColKey) {
+	onDestroy(() => {
+		clearPendingTextTimers();
+	});
+
+	function normalizeOptionalNumber(value: number | null | undefined): number | null {
+		if (value === null || value === undefined || Number.isNaN(value)) return null;
+		return value;
+	}
+
+	function currentClientState(overrides?: {
+		patientFilter?: string;
+		noteFilter?: string;
+	}): ReportClientQueryState {
+		return {
+			sortKey,
+			sortDir,
+			visibleCols,
+			patientFilter: overrides?.patientFilter ?? patientFilter,
+			noteFilter: overrides?.noteFilter ?? noteFilter,
+			insuranceIds: insuranceFilter,
+			labelIds: labelFilter,
+			showFilters,
+			followUpUrgency,
+			followUpStart,
+			followUpEnd,
+			serviceDateStart,
+			serviceDateEnd,
+			billedMin: normalizeOptionalNumber(billedMin),
+			billedMax: normalizeOptionalNumber(billedMax),
+			noteStart,
+			noteEnd,
+			statusFilter
+		};
+	}
+
+	function syncClientUrl() {
+		if (activeGenerate !== null) {
+			deferredUrlSync = true;
+			return;
+		}
+		const currentUrl =
+			typeof window !== 'undefined' ? new URL(window.location.href) : new URL(page.url);
+		const nextUrl = buildReportShallowEditUrl(currentUrl, appliedScopeQuery, currentClientState());
+		if (typeof window !== 'undefined' && nextUrl.href === window.location.href) {
+			return;
+		}
+		replaceState(nextUrl, page.state);
+	}
+
+	function scheduleDeferredTextFlush() {
+		if (deferredFlushTimer !== null) {
+			clearTimeout(deferredFlushTimer);
+		}
+		deferredFlushTimer = setTimeout(() => {
+			deferredFlushTimer = null;
+			patientFilter = patientFilterRaw;
+			noteFilter = noteFilterRaw;
+			syncClientUrl();
+		}, 150);
+	}
+
+	function handlePatientInput() {
+		if (patientDebounceTimer !== null) {
+			clearTimeout(patientDebounceTimer);
+		}
+		patientDebounceTimer = setTimeout(() => {
+			patientDebounceTimer = null;
+			patientFilter = patientFilterRaw;
+			syncClientUrl();
+		}, 150);
+	}
+
+	function handleNoteInput() {
+		if (noteDebounceTimer !== null) {
+			clearTimeout(noteDebounceTimer);
+		}
+		noteDebounceTimer = setTimeout(() => {
+			noteDebounceTimer = null;
+			noteFilter = noteFilterRaw;
+			syncClientUrl();
+		}, 150);
+	}
+
+	async function generateReport() {
+		clearPendingTextTimers();
+		const submittedPatient = patientFilterRaw;
+		const submittedNote = noteFilterRaw;
+		patientFilter = submittedPatient;
+		noteFilter = submittedNote;
+
+		const url = buildCompleteReportUrl(
+			page.url,
+			{
+				showAll,
+				startDate,
+				endDate,
+				includeClosed,
+				dateMode,
+				...currentClientState({
+					patientFilter: submittedPatient,
+					noteFilter: submittedNote
+				})
+			},
+			data.today
+		);
+
+		const seq = ++generateSeq;
+		activeGenerate = {
+			seq,
+			targetHref: url.href,
+			submittedPatient: submittedPatient.trim(),
+			submittedNote: submittedNote.trim()
+		};
+		deferredUrlSync = false;
+
+		try {
+			await goto(url);
+		} finally {
+			if (activeGenerate?.seq === seq) {
+				const pending = activeGenerate;
+				activeGenerate = null;
+				const hasNewerText =
+					patientFilterRaw.trim() !== pending.submittedPatient ||
+					noteFilterRaw.trim() !== pending.submittedNote;
+				if (hasNewerText || deferredUrlSync) {
+					deferredUrlSync = false;
+					scheduleDeferredTextFlush();
+				}
+			}
+		}
+	}
+
+	afterNavigate((navigation) => {
+		if (navigation.type === 'enter') return;
+
+		const pending = activeGenerate;
+		const targetHref = navigation.to?.url.href;
+
+		if (
+			pending !== null &&
+			navigation.type === 'goto' &&
+			targetHref !== undefined &&
+			targetHref === pending.targetHref
+		) {
+			activeGenerate = null;
+			appliedScopeQuery = extractAppliedReportScopeQuery(page.url.searchParams);
+			startDate = data.startDate;
+			endDate = data.endDate;
+			showAll = data.showAll;
+			includeClosed = data.includeClosed;
+			dateMode = data.dateMode;
+
+			const hasNewerText =
+				patientFilterRaw.trim() !== pending.submittedPatient ||
+				noteFilterRaw.trim() !== pending.submittedNote;
+			if (hasNewerText || deferredUrlSync) {
+				deferredUrlSync = false;
+				scheduleDeferredTextFlush();
+			}
+			return;
+		}
+
+		// Link navigation, history traversal (Back/Forward), or superseded Generate
+		activeGenerate = null;
+		deferredUrlSync = false;
+		clearPendingTextTimers();
+
+		const browserUrl =
+			typeof window !== 'undefined' ? new URL(window.location.href) : new URL(page.url);
+
+		let sourceUrl: URL;
+		if (!hasRecognizedReportQuery(browserUrl.searchParams)) {
+			sourceUrl = new URL(page.url);
+			if (typeof window !== 'undefined' && sourceUrl.href !== window.location.href) {
+				replaceState(sourceUrl, page.state);
+			}
+		} else {
+			sourceUrl = browserUrl;
+		}
+
+		const reseeded = parseExplicitReportQuery(sourceUrl.searchParams, data.today);
+		appliedScopeQuery = extractAppliedReportScopeQuery(sourceUrl.searchParams);
+
+		// Applied scope comes from server seed
+		startDate = data.startDate;
+		endDate = data.endDate;
+		showAll = data.showAll;
+		includeClosed = data.includeClosed;
+		dateMode = data.dateMode;
+
+		// Client view & filter fields come from the browser address (or redirected page.url)
+		sortKey = reseeded.sortKey;
+		sortDir = reseeded.sortDir;
+		visibleCols = [...reseeded.visibleCols];
+		patientFilter = reseeded.patientFilter;
+		patientFilterRaw = reseeded.patientFilter;
+		noteFilter = reseeded.noteFilter;
+		noteFilterRaw = reseeded.noteFilter;
+		insuranceFilter = [...reseeded.insuranceIds];
+		labelFilter = [...reseeded.labelIds];
+		showFilters = reseeded.showFilters;
+		followUpUrgency = reseeded.followUpUrgency;
+		followUpStart = reseeded.followUpStart;
+		followUpEnd = reseeded.followUpEnd;
+		serviceDateStart = reseeded.serviceDateStart;
+		serviceDateEnd = reseeded.serviceDateEnd;
+		billedMin = reseeded.billedMin;
+		billedMax = reseeded.billedMax;
+		noteStart = reseeded.noteStart;
+		noteEnd = reseeded.noteEnd;
+		statusFilter = reseeded.statusFilter;
+		insSearchInput = '';
+		lblSearchInput = '';
+	});
+
+	// -- column & sort actions -------------------------------------------------
+
+	function applyPreset(p: ReportColumnPreset) {
+		visibleCols = [...REPORT_PRESETS[p].cols];
+		syncClientUrl();
+	}
+
+	function toggleCol(key: ReportColKey) {
 		if (visibleCols.includes(key)) {
 			if (visibleCols.length === 1) return;
 			visibleCols = visibleCols.filter((k) => k !== key);
 		} else {
-			const order = ALL_COLS.map((c) => c.key);
+			const order = REPORT_ALL_COLS.map((c) => c.key);
 			visibleCols = order.filter((k) => visibleCols.includes(k) || k === key);
 		}
-		if (typeof localStorage !== 'undefined') {
-			localStorage.setItem(STORAGE_KEY, JSON.stringify(visibleCols));
-		}
-		const match = (Object.keys(PRESETS) as Preset[]).find(
-			(p) =>
-				PRESETS[p].cols.length === visibleCols.length &&
-				PRESETS[p].cols.every((k, i) => visibleCols[i] === k)
-		);
-		activePreset = match ?? 'all';
+		syncClientUrl();
 	}
 
-	function generateReport() {
-		const url = new URL('/report', page.url);
-		if (showAll) {
-			url.searchParams.set('all', '1');
-		} else {
-			url.searchParams.set('startDate', startDate);
-			url.searchParams.set('endDate', endDate);
+	function toggleSort(key: ReportColKey) {
+		if (sortKey === key) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+		else {
+			sortKey = key;
+			sortDir = 'asc';
 		}
-		url.searchParams.set('includeClosed', String(includeClosed));
-		url.searchParams.set('dateMode', dateMode);
-		applyClientQueryState(url);
-		goto(url);
+		syncClientUrl();
+	}
+
+	function sortAriaSort(key: ReportColKey): 'ascending' | 'descending' | 'none' {
+		if (sortKey !== key) return 'none';
+		return sortDir === 'asc' ? 'ascending' : 'descending';
 	}
 
 	function formatCurrency(value: number | null | undefined): string {
@@ -311,64 +436,10 @@
 		return null;
 	}
 
-	// -- sort ------------------------------------------------------------------
-
-	let sortKey = $state<SortKey>(
-		seed.sortKey ?? (seed.dateMode === 'lastNote' ? 'last_note' : 'service_date')
-	);
-	let sortDir = $state<'asc' | 'desc'>(seed.sortDir ?? 'desc');
-
-	function toggleSort(key: SortKey) {
-		if (sortKey === key) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
-		else {
-			sortKey = key;
-			sortDir = 'asc';
-		}
-	}
-
-	function sortAriaSort(key: SortKey): 'ascending' | 'descending' | 'none' {
-		if (sortKey !== key) return 'none';
-		return sortDir === 'asc' ? 'ascending' : 'descending';
-	}
-
 	// -- client filters --------------------------------------------------------
 
-	let patientFilter = $state(seed.patientFilter);
-	let patientFilterRaw = $state(seed.patientFilter);
-	let noteFilter = $state(seed.noteFilter);
-	let noteFilterRaw = $state(seed.noteFilter);
-	let insuranceFilter = $state<number[]>(seed.insuranceFilter);
-	let labelFilter = $state<number[]>(seed.labelFilter);
-	let showFilters = $state(seed.showFilters);
-	let showMoreFilters = $state(false);
-	let followUpUrgency = $state<FollowUpUrgency>(seed.followUpUrgency);
-	let followUpStart = $state(seed.followUpStart);
-	let followUpEnd = $state(seed.followUpEnd);
-	let serviceDateStart = $state(seed.serviceDateStart);
-	let serviceDateEnd = $state(seed.serviceDateEnd);
-	let billedMin = $state<number>(seed.billedMin);
-	let billedMax = $state<number>(seed.billedMax);
-	let noteStart = $state(seed.noteStart);
-	let noteEnd = $state(seed.noteEnd);
-	let statusFilter = $state<'all' | 'open' | 'closed'>(seed.statusFilter);
-
-	// debounce text filter inputs
-	$effect(() => {
-		const v = patientFilterRaw;
-		const t = setTimeout(() => {
-			patientFilter = v;
-		}, 150);
-		return () => clearTimeout(t);
-	});
-	$effect(() => {
-		const v = noteFilterRaw;
-		const t = setTimeout(() => {
-			noteFilter = v;
-		}, 150);
-		return () => clearTimeout(t);
-	});
-
 	function clearFilters() {
+		clearPendingTextTimers();
 		patientFilter = '';
 		patientFilterRaw = '';
 		noteFilter = '';
@@ -382,17 +453,65 @@
 		followUpEnd = '';
 		serviceDateStart = '';
 		serviceDateEnd = '';
-		billedMin = NaN;
-		billedMax = NaN;
+		billedMin = null;
+		billedMax = null;
 		noteStart = '';
 		noteEnd = '';
 		statusFilter = 'all';
+		syncClientUrl();
+	}
+
+	const availableInsurances = $derived.by(() => {
+		const map = new Map<number, string>();
+		for (const r of data.reportData as ReportRow[]) {
+			for (const ins of r.insurances) map.set(ins.id, ins.name);
+		}
+		return Array.from(map.entries())
+			.map(([id, name]) => ({ id, name }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	});
+
+	const availableLabels = $derived.by(() => {
+		const map = new Map<number, { name: string; bg: string; txt: string }>();
+		for (const r of data.reportData as ReportRow[]) {
+			for (const lbl of r.labels) {
+				map.set(lbl.id, { name: lbl.label_name, bg: lbl.bg_color, txt: lbl.txt_color });
+			}
+		}
+		return Array.from(map.entries())
+			.map(([id, v]) => ({ id, ...v }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	});
+
+	function formatSelectedInsuranceName(id: number): string {
+		const fromRows = availableInsurances.find((i) => i.id === id);
+		if (fromRows) return fromRows.name;
+		const fromLookup = data.catalogLookups?.insurances.names[id];
+		if (fromLookup) return fromLookup;
+		const status = data.catalogLookups?.insurances.status;
+		if (status === 'access_limited') return `#${id} (access limited)`;
+		if (status === 'error') return `#${id} (lookup failed)`;
+		return `#${id} (not found)`;
+	}
+
+	function formatSelectedLabelName(id: number): string {
+		const fromRows = availableLabels.find((l) => l.id === id);
+		if (fromRows) return fromRows.name;
+		const fromLookup = data.catalogLookups?.labels.names[id];
+		if (fromLookup) return fromLookup;
+		const status = data.catalogLookups?.labels.status;
+		if (status === 'access_limited') return `#${id} (access limited)`;
+		if (status === 'error') return `#${id} (lookup failed)`;
+		return `#${id} (not found)`;
 	}
 
 	type FilterChip = { key: string; label: string; clear: () => void };
 
 	const activeFilterChips = $derived.by<FilterChip[]>(() => {
 		const chips: FilterChip[] = [];
+		const minVal = normalizeOptionalNumber(billedMin);
+		const maxVal = normalizeOptionalNumber(billedMax);
+
 		if (patientFilter.trim())
 			chips.push({
 				key: 'patient',
@@ -400,6 +519,7 @@
 				clear: () => {
 					patientFilter = '';
 					patientFilterRaw = '';
+					syncClientUrl();
 				}
 			});
 		if (noteFilter.trim())
@@ -409,6 +529,7 @@
 				clear: () => {
 					noteFilter = '';
 					noteFilterRaw = '';
+					syncClientUrl();
 				}
 			});
 		if (statusFilter !== 'all')
@@ -417,22 +538,16 @@
 				label: `Status: ${statusFilter === 'open' ? 'Open' : 'Closed'}`,
 				clear: () => {
 					statusFilter = 'all';
+					syncClientUrl();
 				}
 			});
 		if (followUpUrgency !== 'all') {
-			const urgencyLabels: Record<FollowUpUrgency, string> = {
-				all: 'All',
-				overdue: 'Overdue',
-				today: 'Due Today',
-				this_week: 'Due This Week',
-				upcoming: 'Upcoming',
-				none: 'No Date'
-			};
 			chips.push({
 				key: 'fuu',
-				label: `Follow-up: ${urgencyLabels[followUpUrgency]}`,
+				label: `Follow-up: ${REPORT_FOLLOW_UP_URGENCY_LABELS[followUpUrgency]}`,
 				clear: () => {
 					followUpUrgency = 'all';
+					syncClientUrl();
 				}
 			});
 		}
@@ -443,6 +558,7 @@
 				clear: () => {
 					followUpStart = '';
 					followUpEnd = '';
+					syncClientUrl();
 				}
 			});
 		if (serviceDateStart || serviceDateEnd)
@@ -452,17 +568,19 @@
 				clear: () => {
 					serviceDateStart = '';
 					serviceDateEnd = '';
+					syncClientUrl();
 				}
 			});
-		if (!isNaN(billedMin) || !isNaN(billedMax)) {
-			const min = isNaN(billedMin) ? '$0' : `$${billedMin}`;
-			const max = isNaN(billedMax) ? 'no limit' : `$${billedMax}`;
+		if (minVal !== null || maxVal !== null) {
+			const min = minVal === null ? '$0' : `$${minVal}`;
+			const max = maxVal === null ? 'no limit' : `$${maxVal}`;
 			chips.push({
 				key: 'billed',
 				label: `Billed: ${min} to ${max}`,
 				clear: () => {
-					billedMin = NaN;
-					billedMax = NaN;
+					billedMin = null;
+					billedMax = null;
+					syncClientUrl();
 				}
 			});
 		}
@@ -473,25 +591,26 @@
 				clear: () => {
 					noteStart = '';
 					noteEnd = '';
+					syncClientUrl();
 				}
 			});
 		for (const id of insuranceFilter) {
-			const ins = availableInsurances.find((i) => i.id === id);
 			chips.push({
 				key: `ins_${id}`,
-				label: `Insurance: ${ins?.name ?? id}`,
+				label: `Insurance: ${formatSelectedInsuranceName(id)}`,
 				clear: () => {
 					insuranceFilter = insuranceFilter.filter((i) => i !== id);
+					syncClientUrl();
 				}
 			});
 		}
 		for (const id of labelFilter) {
-			const lbl = availableLabels.find((l) => l.id === id);
 			chips.push({
 				key: `lbl_${id}`,
-				label: `Label: ${lbl?.name ?? id}`,
+				label: `Label: ${formatSelectedLabelName(id)}`,
 				clear: () => {
 					labelFilter = labelFilter.filter((l) => l !== id);
+					syncClientUrl();
 				}
 			});
 		}
@@ -501,7 +620,7 @@
 	const hasActiveFilters = $derived(activeFilterChips.length > 0);
 
 	function exportCsv() {
-		const headers = ALL_COLS.filter((c) => visibleCols.includes(c.key)).map((c) => c.label);
+		const headers = REPORT_ALL_COLS.filter((c) => visibleCols.includes(c.key)).map((c) => c.label);
 		const rows = sortedRows.map((r) =>
 			visibleCols
 				.map((col) => {
@@ -533,35 +652,10 @@
 		const url = URL.createObjectURL(blob);
 		const a = document.createElement('a');
 		a.href = url;
-		a.download = `denials-tracker-report-${new Date().toISOString().slice(0, 10)}.csv`;
+		a.download = `denials-tracker-report-${data.today}.csv`;
 		a.click();
 		URL.revokeObjectURL(url);
 	}
-
-	const availableInsurances = $derived.by(() => {
-		const map = new Map<number, string>();
-		for (const r of data.reportData as ReportRow[]) {
-			for (const ins of r.insurances) map.set(ins.id, ins.name);
-		}
-		return Array.from(map.entries())
-			.map(([id, name]) => ({ id, name }))
-			.sort((a, b) => a.name.localeCompare(b.name));
-	});
-
-	const availableLabels = $derived.by(() => {
-		const map = new Map<number, { name: string; bg: string; txt: string }>();
-		for (const r of data.reportData as ReportRow[]) {
-			for (const lbl of r.labels) {
-				map.set(lbl.id, { name: lbl.label_name, bg: lbl.bg_color, txt: lbl.txt_color });
-			}
-		}
-		return Array.from(map.entries())
-			.map(([id, v]) => ({ id, ...v }))
-			.sort((a, b) => a.name.localeCompare(b.name));
-	});
-
-	let insSearchInput = $state('');
-	let lblSearchInput = $state('');
 
 	let filteredInsItems = $derived(
 		insSearchInput
@@ -619,6 +713,9 @@
 		const rows = data.reportData as ReportRow[];
 		const pf = patientFilter.trim().toLowerCase();
 		const nf = noteFilter.trim().toLowerCase();
+		const minVal = normalizeOptionalNumber(billedMin);
+		const maxVal = normalizeOptionalNumber(billedMax);
+
 		return rows.filter((r) => {
 			if (pf && !patientDisplay(r).toLowerCase().includes(pf)) return false;
 			if (nf) {
@@ -653,8 +750,8 @@
 			}
 			if (serviceDateStart && (r.service_start_date ?? '') < serviceDateStart) return false;
 			if (serviceDateEnd && (r.service_start_date ?? '') > serviceDateEnd) return false;
-			if (!isNaN(billedMin) && (r.billed_amount ?? 0) < billedMin) return false;
-			if (!isNaN(billedMax) && (r.billed_amount ?? 0) > billedMax) return false;
+			if (minVal !== null && (r.billed_amount ?? 0) < minVal) return false;
+			if (maxVal !== null && (r.billed_amount ?? 0) > maxVal) return false;
 			if (noteStart || noteEnd) {
 				const noteDate = r.last_note?.created_at?.slice(0, 10) ?? '';
 				if (!noteDate) return false;
@@ -705,65 +802,14 @@
 
 	const colSpan = $derived(visibleCols.length);
 
-	function applyClientQueryState(url: URL) {
-		const sp = url.searchParams;
-		sp.set('sortKey', sortKey);
-		sp.set('sortDir', sortDir);
-		sp.set('preset', activePreset);
-		if (showAll) sp.set('all', '1');
-		else sp.delete('all');
-		if (patientFilter.trim()) sp.set('pf', patientFilter.trim());
-		else sp.delete('pf');
-		if (noteFilter.trim()) sp.set('nf', noteFilter.trim());
-		else sp.delete('nf');
-		if (insuranceFilter.length) sp.set('ins', insuranceFilter.join(','));
-		else sp.delete('ins');
-		if (labelFilter.length) sp.set('lbl', labelFilter.join(','));
-		else sp.delete('lbl');
-		if (showFilters) sp.set('sf', '1');
-		else sp.delete('sf');
-		if (followUpUrgency !== 'all') sp.set('fuu', followUpUrgency);
-		else sp.delete('fuu');
-		if (followUpStart) sp.set('fus', followUpStart);
-		else sp.delete('fus');
-		if (followUpEnd) sp.set('fue', followUpEnd);
-		else sp.delete('fue');
-		if (serviceDateStart) sp.set('sds', serviceDateStart);
-		else sp.delete('sds');
-		if (serviceDateEnd) sp.set('sde', serviceDateEnd);
-		else sp.delete('sde');
-		if (!isNaN(billedMin)) sp.set('bmin', String(billedMin));
-		else sp.delete('bmin');
-		if (!isNaN(billedMax)) sp.set('bmax', String(billedMax));
-		else sp.delete('bmax');
-		if (noteStart) sp.set('lns', noteStart);
-		else sp.delete('lns');
-		if (noteEnd) sp.set('lne', noteEnd);
-		else sp.delete('lne');
-		if (statusFilter !== 'all') sp.set('st', statusFilter);
-		else sp.delete('st');
-	}
-
-	$effect(() => {
-		const url = untrack(() => new URL(page.url));
-		applyClientQueryState(url);
-		const nextUrl = url.toString();
-		const currentUrl = untrack(() => page.url.toString());
-		if (nextUrl === currentUrl) return;
-		replaceState(
-			url,
-			untrack(() => page.state)
-		);
-	});
-
 	$effect(() => {
 		updateChatContext({
 			route: '/report',
 			pageData: {
-				startDate,
-				endDate,
-				includeClosed,
-				dateMode,
+				startDate: data.startDate,
+				endDate: data.endDate,
+				includeClosed: data.includeClosed,
+				dateMode: data.dateMode,
 				recordCount: data.reportData.length,
 				filteredCount: sortedRows.length
 			}
@@ -775,7 +821,7 @@
 	<title>Report | Denials Tracker</title>
 </svelte:head>
 
-{#snippet sortIndicator(key: SortKey)}
+{#snippet sortIndicator()}
 	{#if sortDir === 'asc'}
 		<ArrowUp class="h-3 w-3" />
 	{:else}
@@ -801,7 +847,7 @@
 		</div>
 	</header>
 
-	<!-- â”€â”€ Data Source card (server-side, requires Generate) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ -->
+	<!-- Data Source card (server-side, requires Generate) -->
 	<div class="no-print space-y-3 card border border-surface-200 bg-white p-4 shadow-sm">
 		<h2 class="text-xs font-semibold tracking-wide text-surface-500 uppercase">Data Source</h2>
 		<div class="flex flex-wrap items-end gap-4">
@@ -813,7 +859,7 @@
 						<button
 							type="button"
 							onclick={() => {
-								dateMode = item.v as 'service' | 'lastNote';
+								dateMode = item.v as ReportDateMode;
 							}}
 							class="btn btn-sm {dateMode === item.v
 								? 'preset-tonal-primary'
@@ -828,20 +874,22 @@
 				<span class="text-xs font-medium text-surface-600">Quick Range</span>
 				<div class="flex flex-wrap gap-1">
 					<button
+						type="button"
 						onclick={() => {
 							showAll = true;
 						}}
 						class="btn btn-sm {showAll ? 'preset-tonal-primary' : 'hover:preset-tonal'}">All</button
 					>
-					{#each DATE_PRESETS as p (p.key)}
+					{#each REPORT_DATE_PRESETS as key (key)}
 						<button
+							type="button"
 							onclick={() => {
 								showAll = false;
-								applyDatePreset(p.key);
+								applyDatePreset(key);
 							}}
-							class="btn btn-sm {!showAll && activeDatePreset === p.key
+							class="btn btn-sm {!showAll && activeDatePreset === key
 								? 'preset-tonal-primary'
-								: 'hover:preset-tonal'}">{p.label}</button
+								: 'hover:preset-tonal'}">{REPORT_DATE_PRESET_LABELS[key]}</button
 						>
 					{/each}
 				</div>
@@ -880,13 +928,17 @@
 			</label>
 
 			<!-- Generate -->
-			<button onclick={generateReport} class="mb-0.5 btn self-end preset-filled-primary-500 btn-sm">
+			<button
+				type="button"
+				onclick={generateReport}
+				class="mb-0.5 btn self-end preset-filled-primary-500 btn-sm"
+			>
 				Generate Report
 			</button>
 		</div>
 	</div>
 
-	<!-- â”€â”€ Filters & View card (client-side, instant) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ -->
+	<!-- Filters & View card (client-side, instant) -->
 	<div
 		class="no-print relative z-20 space-y-3 card border border-surface-200 bg-white p-4 shadow-sm"
 	>
@@ -898,9 +950,18 @@
 					<strong class="text-surface-700">{data.reportData.length}</strong>
 				</span>
 				{#if hasActiveFilters}
-					<button class="btn preset-tonal-error btn-sm" onclick={clearFilters}>Clear all</button>
+					<button type="button" class="btn preset-tonal-error btn-sm" onclick={clearFilters}
+						>Clear all</button
+					>
 				{/if}
-				<button class="btn preset-tonal btn-sm" onclick={() => (showFilters = !showFilters)}>
+				<button
+					type="button"
+					class="btn preset-tonal btn-sm"
+					onclick={() => {
+						showFilters = !showFilters;
+						syncClientUrl();
+					}}
+				>
 					{showFilters ? 'Hide Filters' : 'Filters'}
 				</button>
 			</div>
@@ -915,6 +976,7 @@
 						<input
 							type="text"
 							bind:value={patientFilterRaw}
+							oninput={handlePatientInput}
 							placeholder="Search by name..."
 							class="input text-sm"
 						/>
@@ -924,6 +986,7 @@
 						<input
 							type="text"
 							bind:value={noteFilterRaw}
+							oninput={handleNoteInput}
 							placeholder="Search notes..."
 							class="input text-sm"
 						/>
@@ -935,7 +998,8 @@
 								<button
 									type="button"
 									onclick={() => {
-										statusFilter = item.v as 'all' | 'open' | 'closed';
+										statusFilter = item.v as ReportStatusFilter;
+										syncClientUrl();
 									}}
 									class="btn btn-sm {statusFilter === item.v
 										? 'preset-tonal-primary'
@@ -958,6 +1022,7 @@
 							value={insSelectedValues}
 							onValueChange={(details) => {
 								insuranceFilter = details.value.map(Number);
+								syncClientUrl();
 							}}
 							inputValue={insSearchInput}
 							onInputValueChange={(details) => {
@@ -982,10 +1047,10 @@
 											item={ins}
 											class="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm hover:bg-surface-100 data-highlighted:bg-surface-100"
 										>
-										<Combobox.ItemIndicator>
-											<Check class="h-3.5 w-3.5 text-primary-600" strokeWidth={2.5} />
-										</Combobox.ItemIndicator>
-										<Combobox.ItemText>{ins.name}</Combobox.ItemText>
+											<Combobox.ItemIndicator>
+												<Check class="h-3.5 w-3.5 text-primary-600" strokeWidth={2.5} />
+											</Combobox.ItemIndicator>
+											<Combobox.ItemText>{ins.name}</Combobox.ItemText>
 										</Combobox.Item>
 									{/each}
 									{#if filteredInsItems.length === 0}
@@ -1006,6 +1071,7 @@
 							value={lblSelectedValues}
 							onValueChange={(details) => {
 								labelFilter = details.value.map(Number);
+								syncClientUrl();
 							}}
 							inputValue={lblSearchInput}
 							onInputValueChange={(details) => {
@@ -1030,10 +1096,10 @@
 											item={lbl}
 											class="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm hover:bg-surface-100 data-highlighted:bg-surface-100"
 										>
-										<Combobox.ItemIndicator>
-											<Check class="h-3.5 w-3.5 text-primary-600" strokeWidth={2.5} />
-										</Combobox.ItemIndicator>
-										<Combobox.ItemText>
+											<Combobox.ItemIndicator>
+												<Check class="h-3.5 w-3.5 text-primary-600" strokeWidth={2.5} />
+											</Combobox.ItemIndicator>
+											<Combobox.ItemText>
 												<span
 													class="rounded-base px-2 py-0.5 text-xs"
 													style="background-color: {lbl.bg}; color: {lbl.txt};">{lbl.name}</span
@@ -1051,7 +1117,7 @@
 
 					<label class="label min-w-40 flex-1">
 						<span class="label-text text-xs">Follow-up Urgency</span>
-						<select class="select text-sm" bind:value={followUpUrgency}>
+						<select class="select text-sm" bind:value={followUpUrgency} onchange={syncClientUrl}>
 							<option value="all">All urgency</option>
 							<option value="overdue">Overdue</option>
 							<option value="today">Due Today</option>
@@ -1068,13 +1134,13 @@
 					class="-ml-1 btn btn-sm text-surface-500 hover:preset-tonal"
 					onclick={() => (showMoreFilters = !showMoreFilters)}
 				>
-				{#if showMoreFilters}
-					<ChevronUp class="h-3 w-3" />
-					Fewer filters
-				{:else}
-					<ChevronDown class="h-3 w-3" />
-					More filters
-				{/if}
+					{#if showMoreFilters}
+						<ChevronUp class="h-3 w-3" />
+						Fewer filters
+					{:else}
+						<ChevronDown class="h-3 w-3" />
+						More filters
+					{/if}
 				</button>
 
 				{#if showMoreFilters}
@@ -1083,17 +1149,28 @@
 					>
 						<div class="flex flex-col gap-1">
 							<span class="text-xs font-medium text-surface-600">Service Date From</span>
-							<input type="date" bind:value={serviceDateStart} class="input text-xs" />
+							<input
+								type="date"
+								bind:value={serviceDateStart}
+								onchange={syncClientUrl}
+								class="input text-xs"
+							/>
 						</div>
 						<div class="flex flex-col gap-1">
 							<span class="text-xs font-medium text-surface-600">Service Date To</span>
-							<input type="date" bind:value={serviceDateEnd} class="input text-xs" />
+							<input
+								type="date"
+								bind:value={serviceDateEnd}
+								onchange={syncClientUrl}
+								class="input text-xs"
+							/>
 						</div>
 						<div class="flex flex-col gap-1">
 							<span class="text-xs font-medium text-surface-600">Billed Min ($)</span>
 							<input
 								type="number"
 								bind:value={billedMin}
+								oninput={syncClientUrl}
 								placeholder="0.00"
 								min="0"
 								step="0.01"
@@ -1105,6 +1182,7 @@
 							<input
 								type="number"
 								bind:value={billedMax}
+								oninput={syncClientUrl}
 								placeholder="no limit"
 								min="0"
 								step="0.01"
@@ -1113,19 +1191,39 @@
 						</div>
 						<div class="flex flex-col gap-1">
 							<span class="text-xs font-medium text-surface-600">Follow-up From</span>
-							<input type="date" bind:value={followUpStart} class="input text-xs" />
+							<input
+								type="date"
+								bind:value={followUpStart}
+								onchange={syncClientUrl}
+								class="input text-xs"
+							/>
 						</div>
 						<div class="flex flex-col gap-1">
 							<span class="text-xs font-medium text-surface-600">Follow-up To</span>
-							<input type="date" bind:value={followUpEnd} class="input text-xs" />
+							<input
+								type="date"
+								bind:value={followUpEnd}
+								onchange={syncClientUrl}
+								class="input text-xs"
+							/>
 						</div>
 						<div class="flex flex-col gap-1">
 							<span class="text-xs font-medium text-surface-600">Note Date From</span>
-							<input type="date" bind:value={noteStart} class="input text-xs" />
+							<input
+								type="date"
+								bind:value={noteStart}
+								onchange={syncClientUrl}
+								class="input text-xs"
+							/>
 						</div>
 						<div class="flex flex-col gap-1">
 							<span class="text-xs font-medium text-surface-600">Note Date To</span>
-							<input type="date" bind:value={noteEnd} class="input text-xs" />
+							<input
+								type="date"
+								bind:value={noteEnd}
+								onchange={syncClientUrl}
+								class="input text-xs"
+							/>
 						</div>
 					</div>
 				{/if}
@@ -1139,9 +1237,10 @@
 				: ''}"
 		>
 			<span class="text-xs font-semibold tracking-wide text-surface-500 uppercase">Preset:</span>
-			{#each Object.entries(PRESETS) as [key, preset] (key)}
+			{#each Object.entries(REPORT_PRESETS) as [key, preset] (key)}
 				<button
-					onclick={() => applyPreset(key as Preset)}
+					type="button"
+					onclick={() => applyPreset(key as ReportColumnPreset)}
 					class="btn btn-sm {activePreset === key ? 'preset-tonal-primary' : 'hover:preset-tonal'}"
 					>{preset.label}</button
 				>
@@ -1155,13 +1254,14 @@
 					<Popover.Content
 						class="w-48 rounded-container border border-surface-200 bg-white py-2 shadow-lg"
 					>
-						{#each ALL_COLS as col (col.key)}
+						{#each REPORT_ALL_COLS as col (col.key)}
 							<label
 								class="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm hover:bg-surface-50"
 							>
 								<input
 									type="checkbox"
 									checked={visibleCols.includes(col.key)}
+									disabled={visibleCols.length === 1 && visibleCols.includes(col.key)}
 									onchange={() => toggleCol(col.key)}
 									class="rounded-base"
 								/>
@@ -1175,7 +1275,7 @@
 
 		<!-- Active filter chips -->
 		{#if hasActiveFilters}
-			<div class="flex flex-wrap gap-1.5">
+			<div class="flex flex-wrap gap-1.5" data-testid="report-active-filter-chips">
 				{#each activeFilterChips as chip (chip.key)}
 					<span class="badge flex items-center gap-0.5 preset-tonal-primary text-xs">
 						{chip.label}
@@ -1183,7 +1283,7 @@
 							type="button"
 							onclick={chip.clear}
 							class="ml-0.5 rounded-full px-0.5 hover:bg-primary-200 focus:outline-none"
-							aria-label="Remove filter">&times;</button
+							aria-label="Remove {chip.label}">&times;</button
 						>
 					</span>
 				{/each}
@@ -1191,7 +1291,7 @@
 		{/if}
 	</div>
 
-	<!-- â”€â”€ Table â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ -->
+	<!-- Table -->
 	<div class="table-wrap">
 		<table class="table caption-bottom">
 			<thead class="sticky top-0 z-10 bg-white">
@@ -1201,9 +1301,9 @@
 							aria-sort={sortAriaSort('patient')}
 							class="px-3 py-2.5 text-left text-xs font-semibold tracking-wide text-surface-600 uppercase"
 						>
-							<button class="sort-btn" onclick={() => toggleSort('patient')}>
+							<button type="button" class="sort-btn" onclick={() => toggleSort('patient')}>
 								Patient{#if sortKey === 'patient'}
-									<span class="text-primary-500">{@render sortIndicator('patient')}</span>{/if}
+									<span class="text-primary-500">{@render sortIndicator()}</span>{/if}
 							</button>
 						</th>
 					{/if}
@@ -1212,9 +1312,9 @@
 							aria-sort={sortAriaSort('service_date')}
 							class="px-3 py-2.5 text-left text-xs font-semibold tracking-wide text-surface-600 uppercase"
 						>
-							<button class="sort-btn" onclick={() => toggleSort('service_date')}>
+							<button type="button" class="sort-btn" onclick={() => toggleSort('service_date')}>
 								Service Date{#if sortKey === 'service_date'}
-									<span class="text-primary-500">{@render sortIndicator('service_date')}</span>{/if}
+									<span class="text-primary-500">{@render sortIndicator()}</span>{/if}
 							</button>
 						</th>
 					{/if}
@@ -1223,9 +1323,9 @@
 							aria-sort={sortAriaSort('follow_up_date')}
 							class="px-3 py-2.5 text-left text-xs font-semibold tracking-wide text-surface-600 uppercase"
 						>
-							<button class="sort-btn" onclick={() => toggleSort('follow_up_date')}>
+							<button type="button" class="sort-btn" onclick={() => toggleSort('follow_up_date')}>
 								Follow-up{#if sortKey === 'follow_up_date'}
-									<span class="text-primary-500">{@render sortIndicator('follow_up_date')}</span>{/if}
+									<span class="text-primary-500">{@render sortIndicator()}</span>{/if}
 							</button>
 						</th>
 					{/if}
@@ -1234,9 +1334,9 @@
 							aria-sort={sortAriaSort('billed')}
 							class="px-3 py-2.5 text-right text-xs font-semibold tracking-wide text-surface-600 uppercase"
 						>
-							<button class="sort-btn" onclick={() => toggleSort('billed')}>
+							<button type="button" class="sort-btn" onclick={() => toggleSort('billed')}>
 								Billed{#if sortKey === 'billed'}
-									<span class="text-primary-500">{@render sortIndicator('billed')}</span>{/if}
+									<span class="text-primary-500">{@render sortIndicator()}</span>{/if}
 							</button>
 						</th>
 					{/if}
@@ -1245,9 +1345,9 @@
 							aria-sort={sortAriaSort('insurances')}
 							class="px-3 py-2.5 text-left text-xs font-semibold tracking-wide text-surface-600 uppercase"
 						>
-							<button class="sort-btn" onclick={() => toggleSort('insurances')}>
+							<button type="button" class="sort-btn" onclick={() => toggleSort('insurances')}>
 								Insurance{#if sortKey === 'insurances'}
-									<span class="text-primary-500">{@render sortIndicator('insurances')}</span>{/if}
+									<span class="text-primary-500">{@render sortIndicator()}</span>{/if}
 							</button>
 						</th>
 					{/if}
@@ -1256,9 +1356,9 @@
 							aria-sort={sortAriaSort('labels')}
 							class="px-3 py-2.5 text-left text-xs font-semibold tracking-wide text-surface-600 uppercase"
 						>
-							<button class="sort-btn" onclick={() => toggleSort('labels')}>
+							<button type="button" class="sort-btn" onclick={() => toggleSort('labels')}>
 								Labels{#if sortKey === 'labels'}
-									<span class="text-primary-500">{@render sortIndicator('labels')}</span>{/if}
+									<span class="text-primary-500">{@render sortIndicator()}</span>{/if}
 							</button>
 						</th>
 					{/if}
@@ -1267,9 +1367,9 @@
 							aria-sort={sortAriaSort('last_note')}
 							class="px-3 py-2.5 text-left text-xs font-semibold tracking-wide text-surface-600 uppercase"
 						>
-							<button class="sort-btn" onclick={() => toggleSort('last_note')}>
+							<button type="button" class="sort-btn" onclick={() => toggleSort('last_note')}>
 								Last Note{#if sortKey === 'last_note'}
-									<span class="text-primary-500">{@render sortIndicator('last_note')}</span>{/if}
+									<span class="text-primary-500">{@render sortIndicator()}</span>{/if}
 							</button>
 						</th>
 					{/if}
@@ -1278,9 +1378,9 @@
 							aria-sort={sortAriaSort('status')}
 							class="px-3 py-2.5 text-left text-xs font-semibold tracking-wide text-surface-600 uppercase"
 						>
-							<button class="sort-btn" onclick={() => toggleSort('status')}>
+							<button type="button" class="sort-btn" onclick={() => toggleSort('status')}>
 								Status{#if sortKey === 'status'}
-									<span class="text-primary-500">{@render sortIndicator('status')}</span>{/if}
+									<span class="text-primary-500">{@render sortIndicator()}</span>{/if}
 							</button>
 						</th>
 					{/if}
