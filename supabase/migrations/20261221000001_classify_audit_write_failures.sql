@@ -6,7 +6,9 @@
 --    and re-raise with original SQLSTATE and HINT = 'audit_write_failed'.
 -- 3. public.replace_role_permissions: wrap only the direct public.audit_log insert
 --    and re-raise with original SQLSTATE and HINT = 'audit_write_failed'.
--- Preserves SECURITY DEFINER, search_path, transaction boundaries, and privileges.
+-- Preserves SECURITY DEFINER, per-function search_path ('' on close_denial_as_paid;
+-- public, pg_temp on write_event and replace_role_permissions), transaction boundaries,
+-- and privileges.
 
 CREATE OR REPLACE FUNCTION public.write_event(
   p_stream     text,
@@ -494,7 +496,7 @@ CREATE OR REPLACE FUNCTION public.close_denial_as_paid(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_temp
+SET search_path = ''
 AS $$
 DECLARE
   v_actor_id uuid;

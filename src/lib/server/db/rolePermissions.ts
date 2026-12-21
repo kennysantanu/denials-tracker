@@ -1,10 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '$lib/supabase';
-import {
-	AUDIT_WRITE_FAILED_MESSAGE,
-	isTaggedAuditWriteFailure,
-	recordAuditFailure
-} from '$lib/server/auditHealth';
+import { isTaggedAuditWriteFailure, recordAuditFailure } from '$lib/server/auditHealth';
+
+export const ROLE_PERMISSIONS_AUDIT_WRITE_FAILED_MESSAGE =
+	'Permissions could not be saved because the audit entry failed.';
 
 /**
  * Get every active, non-deprecated canonical permission from the catalog.
@@ -45,7 +44,7 @@ export async function setRolePermissions(
 			return {
 				error: {
 					code: 'audit_write_failed',
-					message: AUDIT_WRITE_FAILED_MESSAGE
+					message: ROLE_PERMISSIONS_AUDIT_WRITE_FAILED_MESSAGE
 				}
 			};
 		}

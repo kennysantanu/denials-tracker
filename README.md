@@ -234,7 +234,7 @@ migrate to Cloudflare KV or Durable Objects.
 
 ---
 
-### Health Endpoint (`/api/health`)
+### Health endpoint (`/api/health`)
 
 `GET /api/health` is unauthenticated on the on-prem LAN over plain HTTP and makes no database query. It returns HTTP `200`, `Cache-Control: no-store`, and these exact JSON fields:
 

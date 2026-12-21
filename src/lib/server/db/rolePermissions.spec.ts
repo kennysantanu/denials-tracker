@@ -96,7 +96,7 @@ describe('setRolePermissions', () => {
 		expect(result).toEqual({
 			error: {
 				code: 'audit_write_failed',
-				message: 'Unable to record the audit entry for this action. No changes were saved.'
+				message: 'Permissions could not be saved because the audit entry failed.'
 			}
 		});
 		expect(result.error?.message).not.toContain('audit_log');

@@ -99,7 +99,7 @@ describe('/setting/admin/roles tagged audit failure handling', () => {
 		expect(createRes).toMatchObject({
 			status: 500,
 			data: {
-				error: 'Unable to record the audit entry for this action. No changes were saved.'
+				error: 'Permissions could not be saved because the audit entry failed.'
 			}
 		});
 		expect(JSON.stringify(createRes)).not.toContain('secret-detail');
@@ -121,7 +121,7 @@ describe('/setting/admin/roles tagged audit failure handling', () => {
 		expect(updateRes).toMatchObject({
 			status: 500,
 			data: {
-				error: 'Unable to record the audit entry for this action. No changes were saved.'
+				error: 'Permissions could not be saved because the audit entry failed.'
 			}
 		});
 		expect(JSON.stringify(updateRes)).not.toContain('secret-detail');

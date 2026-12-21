@@ -18,6 +18,8 @@ interface LoginAuditFaultFixture {
 	removeFault: () => void;
 }
 
+const AUDIT_FAULT_EMAIL_PREFIX = 'audit-fault-';
+
 const HEALTH_KEYS = [
 	'appEventWriteFailures',
 	'auditWriteFailures',
@@ -45,7 +47,7 @@ const faultTest = base.extend<{ loginAuditFault: LoginAuditFaultFixture }>({
 		const suffix = randomBytes(6).toString('hex');
 		const triggerName = `${FAULT_TRIGGER_PREFIX}${suffix}`;
 		const functionName = `${FAULT_FUNCTION_PREFIX}${suffix}`;
-		const email = `audit-fault-${suffix}@example.test`;
+		const email = `${AUDIT_FAULT_EMAIL_PREFIX}${suffix}@example.test`;
 		const password = `Test!9-${randomUUID()}`;
 
 		const roleRes = await dbAdmin
@@ -111,6 +113,7 @@ const faultTest = base.extend<{ loginAuditFault: LoginAuditFaultFixture }>({
 			`);
 		};
 
+		let testFailed = false;
 		try {
 			await use({
 				user: { id: userId, email, password },
@@ -119,14 +122,52 @@ const faultTest = base.extend<{ loginAuditFault: LoginAuditFaultFixture }>({
 				installFault,
 				removeFault
 			});
+		} catch (error) {
+			testFailed = true;
+			throw error;
 		} finally {
-			// Idempotent cleanup runs even after failed assertions or timeouts.
-			removeFault();
-			await dbAdmin.from('user_role_assignments').delete().eq('user_id', userId);
-			await dbAdmin.from('users').delete().eq('id', userId);
-			await dbAdmin.auth.admin.deleteUser(userId);
-			await dbAdmin.from('role_permissions').delete().eq('role_id', roleId);
-			await dbAdmin.from('roles').delete().eq('id', roleId);
+			// Run every cleanup step independently so one failure cannot skip later steps.
+			const cleanupErrors: Error[] = [];
+			const runStep = async (label: string, step: () => unknown | Promise<unknown>) => {
+				try {
+					const result = await step();
+					if (
+						result &&
+						typeof result === 'object' &&
+						'error' in result &&
+						(result as { error: unknown }).error
+					) {
+						const err = (result as { error: unknown }).error;
+						cleanupErrors.push(
+							new Error(`${label}: ${err instanceof Error ? err.message : JSON.stringify(err)}`)
+						);
+					}
+				} catch (error) {
+					cleanupErrors.push(
+						new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`)
+					);
+				}
+			};
+
+			await runStep('removeFault', () => removeFault());
+			await runStep('delete user_role_assignments', () =>
+				dbAdmin.from('user_role_assignments').delete().eq('user_id', userId)
+			);
+			await runStep('delete public.users', () => dbAdmin.from('users').delete().eq('id', userId));
+			await runStep('delete auth user', () => dbAdmin.auth.admin.deleteUser(userId));
+			await runStep('delete role_permissions', () =>
+				dbAdmin.from('role_permissions').delete().eq('role_id', roleId)
+			);
+			await runStep('delete role', () => dbAdmin.from('roles').delete().eq('id', roleId));
+
+			if (cleanupErrors.length > 0) {
+				const summary = `loginAuditFault teardown encountered ${cleanupErrors.length} error(s):\n${cleanupErrors.map((e) => `- ${e.message}`).join('\n')}`;
+				if (testFailed) {
+					console.error(summary);
+				} else {
+					throw new AggregateError(cleanupErrors, summary);
+				}
+			}
 		}
 	}
 });
@@ -135,21 +176,29 @@ faultTest(
 	'forced login audit write failure increments unauthenticated /api/health counter without breaking sign-in and recovers after cleanup',
 	async ({ page, request, browser, dbAdmin, loginAuditFault }) => {
 		const maxAttempts = Number.parseInt(process.env.MAX_LOGIN_ATTEMPTS ?? '100', 10);
-		const recentLoopbackFailures = Number(
-			runTestDbSql(`
-				SELECT count(*)
-				FROM public.audit_log
-				WHERE action = 'login_failed'
-				  AND ip_address IN ('127.0.0.1'::inet, '::1'::inet)
-				  AND created_at >= now() - interval '15 minutes';
-			`)
-		);
-		if (recentLoopbackFailures >= maxAttempts) {
+		const countRecentLoopbackFailures = () =>
+			Number(
+				runTestDbSql(`
+					SELECT count(*)
+					FROM public.audit_log
+					WHERE action = 'login_failed'
+					  AND ip_address IN ('127.0.0.1'::inet, '::1'::inet)
+					  AND created_at >= now() - interval '15 minutes';
+				`)
+			);
+		if (countRecentLoopbackFailures() >= maxAttempts) {
 			runTestDbSql(`
 				DELETE FROM public.audit_log
 				WHERE action = 'login_failed'
-				  AND ip_address IN ('127.0.0.1'::inet, '::1'::inet);
+				  AND ip_address IN ('127.0.0.1'::inet, '::1'::inet)
+				  AND details->>'email' LIKE '${AUDIT_FAULT_EMAIL_PREFIX}%';
 			`);
+			const remainingLoopbackFailures = countRecentLoopbackFailures();
+			if (remainingLoopbackFailures >= maxAttempts) {
+				throw new Error(
+					`Loopback login throttle is saturated (${remainingLoopbackFailures}/${maxAttempts} recent login_failed rows remain after clearing ${AUDIT_FAULT_EMAIL_PREFIX}* rows); refusing to delete unrelated login_failed rows.`
+				);
+			}
 		}
 
 		// Install targeted fault trigger and verify it exists on the disposable test DB.
@@ -227,5 +276,33 @@ faultTest(
 
 		const afterRecovery = await fetchHealth(request);
 		expect(afterRecovery.auditWriteFailures).toBe(afterFault.auditWriteFailures);
+	}
+);
+
+base(
+	'audit-classifying RPC functions preserve strict search_path settings in pg_proc.proconfig',
+	async () => {
+		const raw = runTestDbSql(`
+			SELECT COALESCE(
+				json_agg(
+					json_build_object(
+						'name', p.proname,
+						'proconfig', p.proconfig
+					)
+					ORDER BY p.proname
+				)::text,
+				'[]'
+			)
+			FROM pg_proc p
+			JOIN pg_namespace n ON n.oid = p.pronamespace
+			WHERE n.nspname = 'public'
+			  AND p.proname IN ('write_event', 'close_denial_as_paid', 'replace_role_permissions');
+		`);
+		const rows = JSON.parse(raw) as Array<{ name: string; proconfig: string[] | null }>;
+		expect(rows).toEqual([
+			{ name: 'close_denial_as_paid', proconfig: ['search_path=""'] },
+			{ name: 'replace_role_permissions', proconfig: ['search_path=public, pg_temp'] },
+			{ name: 'write_event', proconfig: ['search_path=public, pg_temp'] }
+		]);
 	}
 );
