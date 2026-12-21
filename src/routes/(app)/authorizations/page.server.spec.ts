@@ -14,9 +14,12 @@ const {
 	mockLogAuthorizationReadAudit,
 	mockLogAudit,
 	mockLoadAuthorizationsDefaultViewPreference,
-	mockGetNamedSystemPreference,
-	mockSetUserPreference,
-	mockDeleteUserPreference
+	mockNamedPrefMaybeSingle,
+	mockUserPrefUpsert,
+	mockUserPrefUpsertSingle,
+	mockUserPrefDelete,
+	mockUserPrefDeleteEq,
+	mockUserPrefDeleteResult
 } = vi.hoisted(() => ({
 	mockRequireAuthorizationAccess: vi.fn(),
 	mockListAuthorizations: vi.fn(),
@@ -25,9 +28,12 @@ const {
 	mockLogAuthorizationReadAudit: vi.fn(),
 	mockLogAudit: vi.fn(),
 	mockLoadAuthorizationsDefaultViewPreference: vi.fn(),
-	mockGetNamedSystemPreference: vi.fn(),
-	mockSetUserPreference: vi.fn(),
-	mockDeleteUserPreference: vi.fn()
+	mockNamedPrefMaybeSingle: vi.fn(),
+	mockUserPrefUpsert: vi.fn(),
+	mockUserPrefUpsertSingle: vi.fn(),
+	mockUserPrefDelete: vi.fn(),
+	mockUserPrefDeleteEq: vi.fn(),
+	mockUserPrefDeleteResult: vi.fn()
 }));
 
 vi.mock('$lib/server/authorizationAccess', () => ({
@@ -64,14 +70,55 @@ vi.mock('$lib/server/db/preferences', async () => {
 	return {
 		...actual,
 		loadAuthorizationsDefaultViewPreference: (...args: unknown[]) =>
-			mockLoadAuthorizationsDefaultViewPreference(...args),
-		getNamedSystemPreference: (...args: unknown[]) => mockGetNamedSystemPreference(...args),
-		setUserPreference: (...args: unknown[]) => mockSetUserPreference(...args),
-		deleteUserPreference: (...args: unknown[]) => mockDeleteUserPreference(...args)
+			mockLoadAuthorizationsDefaultViewPreference(...args)
 	};
 });
 
 import { actions, load } from './+page.server';
+
+function makeActionSupabase() {
+	return {
+		marker: 'sb',
+		from: vi.fn((table: string) => {
+			if (table === 'preferences') {
+				return {
+					select: vi.fn().mockReturnValue({
+						eq: vi.fn().mockReturnValue({
+							maybeSingle: () => mockNamedPrefMaybeSingle()
+						})
+					})
+				};
+			}
+			if (table === 'preference_users') {
+				return {
+					upsert: (row: unknown, options: unknown) => {
+						mockUserPrefUpsert(row, options);
+						return {
+							select: vi.fn().mockReturnValue({
+								single: () => mockUserPrefUpsertSingle()
+							})
+						};
+					},
+					delete: () => {
+						mockUserPrefDelete();
+						return {
+							eq: (col1: string, val1: unknown) => {
+								mockUserPrefDeleteEq(col1, val1);
+								return {
+									eq: (col2: string, val2: unknown) => {
+										mockUserPrefDeleteEq(col2, val2);
+										return mockUserPrefDeleteResult();
+									}
+								};
+							}
+						};
+					}
+				};
+			}
+			throw new Error(`Unexpected table: ${table}`);
+		})
+	};
+}
 
 function makeEvent(query = '', method: 'GET' | 'POST' = 'GET') {
 	const url = new URL(`http://localhost/authorizations${query ? `?${query}` : ''}`);
@@ -79,7 +126,7 @@ function makeEvent(query = '', method: 'GET' | 'POST' = 'GET') {
 		url,
 		request: new Request(url, { method, headers: { 'user-agent': 'TrackerTest/1.0' } }),
 		locals: {
-			supabase: { marker: 'sb' },
+			supabase: method === 'POST' ? makeActionSupabase() : { marker: 'sb' },
 			getUser: vi.fn().mockResolvedValue({ id: 'user-1' }),
 			requestId: '11111111-2222-4333-8444-555555555555',
 			clientIp: '127.0.0.1'
@@ -106,12 +153,17 @@ beforeEach(() => {
 	mockGetInsurances.mockResolvedValue({ data: [], error: null });
 	mockLogAuthorizationReadAudit.mockResolvedValue(undefined);
 	mockLoadAuthorizationsDefaultViewPreference.mockResolvedValue(DEFAULT_LOADED_PREF);
-	mockGetNamedSystemPreference.mockResolvedValue({
-		data: { id: 12, name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME, data_type: 'json', value: null },
+	mockNamedPrefMaybeSingle.mockResolvedValue({
+		data: {
+			id: 12,
+			name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
+			data_type: 'json',
+			value: null
+		},
 		error: null
 	});
-	mockSetUserPreference.mockResolvedValue({ data: { preference_id: 12 }, error: null });
-	mockDeleteUserPreference.mockResolvedValue({ error: null });
+	mockUserPrefUpsertSingle.mockResolvedValue({ data: { preference_id: 12 }, error: null });
+	mockUserPrefDeleteResult.mockResolvedValue({ error: null });
 });
 
 describe('/authorizations load', () => {
@@ -126,9 +178,7 @@ describe('/authorizations load', () => {
 	});
 
 	it('returns 400 for invalid filter query parameters', async () => {
-		await expect(
-			load(makeEvent('renewFrom=2026-12-31&renewTo=2026-12-01'))
-		).rejects.toMatchObject({
+		await expect(load(makeEvent('renewFrom=2026-12-31&renewTo=2026-12-01'))).rejects.toMatchObject({
 			status: 400
 		});
 		await expect(load(makeEvent('pageSize=150'))).rejects.toMatchObject({ status: 400 });
@@ -310,7 +360,7 @@ describe('/authorizations default view actions', () => {
 		await expect(actions.saveDefault(makeEvent('/saveDefault', 'POST'))).rejects.toMatchObject({
 			status: 403
 		});
-		expect(mockSetUserPreference).not.toHaveBeenCalled();
+		expect(mockUserPrefUpsert).not.toHaveBeenCalled();
 
 		mockLoadAuthorizationsDefaultViewPreference.mockResolvedValueOnce({
 			...DEFAULT_LOADED_PREF,
@@ -321,7 +371,7 @@ describe('/authorizations default view actions', () => {
 			makeEvent('/saveDefault&facilityId=4', 'POST')
 		)) as any;
 		expect(unavailable.status).toBe(503);
-		expect(mockSetUserPreference).not.toHaveBeenCalled();
+		expect(mockUserPrefUpsert).not.toHaveBeenCalled();
 	});
 
 	it('saveDefault saves projected view without search, patient, or page, audits without payload, and redirects to explicit URL', async () => {
@@ -338,11 +388,12 @@ describe('/authorizations default view actions', () => {
 				'/authorizations?search=SecretPatient&patientId=9&facilityId=4&closed=open&window=this_month&sort=qty&dir=desc&pageSize=50&page=3'
 		});
 
-		expect(mockSetUserPreference).toHaveBeenCalledTimes(1);
-		const [, prefId, userId, rawPayload] = mockSetUserPreference.mock.calls[0];
-		expect(prefId).toBe(12);
-		expect(userId).toBe('user-1');
-		const saved = JSON.parse(rawPayload);
+		expect(mockUserPrefUpsert).toHaveBeenCalledTimes(1);
+		const [row, options] = mockUserPrefUpsert.mock.calls[0];
+		expect(row.preference_id).toBe(12);
+		expect(row.user_id).toBe('user-1');
+		expect(options).toEqual({ onConflict: 'preference_id,user_id' });
+		const saved = JSON.parse(row.user_value);
 		expect(saved).toEqual({
 			version: 1,
 			facilityId: 4,
@@ -377,18 +428,22 @@ describe('/authorizations default view actions', () => {
 		await expect(actions.removeDefault(makeEvent('/removeDefault', 'POST'))).rejects.toMatchObject({
 			status: 403
 		});
-		expect(mockDeleteUserPreference).not.toHaveBeenCalled();
+		expect(mockUserPrefDelete).not.toHaveBeenCalled();
 
-		mockGetNamedSystemPreference.mockResolvedValueOnce({ data: null, error: null });
+		mockNamedPrefMaybeSingle.mockResolvedValueOnce({ data: null, error: null });
 		const missing = (await actions.removeDefault(makeEvent('/removeDefault', 'POST'))) as any;
 		expect(missing.status).toBe(503);
-		expect(mockDeleteUserPreference).not.toHaveBeenCalled();
+		expect(mockUserPrefDelete).not.toHaveBeenCalled();
 
-		await expect(actions.removeDefault(makeEvent('/removeDefault', 'POST'))).rejects.toMatchObject({
+		const event = makeEvent('/removeDefault', 'POST');
+		await expect(actions.removeDefault(event)).rejects.toMatchObject({
 			status: 303,
 			location: '/authorizations'
 		});
-		expect(mockDeleteUserPreference).toHaveBeenCalledWith({ marker: 'sb' }, 12, 'user-1');
+		expect(event.locals.supabase.from).toHaveBeenCalledWith('preference_users');
+		expect(mockUserPrefDelete).toHaveBeenCalledTimes(1);
+		expect(mockUserPrefDeleteEq).toHaveBeenNthCalledWith(1, 'preference_id', 12);
+		expect(mockUserPrefDeleteEq).toHaveBeenNthCalledWith(2, 'user_id', 'user-1');
 		expect(mockLogAudit).toHaveBeenCalledWith(
 			expect.objectContaining({ actorRef: 'user-1' }),
 			'delete',

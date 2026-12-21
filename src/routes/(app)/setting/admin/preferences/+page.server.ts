@@ -1,16 +1,12 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { createClient } from '@supabase/supabase-js';
-import {
-	AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
-	encodeAuthorizationsDefaultView,
-	parseAuthorizationsDefaultViewJson
-} from '$lib/authorization/defaultView';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import { logAudit } from '$lib/server/audit';
 import { buildEventContext } from '$lib/server/auditContext';
 import { AI_REASONING_EFFORT_OPTIONS, normalizeAIReasoningEffort } from '$lib/server/ai/reasoning';
 import {
+	getPageDefaultViewRegistryEntry,
 	getSystemPreferences,
 	getSystemPreference,
 	setSystemPreference,
@@ -304,15 +300,16 @@ export const actions: Actions = {
 			return fail(404, { error: 'Preference not found' });
 		}
 
-		if (name === AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME) {
+		const structuredEntry = getPageDefaultViewRegistryEntry(name);
+		if (structuredEntry) {
 			const trimmed = typeof value === 'string' ? value.trim() : '';
 			let normalizedValue: string | null = null;
 			if (trimmed.length > 0) {
-				const parsed = parseAuthorizationsDefaultViewJson(trimmed);
+				const parsed = structuredEntry.validateAndEncodeJson(trimmed);
 				if (!parsed.ok) {
 					return fail(400, { error: parsed.error });
 				}
-				normalizedValue = encodeAuthorizationsDefaultView(parsed.value);
+				normalizedValue = parsed.encoded;
 			}
 
 			const { error } = await setSystemPreference(

@@ -1,16 +1,10 @@
 import { error, fail, redirect } from '@sveltejs/kit';
-import {
-	AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
-	authorizationsDefaultViewSchema,
-	encodeAuthorizationsDefaultView,
-	projectTrackerFiltersToDefaultView
-} from '$lib/authorization/defaultView';
+import { projectTrackerFiltersToDefaultView } from '$lib/authorization/defaultView';
 import {
 	buildTrackerUrl,
 	hasRecognizedTrackerQuery,
 	parseTrackerQuery
 } from '$lib/authorization/filters';
-import { logAudit } from '$lib/server/audit';
 import { buildEventContext } from '$lib/server/auditContext';
 import {
 	handleDeleteAuthorizationAction,
@@ -23,10 +17,10 @@ import { listAuthorizations, mapAuthorizationRpcError } from '$lib/server/db/aut
 import { getFacilities } from '$lib/server/db/facilities';
 import { getInsurances } from '$lib/server/db/insurances';
 import {
-	deleteUserPreference,
-	getNamedSystemPreference,
+	AUTHORIZATIONS_DEFAULT_VIEW_DEFINITION,
 	loadAuthorizationsDefaultViewPreference,
-	setUserPreference
+	removePageDefaultViewPreference,
+	savePageDefaultViewPreference
 } from '$lib/server/db/preferences';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -173,40 +167,31 @@ export const actions: Actions = {
 		}
 
 		const projected = projectTrackerFiltersToDefaultView(parsed.uiFilters);
-		const validated = authorizationsDefaultViewSchema.safeParse(projected);
-		if (!validated.success) {
-			return fail(400, {
-				error: validated.error.issues[0]?.message ?? 'Invalid default view.',
-				code: 'validation_error'
-			});
-		}
-
-		const { error: saveError } = await setUserPreference(
+		const saved = await savePageDefaultViewPreference(
 			event.locals.supabase,
-			defaultViewState.preferenceId,
+			buildEventContext(event.locals, user.id),
 			user.id,
-			encodeAuthorizationsDefaultView(validated.data)
+			AUTHORIZATIONS_DEFAULT_VIEW_DEFINITION,
+			projected
 		);
-		if (saveError) {
-			console.error('[authorizations] Failed to save default view', {
-				code: saveError.code
-			});
+		if (!saved.ok) {
+			if (saved.kind === 'validation') {
+				return fail(400, {
+					error: saved.error,
+					code: 'validation_error'
+				});
+			}
+			if (saved.kind === 'unavailable') {
+				return fail(503, {
+					error: 'Default view settings are currently unavailable. Please try again later.',
+					code: 'preference_unavailable'
+				});
+			}
 			return fail(500, {
 				error: 'Unable to save your default view. Please try again.',
 				code: 'database_error'
 			});
 		}
-
-		logAudit(
-			buildEventContext(event.locals, user.id),
-			'update',
-			'preference',
-			String(defaultViewState.preferenceId),
-			{
-				name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
-				operation: 'save_default_view'
-			}
-		);
 
 		redirect(303, buildTrackerUrl(parsed.uiFilters));
 	},
@@ -214,54 +199,24 @@ export const actions: Actions = {
 	removeDefault: async (event) => {
 		const user = await requireAuthorizationAccess(event, 'read');
 
-		const { data: systemPref, error: systemError } = await getNamedSystemPreference(
+		const removed = await removePageDefaultViewPreference(
 			event.locals.supabase,
-			AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME
+			buildEventContext(event.locals, user.id),
+			user.id,
+			AUTHORIZATIONS_DEFAULT_VIEW_DEFINITION
 		);
-		if (systemError) {
-			console.error('[authorizations] Failed to check default view preference', {
-				code: systemError.code
-			});
-			return fail(503, {
-				error: 'Default view settings are currently unavailable. Please try again later.',
-				code: 'preference_unavailable'
-			});
-		}
-		if (!systemPref) {
-			console.error('[authorizations] Missing authorizations default view preference seed', {
-				code: 'missing_seed'
-			});
-			return fail(503, {
-				error: 'Default view settings are currently unavailable. Please try again later.',
-				code: 'preference_unavailable'
-			});
-		}
-
-		const { error: deleteError } = await deleteUserPreference(
-			event.locals.supabase,
-			systemPref.id,
-			user.id
-		);
-		if (deleteError) {
-			console.error('[authorizations] Failed to remove default view', {
-				code: deleteError.code
-			});
+		if (!removed.ok) {
+			if (removed.kind === 'unavailable') {
+				return fail(503, {
+					error: 'Default view settings are currently unavailable. Please try again later.',
+					code: 'preference_unavailable'
+				});
+			}
 			return fail(500, {
 				error: 'Unable to remove your default view. Please try again.',
 				code: 'database_error'
 			});
 		}
-
-		logAudit(
-			buildEventContext(event.locals, user.id),
-			'delete',
-			'preference',
-			String(systemPref.id),
-			{
-				name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
-				operation: 'remove_default_view'
-			}
-		);
 
 		redirect(303, '/authorizations');
 	}

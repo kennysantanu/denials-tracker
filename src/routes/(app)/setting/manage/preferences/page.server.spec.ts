@@ -11,10 +11,14 @@ const {
 	mockGetInsurances,
 	mockGetSystemPreferences,
 	mockGetUserPreferences,
-	mockGetNamedSystemPreference,
 	mockLoadAuthorizationsDefaultViewPreference,
 	mockSetUserPreference,
-	mockDeleteUserPreference,
+	mockNamedPrefMaybeSingle,
+	mockUserPrefUpsert,
+	mockUserPrefUpsertSingle,
+	mockUserPrefDelete,
+	mockUserPrefDeleteEq,
+	mockUserPrefDeleteResult,
 	mockLogAudit
 } = vi.hoisted(() => ({
 	mockRequireAuthorizationAccess: vi.fn(),
@@ -22,10 +26,14 @@ const {
 	mockGetInsurances: vi.fn(),
 	mockGetSystemPreferences: vi.fn(),
 	mockGetUserPreferences: vi.fn(),
-	mockGetNamedSystemPreference: vi.fn(),
 	mockLoadAuthorizationsDefaultViewPreference: vi.fn(),
 	mockSetUserPreference: vi.fn(),
-	mockDeleteUserPreference: vi.fn(),
+	mockNamedPrefMaybeSingle: vi.fn(),
+	mockUserPrefUpsert: vi.fn(),
+	mockUserPrefUpsertSingle: vi.fn(),
+	mockUserPrefDelete: vi.fn(),
+	mockUserPrefDeleteEq: vi.fn(),
+	mockUserPrefDeleteResult: vi.fn(),
 	mockLogAudit: vi.fn()
 }));
 
@@ -52,11 +60,9 @@ vi.mock('$lib/server/db/preferences', async () => {
 		...actual,
 		getSystemPreferences: (...args: unknown[]) => mockGetSystemPreferences(...args),
 		getUserPreferences: (...args: unknown[]) => mockGetUserPreferences(...args),
-		getNamedSystemPreference: (...args: unknown[]) => mockGetNamedSystemPreference(...args),
 		loadAuthorizationsDefaultViewPreference: (...args: unknown[]) =>
 			mockLoadAuthorizationsDefaultViewPreference(...args),
-		setUserPreference: (...args: unknown[]) => mockSetUserPreference(...args),
-		deleteUserPreference: (...args: unknown[]) => mockDeleteUserPreference(...args)
+		setUserPreference: (...args: unknown[]) => mockSetUserPreference(...args)
 	};
 });
 vi.mock('$lib/server/audit', () => ({
@@ -67,10 +73,41 @@ import { actions, load } from './+page.server';
 
 function makeSupabase(prefLookup?: { data: { id: number; name: string } | null; error: unknown }) {
 	const single = vi.fn().mockResolvedValue(prefLookup ?? { data: null, error: null });
-	const eq = vi.fn().mockReturnValue({ single });
+	const eq = vi.fn().mockReturnValue({ single, maybeSingle: () => mockNamedPrefMaybeSingle() });
 	const select = vi.fn().mockReturnValue({ eq });
 	return {
-		from: vi.fn().mockReturnValue({ select })
+		from: vi.fn((table: string) => {
+			if (table === 'preferences') {
+				return { select };
+			}
+			if (table === 'preference_users') {
+				return {
+					upsert: (row: unknown, options: unknown) => {
+						mockUserPrefUpsert(row, options);
+						return {
+							select: vi.fn().mockReturnValue({
+								single: () => mockUserPrefUpsertSingle()
+							})
+						};
+					},
+					delete: () => {
+						mockUserPrefDelete();
+						return {
+							eq: (col1: string, val1: unknown) => {
+								mockUserPrefDeleteEq(col1, val1);
+								return {
+									eq: (col2: string, val2: unknown) => {
+										mockUserPrefDeleteEq(col2, val2);
+										return mockUserPrefDeleteResult();
+									}
+								};
+							}
+						};
+					}
+				};
+			}
+			throw new Error(`Unexpected table: ${table}`);
+		})
 	};
 }
 
@@ -134,7 +171,7 @@ beforeEach(() => {
 		],
 		error: null
 	});
-	mockGetNamedSystemPreference.mockResolvedValue({
+	mockNamedPrefMaybeSingle.mockResolvedValue({
 		data: {
 			id: 2,
 			name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
@@ -163,7 +200,8 @@ beforeEach(() => {
 		error: null
 	});
 	mockSetUserPreference.mockResolvedValue({ data: { preference_id: 2 }, error: null });
-	mockDeleteUserPreference.mockResolvedValue({ error: null });
+	mockUserPrefUpsertSingle.mockResolvedValue({ data: { preference_id: 2 }, error: null });
+	mockUserPrefDeleteResult.mockResolvedValue({ error: null });
 });
 
 describe('/setting/manage/preferences load', () => {
@@ -229,7 +267,7 @@ describe('/setting/manage/preferences actions', () => {
 		await expect(
 			actions.saveAuthorizationsDefaultView(makePostEvent({ closed: 'all', pageSize: '25' }))
 		).rejects.toMatchObject({ status: 403 });
-		expect(mockSetUserPreference).not.toHaveBeenCalled();
+		expect(mockUserPrefUpsert).not.toHaveBeenCalled();
 
 		const invalidCustom = (await actions.saveAuthorizationsDefaultView(
 			makePostEvent({
@@ -241,7 +279,7 @@ describe('/setting/manage/preferences actions', () => {
 			})
 		)) as any;
 		expect(invalidCustom.status).toBe(400);
-		expect(mockSetUserPreference).not.toHaveBeenCalled();
+		expect(mockUserPrefUpsert).not.toHaveBeenCalled();
 
 		const validResult = await actions.saveAuthorizationsDefaultView(
 			makePostEvent({
@@ -257,11 +295,12 @@ describe('/setting/manage/preferences actions', () => {
 			})
 		);
 		expect(validResult).toEqual({ success: true });
-		expect(mockSetUserPreference).toHaveBeenCalledTimes(1);
-		const [, prefId, userId, rawPayload] = mockSetUserPreference.mock.calls[0];
-		expect(prefId).toBe(2);
-		expect(userId).toBe('user-1');
-		expect(JSON.parse(rawPayload)).toEqual({
+		expect(mockUserPrefUpsert).toHaveBeenCalledTimes(1);
+		const [row, options] = mockUserPrefUpsert.mock.calls[0];
+		expect(row.preference_id).toBe(2);
+		expect(row.user_id).toBe('user-1');
+		expect(options).toEqual({ onConflict: 'preference_id,user_id' });
+		expect(JSON.parse(row.user_value)).toEqual({
 			version: 1,
 			facilityId: 1,
 			insuranceId: 10,
@@ -291,17 +330,20 @@ describe('/setting/manage/preferences actions', () => {
 		await expect(actions.removeAuthorizationsDefaultView(makePostEvent({}))).rejects.toMatchObject({
 			status: 403
 		});
-		expect(mockDeleteUserPreference).not.toHaveBeenCalled();
+		expect(mockUserPrefDelete).not.toHaveBeenCalled();
 
-		mockGetNamedSystemPreference.mockResolvedValueOnce({ data: null, error: null });
+		mockNamedPrefMaybeSingle.mockResolvedValueOnce({ data: null, error: null });
 		const unavailable = (await actions.removeAuthorizationsDefaultView(makePostEvent({}))) as any;
 		expect(unavailable.status).toBe(503);
-		expect(mockDeleteUserPreference).not.toHaveBeenCalled();
+		expect(mockUserPrefDelete).not.toHaveBeenCalled();
 
 		const event = makePostEvent({});
 		const result = await actions.removeAuthorizationsDefaultView(event);
 		expect(result).toEqual({ success: true });
-		expect(mockDeleteUserPreference).toHaveBeenCalledWith(event.locals.supabase, 2, 'user-1');
+		expect(event.locals.supabase.from).toHaveBeenCalledWith('preference_users');
+		expect(mockUserPrefDelete).toHaveBeenCalledTimes(1);
+		expect(mockUserPrefDeleteEq).toHaveBeenNthCalledWith(1, 'preference_id', 2);
+		expect(mockUserPrefDeleteEq).toHaveBeenNthCalledWith(2, 'user_id', 'user-1');
 		expect(mockLogAudit).toHaveBeenCalledWith(
 			expect.objectContaining({ actorRef: 'user-1' }),
 			'delete',

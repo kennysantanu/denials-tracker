@@ -180,6 +180,19 @@ export type ParseDefaultViewResult =
 	| { ok: true; value: AuthorizationsDefaultView }
 	| { ok: false; error: string };
 
+export function validateAuthorizationsDefaultView(candidate: unknown): ParseDefaultViewResult {
+	const parsed = authorizationsDefaultViewSchema.safeParse(candidate);
+	if (!parsed.success) {
+		const issue = parsed.error.issues[0];
+		return {
+			ok: false,
+			error: issue?.message ?? 'Invalid authorizations default view.'
+		};
+	}
+
+	return { ok: true, value: parsed.data };
+}
+
 export function parseAuthorizationsDefaultViewJson(raw: string | null): ParseDefaultViewResult {
 	if (raw === null || raw.trim() === '') {
 		return { ok: false, error: 'Default view JSON is empty.' };
@@ -192,16 +205,7 @@ export function parseAuthorizationsDefaultViewJson(raw: string | null): ParseDef
 		return { ok: false, error: 'Default view must be valid JSON.' };
 	}
 
-	const parsed = authorizationsDefaultViewSchema.safeParse(decoded);
-	if (!parsed.success) {
-		const issue = parsed.error.issues[0];
-		return {
-			ok: false,
-			error: issue?.message ?? 'Invalid authorizations default view.'
-		};
-	}
-
-	return { ok: true, value: parsed.data };
+	return validateAuthorizationsDefaultView(decoded);
 }
 
 export function encodeAuthorizationsDefaultView(view: AuthorizationsDefaultView): string {
@@ -402,14 +406,5 @@ export function parseAuthorizationsDefaultViewFormData(formData: FormData): Pars
 		pageSize
 	};
 
-	const parsed = authorizationsDefaultViewSchema.safeParse(candidate);
-	if (!parsed.success) {
-		const issue = parsed.error.issues[0];
-		return {
-			ok: false,
-			error: issue?.message ?? 'Invalid authorizations default view.'
-		};
-	}
-
-	return { ok: true, value: parsed.data };
+	return validateAuthorizationsDefaultView(candidate);
 }
