@@ -43,14 +43,14 @@
 		permissions['system_preferences.update'] === true || permissions['break_glass.admin'] === true
 	);
 	let structuredNames = $derived(new Set<string>(data.structuredPreferenceNames ?? []));
+	let structuredValues = $state<Record<number, string>>({});
 
-	async function copyExample(text: string) {
-		try {
-			await navigator.clipboard.writeText(text);
-			toastSuccess('Example JSON copied');
-		} catch {
-			toastError('Unable to copy example JSON');
-		}
+	function getStructuredValue(pref: { id: number; value: string | null }): string {
+		return structuredValues[pref.id] ?? pref.value ?? '';
+	}
+
+	function setStructuredValue(prefId: number, value: string) {
+		structuredValues[prefId] = value;
 	}
 
 	function handleResult() {
@@ -399,6 +399,9 @@
 							async ({ result, update }) => {
 								handleResult()({ result });
 								await update({ reset: false });
+								if (result.type === 'success' && isStructured) {
+									delete structuredValues[pref.id];
+								}
 							}}
 						class="space-y-3 card border border-surface-200 bg-white p-4 shadow-sm"
 					>
@@ -412,7 +415,8 @@
 										id="pref-{pref.id}"
 										name="value"
 										rows="8"
-										value={pref.value ?? ''}
+										value={getStructuredValue(pref)}
+										oninput={(event) => setStructuredValue(pref.id, event.currentTarget.value)}
 										placeholder={exampleJson ?? ''}
 										class="textarea font-mono text-xs"
 										disabled={!canUpdate}
@@ -429,14 +433,16 @@
 										</summary>
 										<div class="mt-2 space-y-2">
 											<pre
-												class="overflow-x-auto rounded-base bg-white p-2 font-mono text-xs text-surface-800">{exampleJson}</pre>
-											<button
-												type="button"
-												onclick={() => copyExample(exampleJson)}
-												class="btn preset-tonal btn-sm"
-											>
-												Copy example
-											</button>
+												class="overflow-x-auto rounded-base bg-white p-2 font-mono text-xs text-surface-800 select-text">{exampleJson}</pre>
+											{#if canUpdate}
+												<button
+													type="button"
+													onclick={() => setStructuredValue(pref.id, exampleJson)}
+													class="btn preset-tonal btn-sm"
+												>
+													Use example
+												</button>
+											{/if}
 										</div>
 									</details>
 								{/if}
