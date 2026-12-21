@@ -12,7 +12,7 @@ const baseFilters: TrackerUiFilters = {
 	patientId: null,
 	facilityId: null,
 	insuranceId: null,
-	closed: 'open',
+	closed: 'all',
 	status: null,
 	progress: null,
 	overdue: false,
@@ -51,7 +51,7 @@ describe('AuthorizationFilters.svelte', () => {
 		await expect.element(panel).not.toBeVisible();
 		await userEvent.keyboard('{Enter}');
 		expect(onApply).toHaveBeenCalledWith(
-			expect.objectContaining({ search: 'Smith', page: 1, closed: 'open' })
+			expect.objectContaining({ search: 'Smith', page: 1, closed: 'all' })
 		);
 
 		await toggle.click();
@@ -88,10 +88,10 @@ describe('AuthorizationFilters.svelte', () => {
 		expect(onApply).not.toHaveBeenCalled();
 	});
 
-	it('preserves patientId filter across filter submissions and offers Clear filters', async () => {
+	it('preserves patientId, pageSize, and renewal preset in the GET form and counts Overdue once', async () => {
 		const onApply = vi.fn();
 		const onClear = vi.fn();
-		render(AuthorizationFilters, {
+		const { container } = render(AuthorizationFilters, {
 			filters: {
 				...baseFilters,
 				patientId: 42,
@@ -99,9 +99,11 @@ describe('AuthorizationFilters.svelte', () => {
 				sort: 'qty',
 				dir: 'desc',
 				facilityId: 1,
+				closed: 'open',
 				window: 'overdue',
 				overdue: true,
-				page: 3
+				page: 3,
+				pageSize: 50
 			},
 			facilities,
 			insurances,
@@ -113,10 +115,23 @@ describe('AuthorizationFilters.svelte', () => {
 		await expect.element(toggle).toHaveAttribute('aria-expanded', 'true');
 		await expect.element(toggle).toHaveTextContent('More filters (2)');
 		await expect.element(page.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+		expect(container.querySelector('input[type="hidden"][name="pageSize"]')?.getAttribute('value')).toBe(
+			'50'
+		);
+		expect(container.querySelector('input[type="hidden"][name="overdue"]')?.getAttribute('value')).toBe(
+			'1'
+		);
 		await toggle.click();
 		await page.getByRole('button', { name: 'Apply', exact: true }).click();
 		expect(onApply).toHaveBeenCalledWith(
-			expect.objectContaining({ patientId: 42, facilityId: 1, sort: 'qty', dir: 'desc', page: 1 })
+			expect.objectContaining({
+				patientId: 42,
+				facilityId: 1,
+				sort: 'qty',
+				dir: 'desc',
+				pageSize: 50,
+				page: 1
+			})
 		);
 		await expect.element(toggle).toHaveAttribute('aria-expanded', 'false');
 	});

@@ -162,11 +162,25 @@ describe('AuthorizationTable.svelte', () => {
 		await expect.element(patientHeader).toHaveAttribute('aria-sort', 'ascending');
 		await page.getByRole('button', { name: 'Patient', exact: true }).click();
 		expect(onSort).toHaveBeenLastCalledWith('patient', 'desc');
-		await page.getByRole('button', { name: 'Validity', exact: true }).click();
+		await page.getByRole('button', { name: 'Start date', exact: true }).click();
 		expect(onSort).toHaveBeenLastCalledWith('validity', 'asc');
 		await expect
 			.element(page.getByRole('columnheader', { name: 'Actions', exact: true }).getByRole('button'))
 			.not.toBeInTheDocument();
+	});
+
+	it('announces descending on the Start date header under built-in sorting', async () => {
+		const onSort = vi.fn();
+		render(AuthorizationTable, { authorizations: sampleRows, sort: null, dir: 'asc', onSort });
+
+		const startDateHeader = page.getByRole('columnheader', { name: 'Start date', exact: true });
+		await expect.element(startDateHeader).toHaveAttribute('aria-sort', 'descending');
+		await expect
+			.element(page.getByRole('columnheader', { name: 'Patient', exact: true }))
+			.not.toHaveAttribute('aria-sort');
+
+		await page.getByRole('button', { name: 'Start date', exact: true }).click();
+		expect(onSort).toHaveBeenLastCalledWith('validity', 'asc');
 	});
 
 	it('omits Member ID, keeps Facility and Insurance separate, uses compact row styling, single badge, and kebab actions', async () => {
@@ -190,7 +204,7 @@ describe('AuthorizationTable.svelte', () => {
 			'Insurance',
 			'Auth #',
 			'Qty',
-			'Validity',
+			'Start date',
 			'Renew on',
 			'Status',
 			'Actions'

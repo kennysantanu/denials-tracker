@@ -1,6 +1,11 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { createClient } from '@supabase/supabase-js';
+import {
+	AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
+	encodeAuthorizationsDefaultView,
+	parseAuthorizationsDefaultViewJson
+} from '$lib/authorization/defaultView';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import { logAudit } from '$lib/server/audit';
 import { buildEventContext } from '$lib/server/auditContext';
@@ -297,6 +302,34 @@ export const actions: Actions = {
 		);
 		if (existingError || !existing) {
 			return fail(404, { error: 'Preference not found' });
+		}
+
+		if (name === AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME) {
+			const trimmed = typeof value === 'string' ? value.trim() : '';
+			let normalizedValue: string | null = null;
+			if (trimmed.length > 0) {
+				const parsed = parseAuthorizationsDefaultViewJson(trimmed);
+				if (!parsed.ok) {
+					return fail(400, { error: parsed.error });
+				}
+				normalizedValue = encodeAuthorizationsDefaultView(parsed.value);
+			}
+
+			const { error } = await setSystemPreference(
+				getAdminClient(),
+				name,
+				normalizedValue,
+				existing.data_type
+			);
+			if (error) return fail(500, { error: error.message });
+
+			logAudit(buildEventContext(locals, user.id), 'update', 'preference', name, {
+				name,
+				dataType: existing.data_type,
+				cleared: normalizedValue === null
+			});
+
+			return { success: true };
 		}
 
 		const { error } = await setSystemPreference(getAdminClient(), name, value, existing.data_type);

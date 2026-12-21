@@ -351,7 +351,7 @@ describe('authorizationFiltersSchema and renewalMonthSchema', () => {
 			patientId: null,
 			facilityId: null,
 			insuranceId: null,
-			closed: 'open',
+			closed: 'all',
 			status: null,
 			progress: null,
 			renewFrom: null,

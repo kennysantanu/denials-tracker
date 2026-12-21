@@ -1,4 +1,9 @@
 import {
+	BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW,
+	normalizeAuthorizationsDefaultView,
+	type AuthorizationsDefaultView
+} from '$lib/authorization/defaultView';
+import {
 	addCalendarDays,
 	isValidIsoDate,
 	monthBounds,
@@ -38,6 +43,50 @@ export interface TrackerUiFilters {
 	pageSize: number;
 }
 
+export const BUILT_IN_TRACKER_DEFAULTS: TrackerUiFilters = {
+	sort: null,
+	dir: 'asc',
+	search: '',
+	patientId: null,
+	facilityId: null,
+	insuranceId: null,
+	closed: 'all',
+	status: null,
+	progress: null,
+	overdue: false,
+	window: '',
+	renewFrom: '',
+	renewTo: '',
+	page: 1,
+	pageSize: 25
+};
+
+export const TRACKER_QUERY_KEYS: ReadonlySet<string> = new Set([
+	'sort',
+	'dir',
+	'search',
+	'patientId',
+	'facilityId',
+	'insuranceId',
+	'closed',
+	'status',
+	'progress',
+	'overdue',
+	'window',
+	'renewFrom',
+	'renewTo',
+	'renewBefore',
+	'page',
+	'pageSize'
+]);
+
+export function hasRecognizedTrackerQuery(searchParams: URLSearchParams): boolean {
+	for (const key of searchParams.keys()) {
+		if (TRACKER_QUERY_KEYS.has(key)) return true;
+	}
+	return false;
+}
+
 export type ParseTrackerQueryResult =
 	| {
 			ok: true;
@@ -66,16 +115,100 @@ function parseOverdueParam(raw: string | null): boolean | null {
 	return null;
 }
 
+function resolveLandingView(
+	rawView: AuthorizationsDefaultView,
+	today: string
+): { uiFilters: TrackerUiFilters; sqlFilters: AuthorizationSearchFilters } {
+	const view = normalizeAuthorizationsDefaultView(rawView);
+
+	let effectiveWindow: RenewalWindow | '' = '';
+	let overdue = false;
+	let sqlRenewFrom: string | null = null;
+	let sqlRenewBefore: string | null = null;
+	let uiRenewFrom = '';
+	let uiRenewTo = '';
+
+	if (view.renewalWindow.kind === 'overdue') {
+		effectiveWindow = 'overdue';
+		overdue = true;
+		sqlRenewBefore = today;
+	} else if (view.renewalWindow.kind === 'this_month') {
+		effectiveWindow = 'this_month';
+		const bounds = monthBounds(yearMonthFromIsoDate(today));
+		sqlRenewFrom = bounds.start;
+		sqlRenewBefore = bounds.nextStart;
+	} else if (view.renewalWindow.kind === 'next_30_days') {
+		effectiveWindow = 'next_30_days';
+		sqlRenewFrom = today;
+		sqlRenewBefore = addCalendarDays(today, 31);
+	} else if (view.renewalWindow.kind === 'custom') {
+		effectiveWindow = 'custom';
+		sqlRenewFrom = view.renewalWindow.from;
+		uiRenewFrom = view.renewalWindow.from ?? '';
+		if (view.renewalWindow.through) {
+			sqlRenewBefore = addCalendarDays(view.renewalWindow.through, 1);
+			uiRenewTo = view.renewalWindow.through;
+		}
+	}
+
+	const sort = view.sort?.key ?? null;
+	const dir: AuthorizationSortDirection = view.sort?.dir ?? 'asc';
+	const closed: ClosedFilter = overdue ? 'open' : view.closed;
+
+	const sqlFilters: AuthorizationSearchFilters = {
+		sort,
+		dir,
+		search: null,
+		patientId: null,
+		facilityId: view.facilityId,
+		insuranceId: view.insuranceId,
+		closed,
+		status: view.status,
+		progress: view.progress,
+		renewFrom: sqlRenewFrom,
+		renewBefore: sqlRenewBefore,
+		page: 1,
+		pageSize: view.pageSize
+	};
+
+	const uiFilters: TrackerUiFilters = {
+		sort,
+		dir,
+		search: '',
+		patientId: null,
+		facilityId: view.facilityId,
+		insuranceId: view.insuranceId,
+		closed,
+		status: view.status,
+		progress: view.progress,
+		overdue,
+		window: effectiveWindow,
+		renewFrom: uiRenewFrom,
+		renewTo: uiRenewTo,
+		page: 1,
+		pageSize: view.pageSize
+	};
+
+	return { uiFilters, sqlFilters };
+}
+
 /**
  * Parses and validates GET query parameters for `/authorizations`.
- * Converts preset windows (`overdue`, `this_month`, `next_30_days`) and inclusive
- * custom end dates (`renewTo`) into inclusive lower (`renewFrom`) and exclusive
- * upper (`renewBefore`) bounds for SQL filtering.
+ * Applies an optional validated landing view only when zero recognized tracker
+ * keys are present in `searchParams`.
  */
 export function parseTrackerQuery(
 	searchParams: URLSearchParams,
-	today: string
+	today: string,
+	landingView?: AuthorizationsDefaultView | null
 ): ParseTrackerQueryResult {
+	if (!hasRecognizedTrackerQuery(searchParams)) {
+		return {
+			ok: true,
+			...resolveLandingView(landingView ?? BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW, today)
+		};
+	}
+
 	const rawWindow = parseWindowParam(searchParams.get('window'));
 	if (rawWindow === null) {
 		return { ok: false, error: 'Invalid renewal date window.' };
@@ -211,13 +344,16 @@ export function hasActiveTrackerFilters(filters: TrackerUiFilters): boolean {
 }
 
 export function countAdvancedTrackerFilters(filters: TrackerUiFilters): number {
+	const hasOverdue = filters.overdue || filters.window === 'overdue';
+	const hasRenewalWindow =
+		hasOverdue || filters.window !== '' || filters.renewFrom !== '' || filters.renewTo !== '';
 	return [
 		filters.facilityId !== null,
 		filters.insuranceId !== null,
-		filters.closed !== 'open',
+		filters.closed !== 'all' && !(hasOverdue && filters.closed === 'open'),
 		filters.status !== null,
 		filters.progress !== null,
-		filters.overdue || filters.window !== '' || filters.renewFrom !== '' || filters.renewTo !== ''
+		hasRenewalWindow
 	].filter(Boolean).length;
 }
 
@@ -226,6 +362,8 @@ export function buildTrackerUrl(
 	overrides: Partial<TrackerUiFilters> = {}
 ): string {
 	const merged: TrackerUiFilters = { ...base, ...overrides };
+	const isOverdue = merged.window === 'overdue' || merged.overdue;
+	const effectiveClosed: ClosedFilter = isOverdue ? 'open' : merged.closed;
 	const params = new URLSearchParams();
 
 	const trimmedSearch = merged.search.trim();
@@ -233,11 +371,11 @@ export function buildTrackerUrl(
 	if (merged.patientId !== null) params.set('patientId', String(merged.patientId));
 	if (merged.facilityId !== null) params.set('facilityId', String(merged.facilityId));
 	if (merged.insuranceId !== null) params.set('insuranceId', String(merged.insuranceId));
-	if (merged.closed !== 'open') params.set('closed', merged.closed);
+	if (effectiveClosed !== 'all' && !isOverdue) params.set('closed', effectiveClosed);
 	if (merged.status !== null) params.set('status', merged.status);
 	if (merged.progress !== null) params.set('progress', merged.progress);
 
-	if (merged.window === 'overdue' || merged.overdue) {
+	if (isOverdue) {
 		params.set('overdue', '1');
 	} else if (merged.window === 'this_month' || merged.window === 'next_30_days') {
 		params.set('window', merged.window);
@@ -253,8 +391,11 @@ export function buildTrackerUrl(
 	if (merged.pageSize !== 25) params.set('pageSize', String(merged.pageSize));
 	if (merged.page > 1) params.set('page', String(merged.page));
 
-	const qs = params.toString();
-	return `/authorizations${qs ? `?${qs}` : ''}`;
+	if ([...params.keys()].length === 0) {
+		params.set('closed', 'all');
+	}
+
+	return `/authorizations?${params.toString()}`;
 }
 
 /**

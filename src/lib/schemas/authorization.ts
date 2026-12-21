@@ -361,7 +361,7 @@ export const authorizationFiltersSchema = z
 		patientId: optionalPositiveSafeInt('Patient'),
 		facilityId: optionalPositiveSafeInt('Facility'),
 		insuranceId: optionalPositiveSafeInt('Insurance'),
-		closed: optionalFilterEnum(CLOSED_FILTERS).transform((v) => v ?? 'open'),
+		closed: optionalFilterEnum(CLOSED_FILTERS).transform((v) => v ?? 'all'),
 		status: optionalFilterEnum(AUTHORIZATION_STATUSES),
 		progress: optionalFilterEnum(RENEWAL_PROGRESSES),
 		renewFrom: optionalIsoDate('Renew from'),

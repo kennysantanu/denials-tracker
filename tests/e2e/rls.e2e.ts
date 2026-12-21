@@ -90,3 +90,100 @@ test('private attachments require file.read and signed access', async ({
 		expect(error).toBeNull();
 	}
 });
+
+test('preference_users RLS isolates personal overrides across authenticated users', async ({
+	dbAdmin,
+	editorDb,
+	readerDb
+}) => {
+	const { data: pref, error: prefErr } = await dbAdmin
+		.from('preferences')
+		.select('id')
+		.eq('name', 'authorizations_default_view')
+		.single();
+	expect(prefErr).toBeNull();
+	expect(pref?.id).toBeTruthy();
+
+	const {
+		data: { user: owner }
+	} = await editorDb.auth.getUser();
+	expect(owner?.id).toBeTruthy();
+
+	const ownerValue = JSON.stringify({
+		version: 1,
+		facilityId: null,
+		insuranceId: null,
+		closed: 'open',
+		status: null,
+		progress: null,
+		renewalWindow: { kind: 'none' },
+		sort: null,
+		pageSize: 50
+	});
+
+	try {
+		const ownerUpsert = await editorDb
+			.from('preference_users')
+			.upsert(
+				{ preference_id: pref!.id, user_id: owner!.id, user_value: ownerValue },
+				{ onConflict: 'preference_id,user_id' }
+			)
+			.select('preference_id, user_id, user_value')
+			.single();
+		expect(ownerUpsert.error).toBeNull();
+		expect(ownerUpsert.data?.user_value).toBe(ownerValue);
+
+		// Another authenticated user cannot read the owner's override
+		const otherRead = await readerDb
+			.from('preference_users')
+			.select('preference_id, user_id, user_value')
+			.eq('preference_id', pref!.id)
+			.eq('user_id', owner!.id);
+		expect(otherRead.error).toBeNull();
+		expect(otherRead.data).toEqual([]);
+
+		// Another authenticated user cannot insert for the owner
+		const otherInsert = await readerDb.from('preference_users').insert({
+			preference_id: pref!.id,
+			user_id: owner!.id,
+			user_value: '{"version":1}'
+		});
+		expect(otherInsert.error?.code).toBe('42501');
+
+		// Another authenticated user cannot update the owner's override
+		const otherUpdate = await readerDb
+			.from('preference_users')
+			.update({ user_value: '{"version":1}' })
+			.eq('preference_id', pref!.id)
+			.eq('user_id', owner!.id)
+			.select('user_id');
+		expect(otherUpdate.error).toBeNull();
+		expect(otherUpdate.data).toEqual([]);
+
+		// Another authenticated user cannot delete the owner's override
+		const otherDelete = await readerDb
+			.from('preference_users')
+			.delete()
+			.eq('preference_id', pref!.id)
+			.eq('user_id', owner!.id)
+			.select('user_id');
+		expect(otherDelete.error).toBeNull();
+		expect(otherDelete.data).toEqual([]);
+
+		// Owner's override remains intact
+		const persisted = await dbAdmin
+			.from('preference_users')
+			.select('user_value')
+			.eq('preference_id', pref!.id)
+			.eq('user_id', owner!.id)
+			.single();
+		expect(persisted.error).toBeNull();
+		expect(persisted.data?.user_value).toBe(ownerValue);
+	} finally {
+		await dbAdmin
+			.from('preference_users')
+			.delete()
+			.eq('preference_id', pref!.id)
+			.eq('user_id', owner!.id);
+	}
+});

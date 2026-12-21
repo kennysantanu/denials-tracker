@@ -8,7 +8,6 @@ import {
 	createAuthorization,
 	deleteAuthorization,
 	getAuthorization,
-	getAuthorizationHistory,
 	listAuthorizations,
 	listRenewals,
 	mapAuthorizationRpcError,
@@ -607,27 +606,21 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		expect(byBackslashEscaped.error).toBeNull();
 		expect(byBackslashEscaped.data!.rows.map((r) => r.id)).toEqual([pendingMissingDatesId]);
 
-		// Verify history ordering: end_date DESC NULLS FIRST, id DESC
-		const historyRes = await getAuthorizationHistory(adminDb, patient.id, TODAY);
-		expect(historyRes.error).toBeNull();
-		const orderedIds = historyRes.data!.rows.map((r) => r.id);
-		// NULL end_date rows come FIRST in id DESC order: pendingMissingDatesId (> pendingMinimalId), then dated rows by end_date DESC
-		expect(orderedIds.slice(0, 4)).toEqual([
-			pendingMissingDatesId,
-			pendingMinimalId,
-			activeId, // 2027-01-16
-			expiringSoonId // 2027-01-15
-		]);
-		expect(orderedIds.slice(-2)).toEqual([
-			expiredOverdueId, // 2026-12-15
-			pendingPastEndDateId // 2026-12-01
-		]);
-
-		// Verify get_authorization_detail embeds the same NULLS FIRST history ordering (excluding self)
+		// Verify get_authorization_detail embeds NULLS FIRST history ordering (end_date DESC NULLS FIRST, id DESC, excluding self)
 		const detailForActive = await getAuthorization(adminDb, activeId, TODAY);
 		expect(detailForActive.error).toBeNull();
 		const detailHistoryIds = detailForActive.data!.history.map((h) => h.id);
-		expect(detailHistoryIds).toEqual(orderedIds.filter((id) => id !== activeId));
+		expect(detailHistoryIds).toEqual([
+			pendingMissingDatesId,
+			pendingMinimalId,
+			expiringSoonId, // 2027-01-15
+			futureStartId, // 2027-01-10
+			renewalDueTodayId, // 2026-12-31
+			pendingMissingAuthId, // 2026-12-20
+			endTodayId, // 2026-12-16
+			expiredOverdueId, // 2026-12-15
+			pendingPastEndDateId // 2026-12-01
+		]);
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
 	}
@@ -2034,6 +2027,180 @@ test('print_authorization_renewals enforces privileges, minimal projection, empt
 		}
 		const monthOnlyPrintIds = monthOnlyPrint.data!.rows.map((r) => r.id).sort((a, b) => a - b);
 		expect(allMonthOnlyListIds.sort((a, b) => a - b)).toEqual(monthOnlyPrintIds);
+	} finally {
+		await cleanupTracker(dbAdmin, tracker);
+	}
+});
+
+test('search_authorizations defaults to all records ordered by start_date DESC NULLS LAST, id DESC and seeds authorizations_default_view', async ({
+	dbAdmin
+}) => {
+	const tracker = createTracker();
+	const adminDb = await userClient('admin');
+
+	try {
+		const { tag, patient, facility, insurance } = await createFixtures(dbAdmin, tracker);
+
+		// Verify preference seed exists with data_type = 'json'
+		const seededPref = await dbAdmin
+			.from('preferences')
+			.select('id, name, data_type')
+			.eq('name', 'authorizations_default_view')
+			.single();
+		expect(seededPref.error).toBeNull();
+		expect(seededPref.data).toMatchObject({
+			name: 'authorizations_default_view',
+			data_type: 'json'
+		});
+
+		const createRow = async (fields: {
+			auth_number?: string | null;
+			start_date?: string | null;
+			end_date?: string | null;
+			renew_on?: string | null;
+		}) => {
+			const res = await createAuthorization(
+				adminDb,
+				{
+					patient: { mode: 'existing', patientId: patient.id },
+					fields: {
+						facility_id: facility.id,
+						insurance_id: insurance.id,
+						auth_number: fields.auth_number ?? null,
+						start_date: fields.start_date ?? null,
+						end_date: fields.end_date ?? null,
+						renew_on: fields.renew_on ?? null
+					}
+				},
+				AUDIT_CTX
+			);
+			expect(res.error).toBeNull();
+			return res.data!;
+		};
+
+		// Insert undated, older, and same-date rows in ascending ID order
+		const undatedFirstId = await createRow({ auth_number: null });
+		const undatedSecondId = await createRow({ auth_number: null });
+		const olderClosedId = await createRow({
+			auth_number: `OLD-${tag}`,
+			start_date: '2026-10-01',
+			end_date: '2026-12-31',
+			renew_on: '2026-12-10'
+		});
+		const sameDateFirstId = await createRow({
+			auth_number: `SAME-1-${tag}`,
+			start_date: '2026-12-01',
+			end_date: '2027-02-28',
+			renew_on: '2027-02-01'
+		});
+		const sameDateSecondId = await createRow({
+			auth_number: `SAME-2-${tag}`,
+			start_date: '2026-12-01',
+			end_date: '2027-01-31',
+			renew_on: '2027-01-15'
+		});
+		const newestOpenId = await createRow({
+			auth_number: `NEW-${tag}`,
+			start_date: '2027-01-05',
+			end_date: '2027-03-31',
+			renew_on: '2027-03-10'
+		});
+
+		// Close olderClosedId so we verify default includes closed records
+		const olderDetail = await getAuthorization(adminDb, olderClosedId, TODAY);
+		expect(olderDetail.error).toBeNull();
+		const closeRes = await setAuthorizationClosed(
+			adminDb,
+			{
+				id: olderClosedId,
+				expectedUpdatedAt: olderDetail.data!.authorization.updated_at,
+				closed: true
+			},
+			AUDIT_CTX
+		);
+		expect(closeRes.error).toBeNull();
+
+		const expectedOrder = [
+			newestOpenId, // 2027-01-05
+			sameDateSecondId, // 2026-12-01, higher id
+			sameDateFirstId, // 2026-12-01, lower id
+			olderClosedId, // 2026-10-01 (closed)
+			undatedSecondId, // NULL start_date, higher id
+			undatedFirstId // NULL start_date, lower id
+		];
+
+		// Direct RPC calls: omitted, null, blank p_closed all default to 'all'
+		for (const args of [
+			{ p_facility_id: facility.id, p_today: TODAY, p_limit: 25, p_offset: 0 },
+			{ p_facility_id: facility.id, p_closed: null, p_today: TODAY, p_limit: 25, p_offset: 0 },
+			{ p_facility_id: facility.id, p_closed: '   ', p_today: TODAY, p_limit: 25, p_offset: 0 }
+		]) {
+			const res = await adminDb.rpc('search_authorizations', args as any);
+			expect(res.error).toBeNull();
+			const parsed = res.data as unknown as { rows: { id: number }[]; total: number };
+			expect(parsed.total).toBe(6);
+			expect(parsed.rows.map((r) => r.id)).toEqual(expectedOrder);
+		}
+
+		// Invalid p_closed returns 22023 validation_error on closed
+		const invalidClosed = await adminDb.rpc('search_authorizations', {
+			p_facility_id: facility.id,
+			p_closed: 'invalid',
+			p_today: TODAY
+		});
+		expect(invalidClosed.error).toMatchObject({
+			code: '22023',
+			hint: 'validation_error',
+			details: 'closed'
+		});
+
+		// Explicit p_closed = 'open' excludes closed; 'closed' isolates closed
+		const openOnly = await listAuthorizations(
+			adminDb,
+			{ facilityId: facility.id, closed: 'open', pageSize: 25 },
+			TODAY
+		);
+		expect(openOnly.error).toBeNull();
+		expect(openOnly.data!.rows.map((r) => r.id)).toEqual(
+			expectedOrder.filter((id) => id !== olderClosedId)
+		);
+
+		const closedOnly = await listAuthorizations(
+			adminDb,
+			{ facilityId: facility.id, closed: 'closed', pageSize: 25 },
+			TODAY
+		);
+		expect(closedOnly.error).toBeNull();
+		expect(closedOnly.data!.rows.map((r) => r.id)).toEqual([olderClosedId]);
+
+		// Same-date id DESC ties stay consistent across page boundaries (pageSize = 2)
+		const page1 = await listAuthorizations(
+			adminDb,
+			{ facilityId: facility.id, page: 1, pageSize: 2 },
+			TODAY
+		);
+		const page2 = await listAuthorizations(
+			adminDb,
+			{ facilityId: facility.id, page: 2, pageSize: 2 },
+			TODAY
+		);
+		const page3 = await listAuthorizations(
+			adminDb,
+			{ facilityId: facility.id, page: 3, pageSize: 2 },
+			TODAY
+		);
+		expect(page1.data!.rows.map((r) => r.id)).toEqual([newestOpenId, sameDateSecondId]);
+		expect(page2.data!.rows.map((r) => r.id)).toEqual([sameDateFirstId, olderClosedId]);
+		expect(page3.data!.rows.map((r) => r.id)).toEqual([undatedSecondId, undatedFirstId]);
+
+		// Patient-filtered default order matches unfiltered default order (no patient special case)
+		const byPatient = await listAuthorizations(
+			adminDb,
+			{ patientId: patient.id, pageSize: 25 },
+			TODAY
+		);
+		expect(byPatient.error).toBeNull();
+		expect(byPatient.data!.rows.map((r) => r.id)).toEqual(expectedOrder);
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
 	}
