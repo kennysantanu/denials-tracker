@@ -1,6 +1,4 @@
-import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../../src/lib/supabase';
 import {
@@ -19,7 +17,8 @@ import {
 	undoAuthorizationRequest,
 	updateAuthorization
 } from '../../src/lib/server/db/authorizations';
-import { test, expect, userClient } from './fixtures';
+import { expect, signIn, test, userClient } from './fixtures';
+import { restoreAuthorizationCreateAuditSchema, runTestDbSql } from './dbSql';
 
 const TODAY = '2026-12-16';
 const AUDIT_CTX = {
@@ -41,59 +40,6 @@ const AUTHORIZATION_RPC_SIGNATURES = [
 	'public.receive_authorization_renewal(bigint, timestamptz, jsonb, text, text)',
 	'public.reset_authorization_renewal_to_requested(bigint, timestamptz, text, text)'
 ] as const;
-
-function runTestDbSql(sql: string): string {
-	const databaseUrl = process.env.DATABASE_URL;
-	if (!databaseUrl) {
-		throw new Error('DATABASE_URL is not set');
-	}
-	const direct = spawnSync('psql', [databaseUrl, '-v', 'ON_ERROR_STOP=1', '-tA', '-c', sql], {
-		encoding: 'utf8'
-	});
-	if (!direct.error) {
-		if (direct.status !== 0) {
-			throw new Error(`psql failed (${direct.status}): ${direct.stderr}`);
-		}
-		return direct.stdout.trim();
-	}
-	if ((direct.error as NodeJS.ErrnoException).code !== 'ENOENT') {
-		throw direct.error;
-	}
-
-	const root = process.cwd();
-	const project = `denials-tracker-test-${createHash('sha256').update(root).digest('hex').slice(0, 12)}`;
-	const viaDocker = spawnSync(
-		'docker',
-		[
-			'compose',
-			'--project-name',
-			project,
-			'--env-file',
-			resolve(root, '.env.test.local'),
-			'-f',
-			resolve(root, 'docker-compose.test.yml'),
-			'exec',
-			'-T',
-			'db',
-			'psql',
-			'-U',
-			'postgres',
-			'-d',
-			'postgres',
-			'-v',
-			'ON_ERROR_STOP=1',
-			'-tA',
-			'-c',
-			sql
-		],
-		{ encoding: 'utf8' }
-	);
-	if (viaDocker.error) throw viaDocker.error;
-	if (viaDocker.status !== 0) {
-		throw new Error(`docker compose exec psql failed (${viaDocker.status}): ${viaDocker.stderr}`);
-	}
-	return viaDocker.stdout.trim();
-}
 
 interface CleanupTracker {
 	patientIds: number[];
@@ -1595,43 +1541,65 @@ test('inactive patients retain request, undo, reset, and close actions while app
 	}
 });
 
-test('audit write_event failure after writes rolls back inline create and renewal approval', async ({
-	dbAdmin
-}) => {
-	const tracker = createTracker();
-	const adminDb = await userClient('admin');
-
-	try {
-		const { tag, patient, facility, insurance } = await createFixtures(dbAdmin, tracker);
-		const rollbackLastName = `AuditRollback-${tag}`;
-		const rollbackAuthNumber = `RB-${tag}`;
-
-		const patientAuditCountBefore = Number(
-			runTestDbSql(
-				`SELECT count(*) FROM public.audit_log
-				 WHERE action = 'create' AND resource_type = 'patient';`
-			)
-		);
-
-		const base = await createAuthorization(
-			adminDb,
-			{
-				patient: { mode: 'existing', patientId: patient.id },
-				fields: { facility_id: facility.id, insurance_id: insurance.id }
-			},
-			AUDIT_CTX
-		);
-		expect(base.error).toBeNull();
-		const before = (await getAuthorization(adminDb, base.data!, TODAY)).data!.authorization;
-
-		try {
-			// Force the second write_event ('create|dialysis_authorization') inside create_authorization
-			// to fail AFTER public.patients insert, public.authorizations insert, and patient audit write.
+const rollbackTest = test.extend<{
+	authorizationAuditSchemaFault: {
+		breakCreateSchema: () => void;
+		restoreCreateSchema: () => void;
+	};
+}>({
+	authorizationAuditSchemaFault: async ({}, use) => {
+		const breakCreateSchema = () => {
 			runTestDbSql(
 				`UPDATE public.event_payload_schema
 				 SET required_keys = ARRAY['forced_rollback_probe']::text[]
 				 WHERE stream = 'audit' AND event_key = 'create|dialysis_authorization';`
 			);
+		};
+		const restoreCreateSchema = () => {
+			restoreAuthorizationCreateAuditSchema();
+		};
+		try {
+			await use({ breakCreateSchema, restoreCreateSchema });
+		} finally {
+			restoreCreateSchema();
+		}
+	}
+});
+
+rollbackTest(
+	'audit write_event failure after writes rolls back inline create and renewal approval and increments app health counter',
+	async ({ dbAdmin, page, request, authorizationAuditSchemaFault }) => {
+		const tracker = createTracker();
+		const adminDb = await userClient('admin');
+
+		try {
+			const { tag, patient, facility, insurance } = await createFixtures(dbAdmin, tracker);
+			const rollbackLastName = `AuditRollback-${tag}`;
+			const rollbackAuthNumber = `RB-${tag}`;
+			const appRollbackLastName = `AppAuditRollback-${tag}`;
+			const appRollbackAuthNumber = `ARB-${tag}`;
+
+			const patientAuditCountBefore = Number(
+				runTestDbSql(
+					`SELECT count(*) FROM public.audit_log
+					 WHERE action = 'create' AND resource_type = 'patient';`
+				)
+			);
+
+			const base = await createAuthorization(
+				adminDb,
+				{
+					patient: { mode: 'existing', patientId: patient.id },
+					fields: { facility_id: facility.id, insurance_id: insurance.id }
+				},
+				AUDIT_CTX
+			);
+			expect(base.error).toBeNull();
+			const before = (await getAuthorization(adminDb, base.data!, TODAY)).data!.authorization;
+
+			// Force the second write_event ('create|dialysis_authorization') inside create_authorization
+			// to fail AFTER public.patients insert, public.authorizations insert, and patient audit write.
+			authorizationAuditSchemaFault.breakCreateSchema();
 
 			const failedCreate = await createAuthorization(
 				adminDb,
@@ -1652,10 +1620,10 @@ test('audit write_event failure after writes rolls back inline create and renewa
 			);
 			expect(failedCreate.error).not.toBeNull();
 			expect(failedCreate.error?.code).toBe('22023');
-			expect(failedCreate.error?.hint).not.toBe('validation_error');
+			expect(failedCreate.error?.hint).toBe('audit_write_failed');
 			expect(mapAuthorizationRpcError(failedCreate.error!)).toMatchObject({
 				status: 500,
-				code: 'database_error'
+				code: 'audit_write_failed'
 			});
 
 			// Both the inline patient row and the authorization row must have rolled back
@@ -1694,9 +1662,12 @@ test('audit write_event failure after writes rolls back inline create and renewa
 				},
 				AUDIT_CTX
 			);
+			expect(approval.error).not.toBeNull();
+			expect(approval.error?.code).toBe('22023');
+			expect(approval.error?.hint).toBe('audit_write_failed');
 			expect(mapAuthorizationRpcError(approval.error!)).toMatchObject({
 				status: 500,
-				code: 'database_error'
+				code: 'audit_write_failed'
 			});
 			expect((await getAuthorization(adminDb, before.id, TODAY)).data?.authorization).toEqual(
 				before
@@ -1713,32 +1684,108 @@ test('audit write_event failure after writes rolls back inline create and renewa
 						.eq('resource_id', String(before.id))
 				).data
 			).toEqual([{ action: 'create' }]);
-		} finally {
-			// Always restore event_payload_schema cleanly
-			runTestDbSql(
-				`INSERT INTO public.event_payload_schema (
-					stream, event_key, allowed_keys, required_keys, allow_extra, allow_nested
-				) VALUES (
-					'audit', 'create|dialysis_authorization', ARRAY[]::text[], ARRAY[]::text[], false, false
-				)
-				ON CONFLICT (stream, event_key) DO UPDATE SET
-					allowed_keys = EXCLUDED.allowed_keys,
-					required_keys = EXCLUDED.required_keys,
-					allow_extra = EXCLUDED.allow_extra,
-					allow_nested = EXCLUDED.allow_nested;`
-			);
-		}
 
-		// Confirm schema restoration allows normal creation again
-		const restoredRequiredKeys = runTestDbSql(
-			`SELECT array_to_string(required_keys, ',') FROM public.event_payload_schema
-			 WHERE stream = 'audit' AND event_key = 'create|dialysis_authorization';`
-		);
-		expect(restoredRequiredKeys).toBe('');
-	} finally {
-		await cleanupTracker(dbAdmin, tracker);
+			// Exercise the same schema fault through the running app's authorization create action
+			// and verify the process health counter increases by exactly one.
+			await signIn(page, 'admin');
+			const healthBeforeRes = await request.get('/api/health', { maxRedirects: 0 });
+			expect(healthBeforeRes.status()).toBe(200);
+			const healthBefore = (await healthBeforeRes.json()) as {
+				status: string;
+				auditWriteFailures: number;
+				appEventWriteFailures: number;
+				loginThrottleReadFailures: number;
+			};
+
+			const appActionRes = await page.request.post('/authorizations/new?/create', {
+				headers: {
+					Origin: 'http://127.0.0.1:4173',
+					'x-sveltekit-action': 'true'
+				},
+				form: {
+					patient_mode: 'new',
+					'new_patient.first_name': 'AppRollback',
+					'new_patient.last_name': appRollbackLastName,
+					'new_patient.date_of_birth': '1984-04-04',
+					facility_id: String(facility.id),
+					insurance_id: String(insurance.id),
+					auth_number: appRollbackAuthNumber
+				}
+			});
+			const appActionPayload = (await appActionRes.json()) as {
+				type: string;
+				status: number;
+				data: string;
+			};
+			expect(appActionPayload.type).toBe('failure');
+			expect(appActionPayload.status).toBe(500);
+			expect(appActionPayload.data).toContain('audit_write_failed');
+			expect(appActionPayload.data).not.toContain('forced_rollback_probe');
+
+			const healthAfterFaultRes = await request.get('/api/health', { maxRedirects: 0 });
+			expect(healthAfterFaultRes.status()).toBe(200);
+			const healthAfterFault = (await healthAfterFaultRes.json()) as {
+				auditWriteFailures: number;
+			};
+			expect(healthAfterFault.auditWriteFailures).toBe(healthBefore.auditWriteFailures + 1);
+
+			// Inline patient and authorization from the app action must also have rolled back
+			const appPersistedPatients = await dbAdmin
+				.from('patients')
+				.select('id')
+				.eq('last_name', appRollbackLastName);
+			expect(appPersistedPatients.error).toBeNull();
+			expect(appPersistedPatients.data).toEqual([]);
+
+			const appPersistedAuths = await dbAdmin
+				.from('authorizations')
+				.select('id')
+				.eq('auth_number', appRollbackAuthNumber);
+			expect(appPersistedAuths.error).toBeNull();
+			expect(appPersistedAuths.data).toEqual([]);
+
+			// Restore schema and verify an ordinary mutation error leaves auditWriteFailures unchanged
+			authorizationAuditSchemaFault.restoreCreateSchema();
+			const restoredRequiredKeys = runTestDbSql(
+				`SELECT array_to_string(required_keys, ',') FROM public.event_payload_schema
+				 WHERE stream = 'audit' AND event_key = 'create|dialysis_authorization';`
+			);
+			expect(restoredRequiredKeys).toBe('');
+
+			const ordinaryErrorRes = await page.request.post('/authorizations/new?/create', {
+				headers: {
+					Origin: 'http://127.0.0.1:4173',
+					'x-sveltekit-action': 'true'
+				},
+				form: {
+					patient_mode: 'existing',
+					patient_id: '999999999',
+					facility_id: String(facility.id),
+					insurance_id: String(insurance.id),
+					auth_number: `ORD-${tag}`
+				}
+			});
+			const ordinaryPayload = (await ordinaryErrorRes.json()) as {
+				type: string;
+				status: number;
+				data: string;
+			};
+			expect(ordinaryPayload.type).toBe('failure');
+			expect(ordinaryPayload.status).toBe(400);
+			expect(ordinaryPayload.data).toContain('validation_error');
+			expect(ordinaryPayload.data).not.toContain('audit_write_failed');
+
+			const healthAfterOrdinaryRes = await request.get('/api/health', { maxRedirects: 0 });
+			expect(healthAfterOrdinaryRes.status()).toBe(200);
+			const healthAfterOrdinary = (await healthAfterOrdinaryRes.json()) as {
+				auditWriteFailures: number;
+			};
+			expect(healthAfterOrdinary.auditWriteFailures).toBe(healthAfterFault.auditWriteFailures);
+		} finally {
+			await cleanupTracker(dbAdmin, tracker);
+		}
 	}
-});
+);
 
 test('renewal RPCs share date boundaries and workflow filters across independent pages', async ({
 	dbAdmin

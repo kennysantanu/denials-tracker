@@ -15,6 +15,7 @@ import {
 	handleUndoRequestAction
 } from '$lib/server/authorizationActions';
 import { requireAuthorizationAccess } from '$lib/server/authorizationAccess';
+import { recordAuditFailure } from '$lib/server/auditHealth';
 import { logAuthorizationReadAudit } from '$lib/server/authorizationAudit';
 import { clinicToday } from '$lib/server/clinicDate';
 import {
@@ -132,9 +133,7 @@ export const load: PageServerLoad = async (event) => {
 		endpoint: '/authorizations/renewals',
 		resultCount: datedRows.length + noRenewalDateRows.length
 	}).catch((err) => {
-		console.error('[authorization-audit] Unexpected renewals read audit failure', {
-			message: err instanceof Error ? err.message : 'unknown error'
-		});
+		recordAuditFailure(err, { reason: 'unexpected_error' });
 	});
 
 	const facilitiesLoadFailed = Boolean(facilitiesRes.error);

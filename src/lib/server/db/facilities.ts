@@ -1,6 +1,11 @@
 import type { PostgrestError, SupabaseClient } from '@supabase/supabase-js';
 import type { AuthorizationAuditContext, FacilityRow } from '$lib/authorization/types';
 import type { Database } from '$lib/supabase';
+import {
+	AUDIT_WRITE_FAILED_MESSAGE,
+	isTaggedAuditWriteFailure,
+	recordAuditFailure
+} from '$lib/server/auditHealth';
 
 export type DbClient = SupabaseClient<Database>;
 
@@ -35,6 +40,14 @@ const CONFLICT_MESSAGES: Record<string, string> = {
  * and user-safe message without exposing raw database internals.
  */
 export function mapFacilityRpcError(error: PostgrestError): FacilityMappedError {
+	if (isTaggedAuditWriteFailure(error)) {
+		return {
+			status: 500,
+			code: 'audit_write_failed',
+			message: AUDIT_WRITE_FAILED_MESSAGE
+		};
+	}
+
 	if (error.code === '42501') {
 		if (error.hint === 'unauthenticated') {
 			return {
@@ -160,6 +173,19 @@ export async function getFacilities(
 	return { data: sorted, error: null };
 }
 
+function handleFacilityMutationResult(
+	data: unknown,
+	error: PostgrestError | null
+): { data: number | null; error: PostgrestError | null } {
+	if (error) {
+		if (isTaggedAuditWriteFailure(error)) {
+			recordAuditFailure(error, { fromDbResponse: true });
+		}
+		return { data: null, error };
+	}
+	return { data: typeof data === 'number' ? data : null, error: null };
+}
+
 /**
  * Creates a managed dialysis facility through the protected RPC with server audit context.
  */
@@ -173,8 +199,7 @@ export async function createFacility(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleFacilityMutationResult(data, error);
 }
 
 /**
@@ -192,6 +217,5 @@ export async function renameFacility(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleFacilityMutationResult(data, error);
 }

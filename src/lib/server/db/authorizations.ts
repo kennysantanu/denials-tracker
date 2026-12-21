@@ -17,6 +17,11 @@ import type {
 	VersionedAuthorization
 } from '$lib/authorization/types';
 import type { Database, Json } from '$lib/supabase';
+import {
+	AUDIT_WRITE_FAILED_MESSAGE,
+	isTaggedAuditWriteFailure,
+	recordAuditFailure
+} from '$lib/server/auditHealth';
 
 export type DbClient = SupabaseClient<Database>;
 
@@ -81,6 +86,14 @@ export function mapAuthorizationConflict(code: string): AuthorizationMappedError
  * and user-safe message without exposing raw database internals or PHI.
  */
 export function mapAuthorizationRpcError(error: PostgrestError): AuthorizationMappedError {
+	if (isTaggedAuditWriteFailure(error)) {
+		return {
+			status: 500,
+			code: 'audit_write_failed',
+			message: AUDIT_WRITE_FAILED_MESSAGE
+		};
+	}
+
 	if (error.code === '42501') {
 		if (error.hint === 'unauthenticated') {
 			return {
@@ -337,6 +350,19 @@ export async function printRenewals(
 // Protected mutation operations
 // ---------------------------------------------------------------------------
 
+function handleMutationRpcResult(
+	data: unknown,
+	error: PostgrestError | null
+): { data: number | null; error: PostgrestError | null } {
+	if (error) {
+		if (isTaggedAuditWriteFailure(error)) {
+			recordAuditFailure(error, { fromDbResponse: true });
+		}
+		return { data: null, error };
+	}
+	return { data: typeof data === 'number' ? data : null, error: null };
+}
+
 export async function createAuthorization(
 	db: DbClient,
 	input: {
@@ -362,8 +388,7 @@ export async function createAuthorization(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleMutationRpcResult(data, error);
 }
 
 export async function updateAuthorization(
@@ -382,8 +407,7 @@ export async function updateAuthorization(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleMutationRpcResult(data, error);
 }
 
 export async function correctAuthorization(
@@ -400,8 +424,7 @@ export async function correctAuthorization(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleMutationRpcResult(data, error);
 }
 
 export async function setAuthorizationClosed(
@@ -416,8 +439,7 @@ export async function setAuthorizationClosed(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleMutationRpcResult(data, error);
 }
 
 export async function deleteAuthorization(
@@ -431,8 +453,7 @@ export async function deleteAuthorization(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleMutationRpcResult(data, error);
 }
 
 export async function requestAuthorizationRenewal(
@@ -446,8 +467,7 @@ export async function requestAuthorizationRenewal(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleMutationRpcResult(data, error);
 }
 
 export async function undoAuthorizationRequest(
@@ -461,8 +481,7 @@ export async function undoAuthorizationRequest(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleMutationRpcResult(data, error);
 }
 
 export async function receiveAuthorizationRenewal(
@@ -479,8 +498,7 @@ export async function receiveAuthorizationRenewal(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleMutationRpcResult(data, error);
 }
 
 export async function resetAuthorizationRenewalToRequested(
@@ -494,6 +512,5 @@ export async function resetAuthorizationRenewalToRequested(
 		...auditArgs(auditContext)
 	});
 
-	if (error) return { data: null, error };
-	return { data: typeof data === 'number' ? data : null, error: null };
+	return handleMutationRpcResult(data, error);
 }

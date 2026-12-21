@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PostgrestError } from '@supabase/supabase-js';
+import { getHealthCounters } from '$lib/server/auditHealth';
 import { createFacility, getFacilities, mapFacilityRpcError, renameFacility } from './facilities';
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
 
 const AUDIT_CTX = {
 	ipAddress: '203.0.113.19',
@@ -312,5 +317,60 @@ describe('mapFacilityRpcError', () => {
 		expect(raw.status).toBe(500);
 		expect(raw.code).toBe('database_error');
 		expect(raw.message).not.toContain('facilities');
+	});
+
+	it('maps tagged audit write failures before code-only branches and stays pure', () => {
+		const before = getHealthCounters();
+
+		for (const code of ['42501', 'P0002', '23505', '22023']) {
+			const mapped = mapFacilityRpcError(
+				pgError(code, 'sensitive database message for audit_log', '', 'audit_write_failed')
+			);
+			expect(mapped).toEqual({
+				status: 500,
+				code: 'audit_write_failed',
+				message: 'Unable to record the audit entry for this action. No changes were saved.'
+			});
+			expect(mapped.message).not.toContain('sensitive database');
+		}
+
+		expect(getHealthCounters().auditWriteFailures - before.auditWriteFailures).toBe(0);
+	});
+
+	it('increments auditWriteFailures in facility mutation wrappers only for tagged errors', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const taggedError = pgError('22023', 'schema rejection', '', 'audit_write_failed');
+		const ordinaryError = pgError('23505', 'duplicate_name', '', '');
+
+		let before = getHealthCounters();
+		const createRes = await createFacility(
+			makeRpcDb({ data: null, error: taggedError }),
+			{ name: 'Test Facility' },
+			AUDIT_CTX
+		);
+		expect(createRes).toEqual({ data: null, error: taggedError });
+		expect(getHealthCounters().auditWriteFailures - before.auditWriteFailures).toBe(1);
+
+		before = getHealthCounters();
+		const renameRes = await renameFacility(
+			makeRpcDb({ data: null, error: taggedError }),
+			{ id: 1, expectedUpdatedAt: '2026-12-16T00:00:00Z', name: 'Renamed' },
+			AUDIT_CTX
+		);
+		expect(renameRes).toEqual({ data: null, error: taggedError });
+		expect(getHealthCounters().auditWriteFailures - before.auditWriteFailures).toBe(1);
+
+		before = getHealthCounters();
+		await createFacility(
+			makeRpcDb({ data: null, error: ordinaryError }),
+			{ name: 'Duplicate Facility' },
+			AUDIT_CTX
+		);
+		await renameFacility(
+			makeRpcDb({ data: null, error: ordinaryError }),
+			{ id: 1, expectedUpdatedAt: '2026-12-16T00:00:00Z', name: 'Duplicate Facility' },
+			AUDIT_CTX
+		);
+		expect(getHealthCounters().auditWriteFailures - before.auditWriteFailures).toBe(0);
 	});
 });

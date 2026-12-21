@@ -1,5 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '$lib/supabase';
+import {
+	AUDIT_WRITE_FAILED_MESSAGE,
+	isTaggedAuditWriteFailure,
+	recordAuditFailure
+} from '$lib/server/auditHealth';
 
 /**
  * Get every active, non-deprecated canonical permission from the catalog.
@@ -27,13 +32,24 @@ export async function setRolePermissions(
 	canonicalKeys: string[],
 	actorUserId: string | undefined,
 	operation: 'create' | 'update' = 'update'
-): Promise<{ error: { message: string } | null }> {
+): Promise<{ error: { message: string; code?: string } | null }> {
 	const { error: rpcError } = await supabase.rpc('replace_role_permissions', {
 		p_role_id: roleId,
 		p_keys: canonicalKeys,
 		p_actor_user_id: actorUserId ?? undefined,
 		p_operation: operation
 	});
-	if (rpcError) return { error: rpcError };
+	if (rpcError) {
+		if (isTaggedAuditWriteFailure(rpcError)) {
+			recordAuditFailure(rpcError, { fromDbResponse: true });
+			return {
+				error: {
+					code: 'audit_write_failed',
+					message: AUDIT_WRITE_FAILED_MESSAGE
+				}
+			};
+		}
+		return { error: rpcError };
+	}
 	return { error: null };
 }

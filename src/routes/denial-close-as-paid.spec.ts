@@ -359,4 +359,49 @@ describe('record/[patientId] ?/closeDenialAsPaid action', () => {
 		expect(logAppEvent).not.toHaveBeenCalled();
 		consoleError.mockRestore();
 	});
+
+	it('maps tagged 42501 audit write failures to HTTP 500 audit_write_failed instead of 403 forbidden', async () => {
+		vi.mocked(closeDenialAsPaid).mockResolvedValueOnce({
+			data: null,
+			error: {
+				code: '42501',
+				message: 'permission denied for table audit_log',
+				details: '',
+				hint: 'audit_write_failed'
+			} as any
+		});
+
+		const taggedResult = await actions.closeDenialAsPaid(
+			makeEvent({ id: '42', paid_amount: '75.00' })
+		);
+		expect(taggedResult).toMatchObject({
+			status: 500,
+			data: {
+				code: 'audit_write_failed',
+				error: 'Unable to record the audit entry for this action. No changes were saved.'
+			}
+		});
+		expect(JSON.stringify(taggedResult)).not.toContain('audit_log');
+
+		vi.mocked(closeDenialAsPaid).mockResolvedValueOnce({
+			data: null,
+			error: {
+				code: '42501',
+				message: 'Missing permission: denial.close',
+				details: '',
+				hint: ''
+			} as any
+		});
+		const ordinaryForbidden = await actions.closeDenialAsPaid(
+			makeEvent({ id: '42', paid_amount: '75.00' })
+		);
+		expect(ordinaryForbidden).toMatchObject({
+			status: 403,
+			data: {
+				code: 'forbidden',
+				error: 'You do not have permission to close this denial.'
+			}
+		});
+		expect(logAppEvent).not.toHaveBeenCalled();
+	});
 });

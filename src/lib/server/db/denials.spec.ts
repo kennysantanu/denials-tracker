@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { getHealthCounters } from '$lib/server/auditHealth';
 import {
 	getDenialsByPatient,
 	findExactDenialByServiceDates,
@@ -328,6 +329,39 @@ describe('closeDenialAsPaid', () => {
 			p_ip_address: undefined,
 			p_user_agent: undefined
 		});
+	});
+
+	it('increments auditWriteFailures for tagged audit errors and leaves ordinary errors uncounted', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const taggedError = {
+			code: '42501',
+			message: 'audit insert denied',
+			details: '',
+			hint: 'audit_write_failed'
+		};
+		const ordinaryError = {
+			code: '42501',
+			message: 'Missing permission: denial.close',
+			details: '',
+			hint: ''
+		};
+
+		let before = getHealthCounters();
+		const taggedRes = await closeDenialAsPaid(
+			{ rpc: vi.fn().mockResolvedValue({ data: null, error: taggedError }) } as any,
+			{ patientId: 17, denialId: 42, paidAmount: 50 }
+		);
+		expect(taggedRes).toEqual({ data: null, error: taggedError });
+		expect(getHealthCounters().auditWriteFailures - before.auditWriteFailures).toBe(1);
+
+		before = getHealthCounters();
+		const ordinaryRes = await closeDenialAsPaid(
+			{ rpc: vi.fn().mockResolvedValue({ data: null, error: ordinaryError }) } as any,
+			{ patientId: 17, denialId: 42, paidAmount: 50 }
+		);
+		expect(ordinaryRes).toEqual({ data: null, error: ordinaryError });
+		expect(getHealthCounters().auditWriteFailures - before.auditWriteFailures).toBe(0);
+		vi.restoreAllMocks();
 	});
 });
 

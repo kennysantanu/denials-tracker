@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { mockEnv, mockGetAuditSupabaseClient, mockLogAudit } = vi.hoisted(() => ({
 	mockEnv: {} as Record<string, string | undefined>,
@@ -12,6 +12,7 @@ vi.mock('$lib/server/audit', () => ({
 	logAudit: (...args: unknown[]) => mockLogAudit(...args)
 }));
 
+import { getHealthCounters } from '$lib/server/auditHealth';
 import { actions } from './+page.server';
 
 function makeFormRequest(email: string, password: string): Request {
@@ -41,6 +42,11 @@ beforeEach(() => {
 	delete mockEnv.MAX_LOGIN_ATTEMPTS;
 	mockGetAuditSupabaseClient.mockReset();
 	mockLogAudit.mockReset();
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
 });
 
 describe('/signin rate limit lookup', () => {
@@ -109,5 +115,123 @@ describe('/signin rate limit lookup', () => {
 				error: 'Invalid email or password.'
 			}
 		});
+	});
+
+	it('counts returned error, thrown error, and unusable null count on throttle lookup and fails open to credential verification', async () => {
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		// 1. Returned DB/PostgREST error
+		const returnedErrClient = makeRateLimitClient(null, {
+			code: '08006',
+			message: 'connection failure to 10.0.0.5',
+			details: '',
+			hint: ''
+		} as any);
+		mockGetAuditSupabaseClient.mockReturnValueOnce(returnedErrClient.client);
+		const signIn1 = vi.fn().mockResolvedValue({
+			data: { user: null },
+			error: { message: 'Invalid login credentials' }
+		});
+		let before = getHealthCounters();
+		const res1 = await actions.default({
+			request: makeFormRequest('user@example.com', 'wrongpass'),
+			locals: {
+				supabase: { auth: { signInWithPassword: signIn1 } } as any,
+				requestId: '11111111-2222-4333-8444-555555555555',
+				clientIp: '203.0.113.10'
+			},
+			url: new URL('http://localhost/signin')
+		} as any);
+		expect(getHealthCounters().loginThrottleReadFailures - before.loginThrottleReadFailures).toBe(
+			1
+		);
+		expect(signIn1).toHaveBeenCalledTimes(1);
+		expect(res1).toMatchObject({ status: 400 });
+
+		// 2. Thrown error during throttle lookup (e.g. client setup throw)
+		mockGetAuditSupabaseClient.mockImplementationOnce(() => {
+			throw new Error('client setup threw for 203.0.113.10');
+		});
+		const signIn2 = vi.fn().mockResolvedValue({
+			data: { user: null },
+			error: { message: 'Invalid login credentials' }
+		});
+		before = getHealthCounters();
+		const res2 = await actions.default({
+			request: makeFormRequest('user@example.com', 'wrongpass'),
+			locals: {
+				supabase: { auth: { signInWithPassword: signIn2 } } as any,
+				requestId: '11111111-2222-4333-8444-555555555555',
+				clientIp: '203.0.113.10'
+			},
+			url: new URL('http://localhost/signin')
+		} as any);
+		expect(getHealthCounters().loginThrottleReadFailures - before.loginThrottleReadFailures).toBe(
+			1
+		);
+		expect(signIn2).toHaveBeenCalledTimes(1);
+		expect(res2).toMatchObject({ status: 400 });
+
+		// 3. Unusable null count with null error
+		const nullCountClient = makeRateLimitClient(null, null);
+		mockGetAuditSupabaseClient.mockReturnValueOnce(nullCountClient.client);
+		const signIn3 = vi.fn().mockResolvedValue({
+			data: { user: null },
+			error: { message: 'Invalid login credentials' }
+		});
+		before = getHealthCounters();
+		const res3 = await actions.default({
+			request: makeFormRequest('user@example.com', 'wrongpass'),
+			locals: {
+				supabase: { auth: { signInWithPassword: signIn3 } } as any,
+				requestId: '11111111-2222-4333-8444-555555555555',
+				clientIp: '203.0.113.10'
+			},
+			url: new URL('http://localhost/signin')
+		} as any);
+		expect(getHealthCounters().loginThrottleReadFailures - before.loginThrottleReadFailures).toBe(
+			1
+		);
+		expect(signIn3).toHaveBeenCalledTimes(1);
+		expect(res3).toMatchObject({ status: 400 });
+
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	it('does not increment loginThrottleReadFailures on normal 429 or no-IP sign-in', async () => {
+		const before = getHealthCounters();
+		const { client } = makeRateLimitClient(5);
+		mockGetAuditSupabaseClient.mockReturnValueOnce(client);
+		const signInWithPassword = vi.fn();
+
+		const blocked = await actions.default({
+			request: makeFormRequest('user@example.com', 'wrongpass'),
+			locals: {
+				supabase: { auth: { signInWithPassword } } as any,
+				requestId: '11111111-2222-4333-8444-555555555555',
+				clientIp: '203.0.113.10'
+			},
+			url: new URL('http://localhost/signin')
+		} as any);
+		expect(blocked).toMatchObject({ status: 429 });
+		expect(signInWithPassword).not.toHaveBeenCalled();
+
+		const signInNoIp = vi.fn().mockResolvedValue({
+			data: { user: null },
+			error: { message: 'Invalid login credentials' }
+		});
+		await actions.default({
+			request: makeFormRequest('user@example.com', 'wrongpass'),
+			locals: {
+				supabase: { auth: { signInWithPassword: signInNoIp } } as any,
+				requestId: '11111111-2222-4333-8444-555555555555',
+				clientIp: null
+			},
+			url: new URL('http://localhost/signin')
+		} as any);
+
+		expect(getHealthCounters().loginThrottleReadFailures - before.loginThrottleReadFailures).toBe(
+			0
+		);
 	});
 });

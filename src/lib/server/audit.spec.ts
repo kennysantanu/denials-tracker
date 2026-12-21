@@ -5,6 +5,7 @@ vi.mock('./eventWriter', () => ({
 }));
 
 import { logAudit } from './audit';
+import { getHealthCounters } from './auditHealth';
 import { writeAuditEvent } from './eventWriter';
 import type { EventContext } from './auditContext';
 
@@ -27,8 +28,10 @@ afterEach(() => {
 	unhandled.mockReset();
 });
 
-it('forwards context and payload to writeAuditEvent', async () => {
+it('forwards context and payload to writeAuditEvent without incrementing failures', async () => {
 	vi.mocked(writeAuditEvent).mockResolvedValue(undefined);
+	const before = getHealthCounters();
+
 	logAudit(CONTEXT, 'view', 'file', 'synthetic.pdf', {
 		requestId: 'req-1',
 		endpoint: '/api/file-preview'
@@ -40,6 +43,7 @@ it('forwards context and payload to writeAuditEvent', async () => {
 		resourceId: 'synthetic.pdf',
 		details: { requestId: 'req-1', endpoint: '/api/file-preview' }
 	});
+	expect(getHealthCounters().auditWriteFailures - before.auditWriteFailures).toBe(0);
 });
 
 it('returns before a delayed write completes', async () => {
@@ -62,14 +66,35 @@ it('returns before a delayed write completes', async () => {
 	await vi.waitFor(() => expect(settled).toBe(true));
 });
 
-it('reports a rejected write without an unhandled rejection', async () => {
+it('counts returned RPC, thrown, and writer setup failures once each without unhandled rejections or raw error logs', async () => {
+	const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 	const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const failure = new Error('network down');
-	vi.mocked(writeAuditEvent).mockRejectedValue(failure);
-	logAudit(CONTEXT, 'view', 'file', null, {});
-	await vi.waitFor(() =>
-		expect(consoleError).toHaveBeenCalledWith('[audit] Failed to write audit log entry:', failure)
-	);
+	const failures = [
+		{
+			code: '22023',
+			message: 'sensitive@clinic.test payload error',
+			details: '',
+			hint: 'audit_write_failed'
+		},
+		new TypeError('fetch failed for 10.0.0.5'),
+		new Error(
+			'Missing required environment variable SUPABASE_SERVICE_ROLE_KEY for trusted event writes'
+		)
+	];
+
+	for (const failure of failures) {
+		const before = getHealthCounters();
+		vi.mocked(writeAuditEvent).mockRejectedValueOnce(failure);
+		logAudit(CONTEXT, 'view', 'file', null, {});
+		await vi.waitFor(() =>
+			expect(getHealthCounters().auditWriteFailures - before.auditWriteFailures).toBe(1)
+		);
+		expect(getHealthCounters().appEventWriteFailures - before.appEventWriteFailures).toBe(0);
+	}
+
 	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(consoleError).not.toHaveBeenCalled();
+	expect(JSON.stringify(consoleWarn.mock.calls)).not.toContain('sensitive@clinic.test');
+	expect(JSON.stringify(consoleWarn.mock.calls)).not.toContain('10.0.0.5');
 	expect(unhandled).not.toHaveBeenCalled();
 });

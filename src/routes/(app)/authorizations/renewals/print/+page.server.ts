@@ -6,6 +6,7 @@ import {
 	parseRenewalQuery
 } from '$lib/authorization/filters';
 import { requireAuthorizationAccess } from '$lib/server/authorizationAccess';
+import { recordAuditFailure } from '$lib/server/auditHealth';
 import { logAuthorizationReadAudit } from '$lib/server/authorizationAudit';
 import { clinicToday } from '$lib/server/clinicDate';
 import { mapAuthorizationRpcError, printRenewals } from '$lib/server/db/authorizations';
@@ -47,9 +48,7 @@ export const load: PageServerLoad = async (event) => {
 		endpoint: '/authorizations/renewals/print',
 		resultCount: rows.length
 	}).catch((err) => {
-		console.error('[authorization-audit] Unexpected print read audit failure', {
-			message: err instanceof Error ? err.message : 'unknown error'
-		});
+		recordAuditFailure(err, { reason: 'unexpected_error' });
 	});
 
 	return {

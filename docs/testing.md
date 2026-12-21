@@ -96,5 +96,12 @@ screenshots, traces, and request bodies can contain data. Use synthetic data onl
 - Mobile/responsive end-to-end and accessibility checks; the current E2E baseline is desktop Chromium.
 - Target-specific deployment checks (Cloudflare vs Node) and HTTPS/proxy behavior.
 
-Passing this suite is not HIPAA certification. `/api/health` is app liveness only;
-backend tests are required to establish database/auth/storage functionality.
+Passing this suite is not HIPAA certification. `GET /api/health` stays unauthenticated on
+the on-prem LAN over plain HTTP, returns HTTP `200` with `Cache-Control: no-store`, and
+exposes `{ status: "ok", auditWriteFailures, appEventWriteFailures, loginThrottleReadFailures }`
+from process memory without querying the database. Counters are per-process on Node
+(`adapter-node`) and per-worker on Cloudflare (`adapter-cloudflare`), reset to `0` on
+restart, and only the first failure per category logs a sanitized structured warning in
+each process; later failures in that process appear only in the health counters. Because
+`/api/health` does not query the database, backend tests are still required to verify
+database, auth, and storage functionality.

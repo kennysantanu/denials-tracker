@@ -2,6 +2,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import { message, setError, superValidate } from 'sveltekit-superforms';
 import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { createFacilitySchema, renameFacilitySchema } from '$lib/schemas/facility';
+import { recordAuditFailure } from '$lib/server/auditHealth';
 import {
 	logFacilityReadAudit,
 	resolveAuthorizationAuditContext
@@ -36,9 +37,7 @@ export const load: PageServerLoad = async (event) => {
 	const facilityList = facilities ?? [];
 
 	void logFacilityReadAudit(event, user.id, facilityList.length).catch((err) => {
-		console.error('[facility-audit] Unexpected read audit failure', {
-			message: err instanceof Error ? err.message : 'unknown error'
-		});
+		recordAuditFailure(err, { reason: 'unexpected_error' });
 	});
 
 	const createForm = await superValidate(zod(createFacilitySchema));

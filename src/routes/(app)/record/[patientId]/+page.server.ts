@@ -23,6 +23,7 @@ import {
 	getVersionedPath
 } from '$lib/server/db/files';
 import { logAudit } from '$lib/server/audit';
+import { AUDIT_WRITE_FAILED_MESSAGE, isTaggedAuditWriteFailure } from '$lib/server/auditHealth';
 import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
 import { logAppEvent } from '$lib/server/appEvents';
@@ -577,6 +578,12 @@ export const actions: Actions = {
 		});
 
 		if (rpcError) {
+			if (isTaggedAuditWriteFailure(rpcError)) {
+				return fail(500, {
+					code: 'audit_write_failed',
+					error: AUDIT_WRITE_FAILED_MESSAGE
+				});
+			}
 			if (rpcError.code === '42501') {
 				return fail(403, {
 					code: 'forbidden',
