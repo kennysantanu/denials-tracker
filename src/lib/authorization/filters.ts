@@ -18,6 +18,7 @@ import type {
 	ClosedFilter,
 	RenewalPrintFilters,
 	RenewalProgress,
+	RenewalStatus,
 	RenewalWorklistFilters
 } from '$lib/authorization/types';
 import { authorizationFiltersSchema, renewalMonthSchema } from '$lib/schemas/authorization';
@@ -423,10 +424,10 @@ export interface RenewalUiFilters {
 	month: string;
 	facilityId: number | null;
 	insuranceId: number | null;
-	progress: RenewalProgress | null;
-	status: AuthorizationStatus | null;
+	renewalStatus: RenewalStatus | null;
 	includeEarlier: boolean;
 	page: number;
+	noDatePage: number;
 	pageSize: number;
 }
 
@@ -453,6 +454,24 @@ export function parseRenewalQuery(
 	searchParams: URLSearchParams,
 	today: string
 ): ParseRenewalQueryResult {
+	if (searchParams.getAll('status').some((status) => status !== '')) {
+		return { ok: false, error: 'Use renewalStatus to filter renewals.' };
+	}
+
+	const progress = searchParams.get('progress');
+	const canonicalStatuses = searchParams.getAll('renewalStatus');
+	if (progress !== null && canonicalStatuses.length > 0) {
+		return { ok: false, error: 'Use only one renewal status filter.' };
+	}
+	if (
+		searchParams.getAll('progress').length > 1 ||
+		canonicalStatuses.length > 1 ||
+		(progress !== null && !['not_requested', 'requested', 'received'].includes(progress))
+	) {
+		return { ok: false, error: 'Invalid renewal status filter.' };
+	}
+	const renewalStatus = progress === 'received' ? 'renewed' : (progress ?? canonicalStatuses[0]);
+
 	const rawMonth = searchParams.get('month');
 	const monthInput =
 		rawMonth === null || rawMonth.trim() === '' ? yearMonthFromIsoDate(today) : rawMonth;
@@ -469,10 +488,10 @@ export function parseRenewalQuery(
 		month: monthInput,
 		facilityId: searchParams.get('facilityId') ?? undefined,
 		insuranceId: searchParams.get('insuranceId') ?? undefined,
-		progress: searchParams.get('progress') ?? undefined,
-		status: searchParams.get('status') ?? undefined,
+		renewalStatus,
 		includeEarlier: includeEarlierInput,
 		page: searchParams.get('page') ?? undefined,
+		noDatePage: searchParams.get('noDatePage') ?? undefined,
 		pageSize: searchParams.get('pageSize') ?? undefined
 	});
 
@@ -491,10 +510,10 @@ export function parseRenewalQuery(
 		month: data.month,
 		facilityId: data.facilityId,
 		insuranceId: data.insuranceId,
-		progress: data.progress,
-		status: data.status,
+		renewalStatus: data.renewalStatus,
 		includeEarlier: data.includeEarlier,
 		page: data.page,
+		noDatePage: data.noDatePage,
 		pageSize: data.pageSize
 	};
 
@@ -503,14 +522,14 @@ export function parseRenewalQuery(
 		nextMonthStart: bounds.nextStart,
 		facilityId: data.facilityId,
 		insuranceId: data.insuranceId,
-		progress: data.progress,
-		status: data.status,
+		renewalStatus: data.renewalStatus,
 		includeEarlier: data.includeEarlier
 	};
 
 	const sqlFilters: RenewalWorklistFilters = {
 		...printFilters,
 		page: data.page,
+		noDatePage: data.noDatePage,
 		pageSize: data.pageSize
 	};
 
@@ -524,23 +543,37 @@ export function parseRenewalQuery(
 	};
 }
 
+export function hasRenewalMembershipFilters(filters: RenewalUiFilters): boolean {
+	return (
+		filters.facilityId !== null || filters.insuranceId !== null || filters.renewalStatus !== null
+	);
+}
+
 export function hasActiveRenewalFilters(filters: RenewalUiFilters, currentMonth: string): boolean {
 	return (
 		filters.month !== currentMonth ||
-		filters.facilityId !== null ||
-		filters.insuranceId !== null ||
-		filters.progress !== null ||
-		filters.status !== null ||
+		hasRenewalMembershipFilters(filters) ||
 		!filters.includeEarlier
 	);
 }
 
-export function buildRenewalsUrl(
+function buildRenewalUrl(
+	path: string,
 	base: RenewalUiFilters,
 	overrides: Partial<RenewalUiFilters> & { receive?: number | null } = {},
 	currentMonth?: string
 ): string {
 	const merged: RenewalUiFilters = { ...base, ...overrides };
+	const resetBoth =
+		merged.facilityId !== base.facilityId ||
+		merged.insuranceId !== base.insuranceId ||
+		merged.renewalStatus !== base.renewalStatus ||
+		merged.pageSize !== base.pageSize;
+	const resetDated =
+		resetBoth || merged.month !== base.month || merged.includeEarlier !== base.includeEarlier;
+	const page = overrides.page ?? (resetDated ? 1 : base.page);
+	const noDatePage = overrides.noDatePage ?? (resetBoth ? 1 : base.noDatePage);
+
 	const params = new URLSearchParams();
 
 	if (!currentMonth || merged.month !== currentMonth) {
@@ -548,35 +581,31 @@ export function buildRenewalsUrl(
 	}
 	if (merged.facilityId !== null) params.set('facilityId', String(merged.facilityId));
 	if (merged.insuranceId !== null) params.set('insuranceId', String(merged.insuranceId));
-	if (merged.progress !== null) params.set('progress', merged.progress);
-	if (merged.status !== null) params.set('status', merged.status);
+	if (merged.renewalStatus !== null) params.set('renewalStatus', merged.renewalStatus);
 	if (!merged.includeEarlier) params.set('includeEarlier', 'false');
 	if (merged.pageSize !== 25) params.set('pageSize', String(merged.pageSize));
-	if (merged.page > 1) params.set('page', String(merged.page));
+	if (page > 1) params.set('page', String(page));
+	if (noDatePage > 1) params.set('noDatePage', String(noDatePage));
 	if (overrides.receive !== undefined && overrides.receive !== null) {
 		params.set('receive', String(overrides.receive));
 	}
 
 	const qs = params.toString();
-	return `/authorizations/renewals${qs ? `?${qs}` : ''}`;
+	return `${path}${qs ? `?${qs}` : ''}`;
+}
+
+export function buildRenewalsUrl(
+	base: RenewalUiFilters,
+	overrides: Partial<RenewalUiFilters> & { receive?: number | null } = {},
+	currentMonth?: string
+): string {
+	return buildRenewalUrl('/authorizations/renewals', base, overrides, currentMonth);
 }
 
 export function buildRenewalPrintUrl(filters: RenewalUiFilters): string {
-	const params = new URLSearchParams();
-	params.set('month', filters.month);
-	if (filters.facilityId !== null) params.set('facilityId', String(filters.facilityId));
-	if (filters.insuranceId !== null) params.set('insuranceId', String(filters.insuranceId));
-	params.set('includeEarlier', filters.includeEarlier ? 'true' : 'false');
-	if (filters.status !== null) params.set('status', filters.status);
-	if (filters.progress !== null) params.set('progress', filters.progress);
-	return `/authorizations/renewals/print?${params.toString()}`;
+	return buildRenewalUrl('/authorizations/renewals/print', filters);
 }
 
-/**
- * Splits worklist rows into earlier outstanding (`renew_on < monthStart`)
- * and selected month (`monthStart <= renew_on < nextMonthStart`).
- * Every eligible row belongs to at most one group.
- */
 export function splitRenewalGroups<T extends Pick<AuthorizationRenewalItem, 'renew_on'>>(
 	rows: readonly T[],
 	monthStart: string,
@@ -584,18 +613,21 @@ export function splitRenewalGroups<T extends Pick<AuthorizationRenewalItem, 'ren
 ): {
 	earlier: T[];
 	selectedMonth: T[];
+	noRenewalDate: T[];
 } {
 	const earlier: T[] = [];
 	const selectedMonth: T[] = [];
+	const noRenewalDate: T[] = [];
 
 	for (const row of rows) {
-		if (!row.renew_on) continue;
-		if (row.renew_on < monthStart) {
+		if (row.renew_on === null) {
+			noRenewalDate.push(row);
+		} else if (row.renew_on < monthStart) {
 			earlier.push(row);
 		} else if (row.renew_on < nextMonthStart) {
 			selectedMonth.push(row);
 		}
 	}
 
-	return { earlier, selectedMonth };
+	return { earlier, selectedMonth, noRenewalDate };
 }

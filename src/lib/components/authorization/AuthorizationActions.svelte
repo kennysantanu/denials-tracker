@@ -5,34 +5,22 @@
 	import { Menu, Portal } from '@skeletonlabs/skeleton-svelte';
 	import MoreVertical from '@lucide/svelte/icons/more-vertical';
 	import Pencil from '@lucide/svelte/icons/pencil';
-	import Archive from '@lucide/svelte/icons/archive';
+	import Lock from '@lucide/svelte/icons/lock';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import Send from '@lucide/svelte/icons/send';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
-	import Undo2 from '@lucide/svelte/icons/undo-2';
 	import Eye from '@lucide/svelte/icons/eye';
 	import {
 		canDeleteAuthorization,
+		canMarkRenewalRequested,
 		canReceiveRenewal,
-		canUndoReceipt,
+		canRecordRenewalApproval,
 		canUpdateAuthorization
 	} from '$lib/authorization/permissions';
-	import type { AuthorizationDetailItem, AuthorizationListItem } from '$lib/authorization/types';
+	import type { AuthorizationListItem } from '$lib/authorization/types';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import { toastError, toastSuccess } from '$lib/toast';
-
-	type AuthorizationActionRecord = AuthorizationListItem &
-		Partial<
-			Pick<
-				AuthorizationDetailItem,
-				| 'successor_id'
-				| 'successor_updated_at'
-				| 'successor_auth_number'
-				| 'successor_is_closed'
-				| 'successor_has_activity'
-			>
-		>;
 
 	let {
 		authorization,
@@ -44,7 +32,7 @@
 		onActionSuccess,
 		onActionError
 	}: {
-		authorization: AuthorizationActionRecord;
+		authorization: AuthorizationListItem;
 		effectivePermissions?: Record<string, boolean>;
 		variant?: 'row' | 'menu' | 'detail';
 		returnTo?: string;
@@ -56,76 +44,32 @@
 
 	let triggerRef = $state<HTMLButtonElement>();
 	let pendingAction = $state<
-		'close' | 'reopen' | 'delete' | 'request' | 'undoRequest' | 'undoReceipt' | null
+		'close' | 'reopen' | 'delete' | 'request' | 'undoRequest' | 'resetToRequested' | null
 	>(null);
-	let confirmMode = $state<'close' | 'reopen' | 'delete' | 'undoReceipt' | null>(null);
+	let confirmMode = $state<'close' | 'reopen' | 'delete' | 'resetToRequested' | null>(null);
 
 	let closeFormRef = $state<HTMLFormElement>();
 	let reopenFormRef = $state<HTMLFormElement>();
 	let deleteFormRef = $state<HTMLFormElement>();
 	let requestFormRef = $state<HTMLFormElement>();
 	let undoRequestFormRef = $state<HTMLFormElement>();
-	let undoReceiptFormRef = $state<HTMLFormElement>();
+	let resetToRequestedFormRef = $state<HTMLFormElement>();
 
 	let hasUpdate = $derived(canUpdateAuthorization(effectivePermissions));
 	let hasDelete = $derived(canDeleteAuthorization(effectivePermissions));
 	let hasReceive = $derived(canReceiveRenewal(effectivePermissions));
-	let hasUndoReceiptPerm = $derived(canUndoReceipt(effectivePermissions));
-
 	let hasReceivedRenewal = $derived(authorization.renewal_received_at !== null);
-	let hasLiveSuccessor = $derived(
-		authorization.successor_id !== undefined && authorization.successor_id !== null
-	);
-	let isLinkedSuccessor = $derived(authorization.renewed_from_id !== null);
-
 	let canEditOpen = $derived(hasUpdate && !authorization.is_closed);
 	let canCorrectClosed = $derived(hasUpdate && authorization.is_closed);
 	let canClose = $derived(hasUpdate && !authorization.is_closed);
-	let canReopen = $derived(
-		hasUpdate &&
-			authorization.is_closed &&
-			!hasReceivedRenewal &&
-			!hasLiveSuccessor &&
-			authorization.patient_is_active
-	);
-	let canDelete = $derived(
-		hasDelete && !hasReceivedRenewal && !hasLiveSuccessor && !isLinkedSuccessor
-	);
-	let canRequestRenewal = $derived(
-		hasUpdate &&
-			!authorization.is_closed &&
-			authorization.status !== 'pending_approval' &&
-			authorization.progress === 'not_requested' &&
-			authorization.patient_is_active
-	);
+	let canReopen = $derived(hasUpdate && authorization.is_closed && authorization.patient_is_active);
+	let canDelete = $derived(hasDelete && !hasReceivedRenewal);
+	let canRequestRenewal = $derived(hasUpdate && canMarkRenewalRequested(authorization));
 	let canUndoRenewalRequest = $derived(
-		hasUpdate &&
-			!authorization.is_closed &&
-			authorization.progress === 'requested' &&
-			!hasLiveSuccessor
+		hasUpdate && !authorization.is_closed && authorization.progress === 'requested'
 	);
-	let canReceive = $derived(
-		hasReceive &&
-			!authorization.is_closed &&
-			!hasReceivedRenewal &&
-			!hasLiveSuccessor &&
-			authorization.patient_is_active &&
-			authorization.auth_number !== null &&
-			authorization.qty !== null &&
-			authorization.start_date !== null &&
-			authorization.end_date !== null &&
-			authorization.renew_on !== null
-	);
-	let canUndoReceiptAction = $derived(
-		hasUndoReceiptPerm &&
-			authorization.is_closed &&
-			hasReceivedRenewal &&
-			authorization.successor_id !== null &&
-			authorization.successor_id !== undefined &&
-			Boolean(authorization.successor_updated_at) &&
-			!authorization.successor_is_closed &&
-			!authorization.successor_has_activity
-	);
+	let canReceive = $derived(hasReceive && canRecordRenewalApproval(authorization));
+	let canResetToRequested = $derived(hasUpdate && hasReceivedRenewal);
 
 	let detailBaseHref = $derived(
 		`/authorizations/${authorization.id}${returnTo && returnTo !== '/authorizations' ? `?returnTo=${encodeURIComponent(returnTo)}` : ''}`
@@ -146,7 +90,7 @@
 		}
 	}
 
-	function openConfirm(mode: 'close' | 'reopen' | 'delete' | 'undoReceipt') {
+	function openConfirm(mode: 'close' | 'reopen' | 'delete' | 'resetToRequested') {
 		confirmMode = mode;
 	}
 
@@ -161,11 +105,11 @@
 		if (mode === 'close') closeFormRef?.requestSubmit();
 		else if (mode === 'reopen') reopenFormRef?.requestSubmit();
 		else if (mode === 'delete') deleteFormRef?.requestSubmit();
-		else if (mode === 'undoReceipt') undoReceiptFormRef?.requestSubmit();
+		else if (mode === 'resetToRequested') resetToRequestedFormRef?.requestSubmit();
 	}
 
 	function createEnhanceHandler(
-		actionName: 'close' | 'reopen' | 'delete' | 'request' | 'undoRequest' | 'undoReceipt',
+		actionName: 'close' | 'reopen' | 'delete' | 'request' | 'undoRequest' | 'resetToRequested',
 		fallbackSuccess: string
 	) {
 		return ({ cancel }: { cancel: () => void }) => {
@@ -213,7 +157,7 @@
 			return {
 				title: 'Close authorization',
 				message:
-					'Closing removes this authorization from the default open tracker. You can still view it under Closed records and reopen it later if no renewal has been received.',
+					'Closing removes this authorization from Renewals and the default open tracker. You can still view it under Closed records.',
 				confirmLabel: 'Close authorization'
 			};
 		}
@@ -225,17 +169,12 @@
 				confirmLabel: 'Reopen authorization'
 			};
 		}
-		if (confirmMode === 'undoReceipt') {
-			const successorLabel = authorization.successor_auth_number
-				? `Auth #${authorization.successor_auth_number}`
-				: `Authorization #${authorization.successor_id} (Pending approval)`;
-			const predecessorLabel = authorization.auth_number
-				? `Auth #${authorization.auth_number}`
-				: `Authorization #${authorization.id}`;
+		if (confirmMode === 'resetToRequested') {
 			return {
-				title: 'Undo renewal receipt',
-				message: `Remove ${successorLabel} from active records and reopen ${predecessorLabel} as Requested? The removed successor remains preserved in audit history, and you can record a corrected renewal afterward.`,
-				confirmLabel: 'Undo receipt'
+				title: 'Reset to Requested',
+				message:
+					'The new authorization stays in Authorizations. Delete it there if it was created by mistake.',
+				confirmLabel: 'Reset to Requested'
 			};
 		}
 		return {
@@ -307,26 +246,16 @@
 		<input type="hidden" name="expected_updated_at" value={authorization.updated_at} />
 	</form>
 
-	{#if authorization.successor_id !== null && authorization.successor_id !== undefined && authorization.successor_updated_at}
+	{#if canResetToRequested}
 		<form
-			bind:this={undoReceiptFormRef}
+			bind:this={resetToRequestedFormRef}
 			method="POST"
-			action="?/undoReceipt"
+			action="?/resetToRequested"
 			class="hidden"
-			use:enhance={createEnhanceHandler(
-				'undoReceipt',
-				'Renewal receipt undone. Predecessor reopened.'
-			)}
+			use:enhance={createEnhanceHandler('resetToRequested', 'Renewal reset to Requested.')}
 		>
 			<input type="hidden" name="id" value={authorization.id} />
 			<input type="hidden" name="expected_updated_at" value={authorization.updated_at} />
-			<input type="hidden" name="successor_id" value={authorization.successor_id} />
-			<input
-				type="hidden"
-				name="successor_expected_updated_at"
-				value={authorization.successor_updated_at}
-			/>
-			<input type="hidden" name="confirm_undo" value="true" />
 		</form>
 	{/if}
 {/if}
@@ -365,19 +294,19 @@
 				class="btn preset-filled-primary-500 btn-sm"
 			>
 				<CheckCircle2 class="h-4 w-4" aria-hidden="true" />
-				<span>Receive renewal</span>
+				<span>Received approval</span>
 			</button>
 		{/if}
 
-		{#if canUndoReceiptAction}
+		{#if canResetToRequested}
 			<button
 				type="button"
-				onclick={() => openConfirm('undoReceipt')}
+				onclick={() => openConfirm('resetToRequested')}
 				disabled={pendingAction !== null}
-				class="btn preset-tonal-error btn-sm"
+				class="btn preset-tonal btn-sm"
 			>
-				<Undo2 class="h-4 w-4" aria-hidden="true" />
-				<span>{pendingAction === 'undoReceipt' ? 'Undoing receipt...' : 'Undo receipt'}</span>
+				<RotateCcw class="h-4 w-4" aria-hidden="true" />
+				<span>{pendingAction === 'resetToRequested' ? 'Resetting...' : 'Reset to Requested'}</span>
 			</button>
 		{/if}
 
@@ -412,7 +341,7 @@
 				disabled={pendingAction !== null}
 				class="btn preset-tonal btn-sm"
 			>
-				<Archive class="h-4 w-4" aria-hidden="true" />
+				<Lock class="h-4 w-4" aria-hidden="true" />
 				<span>{pendingAction === 'close' ? 'Closing...' : 'Close'}</span>
 			</button>
 		{/if}
@@ -514,7 +443,7 @@
 								value="close"
 								class="flex w-full cursor-pointer items-center justify-start gap-2 px-4 py-2 text-left text-sm whitespace-nowrap text-surface-700 hover:bg-surface-100"
 							>
-								<Archive class="h-4 w-4 shrink-0" aria-hidden="true" />
+								<Lock class="h-4 w-4 shrink-0" aria-hidden="true" />
 								<span>Close</span>
 							</Menu.Item>
 						{/if}
@@ -544,6 +473,7 @@
 {/if}
 
 <ConfirmDialog
+	manageFocus
 	open={confirmMode !== null}
 	title={confirmDialogConfig.title}
 	message={confirmDialogConfig.message}

@@ -378,41 +378,11 @@ function serviceClient() {
 }
 
 async function deleteSyntheticPatient(db, patientId) {
-	const { data: authRows, error: fetchError } = await db
+	const { error: deleteAuthError } = await db
 		.from('authorizations')
-		.select('id, renewed_from_id')
+		.delete()
 		.eq('patient_id', patientId);
-	if (fetchError) throw fetchError;
-
-	const remaining = new Map((authRows ?? []).map((row) => [row.id, row.renewed_from_id]));
-	while (remaining.size > 0) {
-		const referencedPredecessors = new Set();
-		for (const predId of remaining.values()) {
-			if (predId !== null && remaining.has(predId)) {
-				referencedPredecessors.add(predId);
-			}
-		}
-
-		const leafIds = [];
-		for (const id of remaining.keys()) {
-			if (!referencedPredecessors.has(id)) {
-				leafIds.push(id);
-			}
-		}
-
-		if (leafIds.length === 0) {
-			throw new Error(
-				`Cannot resolve authorization deletion order for synthetic patient ${patientId}`
-			);
-		}
-
-		const { error: deleteAuthError } = await db.from('authorizations').delete().in('id', leafIds);
-		if (deleteAuthError) throw deleteAuthError;
-
-		for (const id of leafIds) {
-			remaining.delete(id);
-		}
-	}
+	if (deleteAuthError) throw deleteAuthError;
 
 	const { error: deletePatientError } = await db.from('patients').delete().eq('id', patientId);
 	if (deletePatientError) throw deletePatientError;

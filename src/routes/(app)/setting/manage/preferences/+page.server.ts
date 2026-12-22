@@ -110,7 +110,9 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
 				effectiveSource: authDefaultViewState.effectiveSource,
 				hasPersonalOverride: authDefaultViewState.hasPersonalOverride,
 				personalInvalid: authDefaultViewState.personalInvalid,
+				personalInvalidReason: authDefaultViewState.personalInvalidReason,
 				systemInvalid: authDefaultViewState.systemInvalid,
+				systemInvalidReason: authDefaultViewState.systemInvalidReason,
 				facilities: facilitiesRes?.data ?? [],
 				insurances: insuranceOptions,
 				optionsLoadError:

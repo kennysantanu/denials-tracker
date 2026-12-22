@@ -9,7 +9,11 @@ import {
 	REPORT_DEFAULT_VIEW_PREFERENCE_NAME
 } from '../../src/lib/report/defaultView';
 import { hasRecognizedReportQuery } from '../../src/lib/report/query';
-import { expect, test } from './fixtures';
+import {
+	AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
+	BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW
+} from '../../src/lib/authorization/defaultView';
+import { expect, signIn, test, userClient } from './fixtures';
 
 interface CleanupTracker {
 	denialIds: number[];
@@ -137,6 +141,116 @@ async function getSystemReportPref(dbAdmin: SupabaseClient<Database>) {
 }
 
 test.describe('Report default views & multi-page Settings > Preferences', () => {
+	test('repairs a removed authorization status in both preference editors and retains the Report view', async ({
+		page,
+		dbAdmin
+	}) => {
+		const admin = await userClient('admin');
+		const account = await admin.auth.getUser();
+		if (account.error) throw account.error;
+		const userId = account.data.user.id;
+		const system = await dbAdmin
+			.from('preferences')
+			.select('id, value')
+			.eq('name', AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME)
+			.single();
+		if (system.error) throw system.error;
+		const prefId = system.data.id;
+		const previousPersonal = await dbAdmin
+			.from('preference_users')
+			.select('user_value')
+			.eq('preference_id', prefId)
+			.eq('user_id', userId)
+			.maybeSingle();
+		if (previousPersonal.error) throw previousPersonal.error;
+
+		const legacy = JSON.stringify({
+			...BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW,
+			status: 'renewal_due',
+			pageSize: 100
+		});
+		const valid = JSON.stringify({
+			...BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW,
+			status: 'closed',
+			pageSize: 50
+		});
+		const setSystem = async (value: string | null) => {
+			expect(
+				(await dbAdmin.from('preferences').update({ value }).eq('id', prefId)).error
+			).toBeNull();
+		};
+		const setPersonal = async (value: string | null) => {
+			expect(
+				(
+					await dbAdmin
+						.from('preference_users')
+						.upsert({ preference_id: prefId, user_id: userId, user_value: value })
+				).error
+			).toBeNull();
+		};
+		const removePersonal = async () => {
+			expect(
+				(
+					await dbAdmin
+						.from('preference_users')
+						.delete()
+						.eq('preference_id', prefId)
+						.eq('user_id', userId)
+				).error
+			).toBeNull();
+		};
+		try {
+			await setSystem(valid);
+			await setPersonal(legacy);
+			await signIn(page, 'admin');
+			await page.goto('/authorizations');
+			await expect(page.getByRole('combobox', { name: 'Results per page' })).toHaveValue('25');
+			await page.goto('/authorizations?status=active&pageSize=10');
+			await expect(page.getByRole('combobox', { name: 'Results per page' })).toHaveValue('10');
+			expect((await page.request.get('/authorizations?status=renewal_due')).status()).toBe(400);
+
+			await page.goto('/setting/manage/preferences');
+			const authCard = page.getByTestId('authorizations-default-view-card');
+			const reportCard = page.getByTestId('report-default-view-card');
+			const reportSource = await reportCard.getByTestId('report-default-view-source').textContent();
+			await expect(authCard).toContainText('Your saved personal default uses a removed status.');
+			await expect(authCard.locator('select[name="status"]')).toHaveValue('');
+			await authCard.locator('select[name="status"]').selectOption('expired');
+			await authCard.getByRole('button', { name: 'Save', exact: true }).click();
+			await expect(authCard).toContainText('Using your personal default.');
+			await page.reload();
+			await expect(authCard.locator('select[name="status"]')).toHaveValue('expired');
+			await expect(reportCard.getByTestId('report-default-view-source')).toHaveText(reportSource!);
+
+			await setSystem(legacy);
+			await page.reload();
+			await expect(authCard).toContainText('Using your personal default.');
+			await authCard.getByRole('button', { name: 'Remove my default' }).click();
+			await expect(authCard).toContainText('The system default uses a removed status.');
+			await expect(authCard.locator('select[name="status"]')).toHaveValue('');
+
+			await page.goto('/setting/admin/preferences');
+			const editor = page.locator('form').filter({
+				has: page.getByRole('textbox', { name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME })
+			});
+			await expect(editor.getByRole('alert')).toContainText('uses a removed authorization status');
+			await expect(editor.locator('textarea')).toHaveValue(legacy);
+			await editor.getByText('Valid JSON example', { exact: true }).click();
+			await editor.getByRole('button', { name: 'Use example' }).click();
+			await editor.getByRole('button', { name: 'Save', exact: true }).click();
+			await expect(editor.getByRole('alert')).toHaveCount(0);
+			await page.reload();
+			await expect(editor.getByRole('alert')).toHaveCount(0);
+			await page.goto('/setting/manage/preferences');
+			await expect(authCard).toContainText('Inheriting the system default.');
+			await expect(reportCard.getByTestId('report-default-view-source')).toHaveText(reportSource!);
+		} finally {
+			await setSystem(system.data.value);
+			if (previousPersonal.data) await setPersonal(previousPersonal.data.user_value);
+			else await removePersonal();
+		}
+	});
+
 	test('personal default lifecycle, isolation across users, reload vs bare revisit, system inheritance, partial explicit, all dates, and inert localStorage', async ({
 		browser,
 		dbAdmin

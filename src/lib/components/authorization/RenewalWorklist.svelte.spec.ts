@@ -5,9 +5,14 @@ import '../../../routes/layout.css';
 import type { AuthorizationRenewalItem } from '$lib/authorization/types';
 import RenewalWorklist from './RenewalWorklist.svelte';
 
+const submitted = vi.hoisted(() => vi.fn());
+
 vi.mock('$app/forms', () => ({
 	enhance: (form: HTMLFormElement) => {
-		const handler = (e: Event) => e.preventDefault();
+		const handler = (event: Event) => {
+			event.preventDefault();
+			submitted(form.getAttribute('action'), Object.fromEntries(new FormData(form)));
+		};
 		form.addEventListener('submit', handler);
 		return { destroy: () => form.removeEventListener('submit', handler) };
 	}
@@ -36,11 +41,11 @@ function makeRow(overrides: Partial<AuthorizationRenewalItem> = {}): Authorizati
 		is_closed: false,
 		renewal_requested_at: null,
 		renewal_received_at: null,
-		renewed_from_id: null,
+
 		updated_at: '2026-12-16T10:00:00.123456+00:00',
-		status: 'renewal_due',
-		progress: 'not_requested',
-		starts_in_future: false,
+
+		renewal_status: 'not_requested',
+
 		is_overdue: true,
 		...overrides
 	};
@@ -66,8 +71,8 @@ describe('RenewalWorklist.svelte', () => {
 			member_id: 'MEM-HIDE-1',
 			renew_on: '2026-12-22',
 			is_overdue: false,
-			status: 'expiring_soon',
-			progress: 'not_requested'
+
+			renewal_status: 'not_requested'
 		});
 		const selectedMonth = makeRow({
 			id: 2,
@@ -78,14 +83,15 @@ describe('RenewalWorklist.svelte', () => {
 			end_date: '2027-03-31',
 			renew_on: '2027-01-12',
 			is_overdue: false,
-			starts_in_future: true,
-			status: 'active',
-			progress: 'requested',
+
+			renewal_status: 'requested',
 			renewal_requested_at: '2026-12-15T10:00:00Z'
 		});
 
 		const { container } = render(RenewalWorklist, {
 			earlierRows: [earlierUpcoming],
+			noRenewalDateRows: [],
+			noRenewalDateTotal: 0,
 			selectedMonthRows: [selectedMonth],
 			monthLabel: 'January 2027',
 			monthStart: '2027-01-01',
@@ -119,7 +125,7 @@ describe('RenewalWorklist.svelte', () => {
 			'Validity',
 			'Renew on',
 			'Method',
-			'Status',
+			'Renewal status',
 			'Actions'
 		]);
 		for (const th of container.querySelectorAll('thead th')) {
@@ -136,11 +142,9 @@ describe('RenewalWorklist.svelte', () => {
 
 		// Single display badge per desktop row, no legacy progress/overdue/starts-in-future badges
 		const desktopBadges = Array.from(
-			container.querySelectorAll(
-				'[data-testid="renewal-row"] [data-testid="authorization-status-badge"]'
-			)
+			container.querySelectorAll('[data-testid="renewal-row"] [data-testid="renewal-status-badge"]')
 		).map((el) => el.textContent?.trim());
-		expect(desktopBadges).toEqual(['Expiring soon', 'Requested']);
+		expect(desktopBadges).toEqual(['Not requested', 'Requested']);
 		await expect.element(page.getByTestId('renewal-progress-badge')).not.toBeInTheDocument();
 		await expect.element(page.getByTestId('overdue-badge')).not.toBeInTheDocument();
 		await expect.element(page.getByTestId('starts-in-future-badge')).not.toBeInTheDocument();
@@ -149,7 +153,7 @@ describe('RenewalWorklist.svelte', () => {
 		) as HTMLElement;
 		await expect
 			.element(page.elementLocator(row2El).getByTestId('future-start-text'))
-			.toHaveTextContent('Starts 01/15/2027');
+			.not.toBeInTheDocument();
 
 		// No separate action buttons outside kebab menu
 		await expect
@@ -159,11 +163,9 @@ describe('RenewalWorklist.svelte', () => {
 			.element(page.getByRole('button', { name: 'Undo requested' }))
 			.not.toBeInTheDocument();
 		await expect
-			.element(page.getByRole('button', { name: 'Receive renewal' }))
+			.element(page.getByRole('button', { name: 'Received approval' }))
 			.not.toBeInTheDocument();
-		await expect
-			.element(page.getByRole('button', { name: 'Close without renewal' }))
-			.not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: 'Close' })).not.toBeInTheDocument();
 		await expect.element(page.getByRole('link', { name: 'View history' })).not.toBeInTheDocument();
 
 		// Open row 1 kebab via keyboard and inspect Skeleton menu styling/alignment/icons
@@ -189,8 +191,8 @@ describe('RenewalWorklist.svelte', () => {
 		const row1Items = Array.from(menuEl!.querySelectorAll('[role="menuitem"]'));
 		expect(row1Items.map((item) => item.textContent?.trim())).toEqual([
 			'Mark requested',
-			'Receive renewal',
-			'Close without renewal',
+			'Received approval',
+			'Close',
 			'View history'
 		]);
 		for (const item of row1Items) {
@@ -200,7 +202,7 @@ describe('RenewalWorklist.svelte', () => {
 			expect(svgs[0].getAttribute('aria-hidden')).toBe('true');
 		}
 
-		await page.getByRole('menuitem', { name: 'Receive renewal', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Received approval', exact: true }).click();
 		expect(onReceive).toHaveBeenCalledWith(earlierUpcoming);
 
 		// Open row 2 kebab -> Undo requested + View history href + Close confirm dialog
@@ -212,17 +214,17 @@ describe('RenewalWorklist.svelte', () => {
 		const row2Items = Array.from(openMenu2.querySelectorAll('[role="menuitem"]'));
 		expect(row2Items.map((item) => item.textContent?.trim())).toEqual([
 			'Undo requested',
-			'Receive renewal',
-			'Close without renewal',
+			'Received approval',
+			'Close',
 			'View history'
 		]);
 		await expect
 			.element(page.getByRole('menuitem', { name: 'View history', exact: true }))
 			.toHaveAttribute('href', '/authorizations/2?returnTo=%2Fauthorizations%2Frenewals');
 
-		await page.getByRole('menuitem', { name: 'Close without renewal', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Close', exact: true }).click();
 		await expect.element(page.getByRole('dialog')).toBeVisible();
-		await expect.element(page.getByRole('button', { name: 'Close without renewal' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Close authorization' })).toBeVisible();
 	});
 
 	it('labels section counts and mixed future-month subtitle as page-scoped when paginated', async () => {
@@ -234,18 +236,18 @@ describe('RenewalWorklist.svelte', () => {
 		const upcomingRow = makeRow({
 			id: 12,
 			renew_on: '2026-12-22',
-			is_overdue: false,
-			status: 'expiring_soon'
+			is_overdue: false
 		});
 		const selectedRow = makeRow({
 			id: 13,
 			renew_on: '2027-01-12',
-			is_overdue: false,
-			status: 'active'
+			is_overdue: false
 		});
 
 		render(RenewalWorklist, {
 			earlierRows: [overdueRow, upcomingRow],
+			noRenewalDateRows: [],
+			noRenewalDateTotal: 0,
 			selectedMonthRows: [selectedRow],
 			monthLabel: 'January 2027',
 			monthStart: '2027-01-01',
@@ -268,17 +270,19 @@ describe('RenewalWorklist.svelte', () => {
 			);
 	});
 
-	it('on mobile cards omits Member ID, renders single badge, and hides Mark requested and Receive renewal for archived patients in the kebab menu', async () => {
+	it('on mobile cards omits Member ID, renders single badge, and allows Undo requested and Close for archived patients', async () => {
 		await page.viewport(390, 844);
 
 		render(RenewalWorklist, {
 			earlierRows: [],
+			noRenewalDateRows: [],
+			noRenewalDateTotal: 0,
 			selectedMonthRows: [
 				makeRow({
 					id: 5,
 					patient_is_active: false,
 					member_id: 'MEM-ARCH-5',
-					progress: 'requested',
+					renewal_status: 'requested',
 					renewal_requested_at: '2026-12-10T10:00:00Z'
 				})
 			],
@@ -294,9 +298,7 @@ describe('RenewalWorklist.svelte', () => {
 		await expect.element(card).toHaveTextContent('Archived patient');
 		await expect.element(card).not.toHaveTextContent('Member ID');
 		await expect.element(card).not.toHaveTextContent('MEM-ARCH-5');
-		await expect
-			.element(card.getByTestId('authorization-status-badge'))
-			.toHaveTextContent('Requested');
+		await expect.element(card.getByTestId('renewal-status-badge')).toHaveTextContent('Requested');
 		await expect.element(page.getByTestId('renewal-progress-badge')).not.toBeInTheDocument();
 
 		await card.getByRole('button', { name: 'Actions for Doe, Jane' }).click();
@@ -304,16 +306,18 @@ describe('RenewalWorklist.svelte', () => {
 		const items = Array.from(openCardMenu.querySelectorAll('[role="menuitem"]'));
 		expect(items.map((item) => item.textContent?.trim())).toEqual([
 			'Undo requested',
-			'Close without renewal',
+			'Close',
 			'View history'
 		]);
 	});
 
-	it('shows only View history for read-only users and disables Receive renewal when qty is missing', async () => {
+	it('shows View history for read-only users and enables approval on incomplete rows', async () => {
 		await page.viewport(1280, 900);
 
 		const { container: readOnlyContainer, unmount } = render(RenewalWorklist, {
 			earlierRows: [],
+			noRenewalDateRows: [],
+			noRenewalDateTotal: 0,
 			selectedMonthRows: [makeRow({ id: 20 })],
 			monthLabel: 'December 2026',
 			monthStart: '2026-12-01',
@@ -344,6 +348,8 @@ describe('RenewalWorklist.svelte', () => {
 
 		const { container: missingQtyContainer } = render(RenewalWorklist, {
 			earlierRows: [],
+			noRenewalDateRows: [],
+			noRenewalDateTotal: 0,
 			selectedMonthRows: [makeRow({ id: 21, qty: null })],
 			monthLabel: 'December 2026',
 			monthStart: '2026-12-01',
@@ -358,13 +364,121 @@ describe('RenewalWorklist.svelte', () => {
 			.elementLocator(row21El)
 			.getByRole('button', { name: 'Actions for Doe, Jane' })
 			.click();
-		const receiveItem = page.getByRole('menuitem', { name: 'Receive renewal', exact: true });
-		await expect.element(receiveItem).toHaveAttribute('data-disabled', '');
+		const receiveItem = page.getByRole('menuitem', { name: 'Received approval', exact: true });
+		await expect.element(receiveItem).toBeVisible();
+		await expect.element(receiveItem).not.toHaveAttribute('data-disabled');
+		await expect.element(receiveItem).not.toHaveAttribute('title');
+	});
+
+	it.each([
+		[1440, 900, 'renewal-row'],
+		[390, 844, 'renewal-card']
+	] as const)('shows the same undated actions at %ipx', async (width, height, layout) => {
+		await page.viewport(width, height);
+		submitted.mockClear();
+		const onReceive = vi.fn();
+		const retro = makeRow({
+			id: 22,
+			patient_first_name: 'Retro',
+			auth_number: null,
+			qty: null,
+			start_date: null,
+			end_date: null,
+			renew_on: null,
+			is_overdue: false
+		});
+		const renewed = {
+			...retro,
+			id: 23,
+			patient_first_name: 'Renewed',
+			patient_is_active: false,
+			renewal_status: 'renewed' as const,
+			renewal_requested_at: '2026-12-10T10:00:00Z',
+			renewal_received_at: '2026-12-12T10:00:00Z'
+		};
+		const inactive = { ...retro, id: 24, patient_is_active: false, patient_first_name: 'Inactive' };
+		const requested = {
+			...inactive,
+			id: 25,
+			patient_first_name: 'Requested',
+			renewal_status: 'requested' as const,
+			renewal_requested_at: '2026-12-10T10:00:00Z'
+		};
+
+		render(RenewalWorklist, {
+			earlierRows: [],
+			selectedMonthRows: [],
+			noRenewalDateRows: [retro, renewed, inactive, requested],
+			noRenewalDateTotal: 45,
+			monthLabel: 'December 2026',
+			monthStart: '2026-12-01',
+			today: '2026-12-16',
+			includeEarlier: false,
+			effectivePermissions: fullPerms,
+			returnTo: '/authorizations/renewals?noDatePage=2',
+			onReceive
+		});
+
+		const noDate = page.getByTestId('no-renewal-date-section');
+		await expect.element(noDate.getByRole('heading', { name: 'No renewal date' })).toBeVisible();
+		await expect.element(noDate.getByTestId('no-date-section-count')).toHaveTextContent(/^45$/);
+		const retroEntry = noDate.getByTestId(layout).filter({ hasText: 'Doe, Retro' });
 		await expect
-			.element(receiveItem)
-			.toHaveAttribute(
-				'title',
-				'Add approved quantity on the authorization detail page before receiving a renewal.'
+			.element(retroEntry.getByTestId('renewal-status-badge'))
+			.toHaveTextContent('Not requested');
+		await retroEntry.getByRole('button', { name: 'Actions for Doe, Retro' }).click();
+		await expect.element(page.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible();
+		await page.getByRole('menuitem', { name: 'Received approval' }).click();
+		expect(onReceive).toHaveBeenCalledWith(retro);
+
+		const inactiveEntry = noDate.getByTestId(layout).filter({ hasText: 'Doe, Inactive' });
+		await inactiveEntry.getByRole('button', { name: 'Actions for Doe, Inactive' }).click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Received approval' }))
+			.not.toBeInTheDocument();
+		await page.getByRole('menuitem', { name: 'Mark requested' }).click();
+		await expect
+			.poll(() => submitted.mock.lastCall)
+			.toEqual(['?/request&noDatePage=2', { id: '24', expected_updated_at: inactive.updated_at }]);
+
+		const requestedEntry = noDate.getByTestId(layout).filter({ hasText: 'Doe, Requested' });
+		await requestedEntry.getByRole('button', { name: 'Actions for Doe, Requested' }).click();
+		await page.getByRole('menuitem', { name: 'Undo requested' }).click();
+		await expect
+			.poll(() => submitted.mock.lastCall)
+			.toEqual([
+				'?/undoRequest&noDatePage=2',
+				{ id: '25', expected_updated_at: requested.updated_at }
+			]);
+
+		const renewedEntry = noDate.getByTestId(layout).filter({ hasText: 'Doe, Renewed' });
+		await expect
+			.element(renewedEntry.getByTestId('renewal-status-badge'))
+			.toHaveTextContent('Renewed');
+		const renewedActions = renewedEntry.getByRole('button', { name: 'Actions for Doe, Renewed' });
+		await renewedActions.click();
+		await expect.element(page.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Received approval' }))
+			.not.toBeInTheDocument();
+		await page.getByRole('menuitem', { name: 'Reset to Requested' }).click();
+		const dialog = page.getByRole('dialog', { name: 'Reset to Requested' });
+		await expect
+			.element(dialog)
+			.toHaveTextContent(
+				'The new authorization stays in Authorizations. Delete it there if it was created by mistake.'
 			);
+		await expect.element(dialog.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+		await userEvent.keyboard('{Escape}');
+		await expect.element(dialog).not.toBeInTheDocument();
+		await expect.element(renewedActions).toHaveFocus();
+
+		await renewedActions.click();
+		await page.getByRole('menuitem', { name: 'Reset to Requested' }).click();
+		await dialog.getByRole('button', { name: 'Reset to Requested' }).click();
+		expect(submitted).toHaveBeenLastCalledWith('?/resetToRequested&noDatePage=2', {
+			id: '23',
+			expected_updated_at: renewed.updated_at
+		});
 	});
 });

@@ -5,7 +5,8 @@ import {
 	canDeleteAuthorization,
 	canManageFacilities,
 	canReceiveRenewal,
-	canUndoReceipt,
+	canMarkRenewalRequested,
+	canRecordRenewalApproval,
 	canUpdateAuthorization,
 	hasTrackerReadAccess
 } from './permissions';
@@ -36,12 +37,11 @@ describe('authorization permission helpers', () => {
 		expect(canUpdateAuthorization(bg)).toBe(true);
 		expect(canDeleteAuthorization(bg)).toBe(true);
 		expect(canReceiveRenewal(bg)).toBe(true);
-		expect(canUndoReceipt(bg)).toBe(true);
 		expect(canCreatePatientInline(bg)).toBe(true);
 		expect(canManageFacilities(bg)).toBe(true);
 	});
 
-	it('enforces combined grants for create, inline patient create, update, delete, renewal receipt, undo receipt, and facility management', () => {
+	it('enforces combined grants for create, inline patient create, update, delete, renewal receipt, and facility management', () => {
 		const readOnly = {
 			'authorization.read': true,
 			'patient.read': true,
@@ -51,13 +51,10 @@ describe('authorization permission helpers', () => {
 		expect(canUpdateAuthorization(readOnly)).toBe(false);
 		expect(canDeleteAuthorization(readOnly)).toBe(false);
 		expect(canReceiveRenewal(readOnly)).toBe(false);
-		expect(canUndoReceipt(readOnly)).toBe(false);
 
 		const updaterOnly = { ...readOnly, 'authorization.update': true };
 		expect(canReceiveRenewal(updaterOnly)).toBe(false);
-		expect(canUndoReceipt(updaterOnly)).toBe(false);
 		expect(canReceiveRenewal({ ...updaterOnly, 'authorization.create': true })).toBe(true);
-		expect(canUndoReceipt({ ...updaterOnly, 'authorization.delete': true })).toBe(true);
 
 		const creator = { ...readOnly, 'authorization.create': true };
 		expect(canCreateAuthorization(creator)).toBe(true);
@@ -66,5 +63,28 @@ describe('authorization permission helpers', () => {
 
 		expect(canManageFacilities({ 'facility.manage': true })).toBe(false);
 		expect(canManageFacilities({ 'admin.read': true, 'facility.manage': true })).toBe(true);
+	});
+	it('uses the same request eligibility for Auth timestamps and the worklist state', () => {
+		const open = { is_closed: false, renewal_requested_at: null, renewal_received_at: null };
+		expect(canMarkRenewalRequested(open)).toBe(true);
+		expect(canMarkRenewalRequested({ ...open, is_closed: true })).toBe(false);
+		expect(canMarkRenewalRequested({ ...open, renewal_requested_at: 'request-time' })).toBe(false);
+		expect(canMarkRenewalRequested({ ...open, renewal_received_at: 'receipt-time' })).toBe(false);
+		expect(canMarkRenewalRequested({ is_closed: false, renewal_status: 'not_requested' })).toBe(
+			true
+		);
+		expect(canMarkRenewalRequested({ is_closed: false, renewal_status: 'requested' })).toBe(false);
+		expect(canMarkRenewalRequested({ is_closed: false, renewal_status: 'renewed' })).toBe(false);
+	});
+
+	it('accepts open approvals with or without a request and requires an active patient', () => {
+		const open = { is_closed: false, renewal_received_at: null, patient_is_active: true };
+		expect(canRecordRenewalApproval(open)).toBe(true);
+		expect(canRecordRenewalApproval({ ...open, is_closed: true })).toBe(false);
+		expect(canRecordRenewalApproval({ ...open, patient_is_active: false })).toBe(false);
+		expect(canRecordRenewalApproval({ ...open, renewal_received_at: 'receipt-time' })).toBe(false);
+		expect(canRecordRenewalApproval({ ...open, renewal_status: 'not_requested' })).toBe(true);
+		expect(canRecordRenewalApproval({ ...open, renewal_status: 'requested' })).toBe(true);
+		expect(canRecordRenewalApproval({ ...open, renewal_status: 'renewed' })).toBe(false);
 	});
 });

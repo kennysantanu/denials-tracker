@@ -215,12 +215,64 @@ describe('authorizations default view codec', () => {
 		});
 	});
 
+	it.each(['pending_approval', 'renewal_due', 'expiring_soon'])(
+		'classifies a stored %s status before validating other fields',
+		(status) => {
+			const legacy = JSON.stringify({ ...SAMPLE_VIEW, status, pageSize: 101 });
+			expect(parseAuthorizationsDefaultViewJson(legacy)).toMatchObject({
+				ok: false,
+				reason: 'legacy_status',
+				error: expect.any(String)
+			});
+
+			const form = new FormData();
+			form.set('status', status);
+			expect(parseAuthorizationsDefaultViewFormData(form)).toMatchObject({ ok: false });
+
+			const valid = encodeAuthorizationsDefaultView(SAMPLE_VIEW);
+			expect(
+				resolveAuthorizationsDefaultView({
+					personalRow: { user_value: legacy },
+					systemRaw: valid
+				})
+			).toMatchObject({
+				effectiveView: BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW,
+				effectiveSource: 'builtin',
+				hasPersonalOverride: true,
+				personalView: null,
+				personalInvalid: true,
+				personalInvalidReason: 'legacy_status',
+				systemView: SAMPLE_VIEW
+			});
+
+			expect(
+				resolveAuthorizationsDefaultView({ personalRow: null, systemRaw: legacy })
+			).toMatchObject({
+				effectiveView: BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW,
+				effectiveSource: 'builtin',
+				systemInvalid: true,
+				systemInvalidReason: 'legacy_status'
+			});
+
+			expect(
+				resolveAuthorizationsDefaultView({
+					personalRow: { user_value: valid },
+					systemRaw: legacy
+				})
+			).toMatchObject({
+				effectiveView: SAMPLE_VIEW,
+				effectiveSource: 'personal',
+				systemInvalidReason: 'legacy_status'
+			});
+		}
+	);
+
 	it('projects applied tracker filters without search, patientId, page, or SQL date bounds', () => {
 		const projected = projectTrackerFiltersToDefaultView({
 			facilityId: 4,
 			insuranceId: null,
 			closed: 'open',
-			status: 'pending_approval',
+			status: 'expired',
 			progress: null,
 			overdue: false,
 			window: 'custom',
@@ -236,7 +288,7 @@ describe('authorizations default view codec', () => {
 			facilityId: 4,
 			insuranceId: null,
 			closed: 'open',
-			status: 'pending_approval',
+			status: 'expired',
 			progress: null,
 			renewalWindow: { kind: 'custom', from: '2026-12-01', through: '2026-12-31' },
 			sort: { key: 'validity', dir: 'desc' },

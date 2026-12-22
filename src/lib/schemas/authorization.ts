@@ -6,6 +6,7 @@ import {
 	AUTHORIZATION_STATUSES,
 	CLOSED_FILTERS,
 	RENEWAL_PROGRESSES,
+	RENEWAL_STATUSES,
 	REQUEST_METHODS
 } from '$lib/authorization/types';
 
@@ -235,21 +236,26 @@ export const createAuthorizationSchema = z
 	});
 
 export const updateAuthorizationSchema = z
-	.object({
+	.object(authorizationFieldsShape)
+	.partial()
+	.extend({
 		id: positiveSafeInt('Authorization ID'),
-		expected_updated_at: opaqueUpdatedAtSchema,
-		...authorizationFieldsShape
+		expected_updated_at: opaqueUpdatedAtSchema
 	})
 	.strict()
-	.superRefine(validatePairedDates);
+	.superRefine((data, ctx) => {
+		if (data.start_date !== undefined && data.end_date !== undefined) {
+			validatePairedDates({ start_date: data.start_date, end_date: data.end_date }, ctx);
+		}
+	});
 
 export const correctAuthorizationSchema = z
 	.object({
 		id: positiveSafeInt('Authorization ID'),
 		expected_updated_at: opaqueUpdatedAtSchema,
-		auth_number: optionalTrimmedText('Authorization number', 150),
-		member_id: optionalTrimmedText('Member ID', 150),
-		notes: optionalTrimmedText('Notes', 5000),
+		auth_number: optionalTrimmedText('Authorization number', 150).optional(),
+		member_id: optionalTrimmedText('Member ID', 150).optional(),
+		notes: optionalTrimmedText('Notes', 5000).optional(),
 		confirm_correction: z.literal(true, {
 			message: 'Confirm historical correction before saving'
 		})
@@ -294,26 +300,7 @@ export const receiveRenewalSchema = z
 	.strict()
 	.superRefine(validatePairedDates);
 
-export const undoReceiptSchema = z
-	.object({
-		id: positiveSafeInt('Authorization ID'),
-		expected_updated_at: opaqueUpdatedAtSchema,
-		successor_id: positiveSafeInt('Successor authorization ID'),
-		successor_expected_updated_at: opaqueUpdatedAtSchema,
-		confirm_undo: z.literal(true, {
-			message: 'Confirm receipt reversal before continuing'
-		})
-	})
-	.strict()
-	.superRefine((data, ctx) => {
-		if (data.id === data.successor_id) {
-			ctx.addIssue({
-				code: 'custom',
-				path: ['successor_id'],
-				message: 'Successor authorization must differ from predecessor'
-			});
-		}
-	});
+export const resetToRequestedSchema = requestRenewalSchema;
 
 const optionalBooleanParam = z.preprocess((val) => {
 	if (val === undefined || val === null || val === '') return undefined;
@@ -392,10 +379,10 @@ export const renewalMonthSchema = z
 			.refine((v) => isValidYearMonth(v), 'Month must be a valid YYYY-MM calendar month'),
 		facilityId: optionalPositiveSafeInt('Facility'),
 		insuranceId: optionalPositiveSafeInt('Insurance'),
-		progress: optionalFilterEnum(RENEWAL_PROGRESSES),
-		status: optionalFilterEnum(AUTHORIZATION_STATUSES),
+		renewalStatus: optionalFilterEnum(RENEWAL_STATUSES),
 		includeEarlier: optionalBooleanParam.transform((v) => v ?? true),
 		page: optionalPageParam.transform((v) => v ?? 1),
+		noDatePage: optionalPageParam.transform((v) => v ?? 1),
 		pageSize: optionalPageSizeParam.transform((v) => v ?? 25)
 	})
 	.strict();

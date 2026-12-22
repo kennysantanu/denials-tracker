@@ -5,10 +5,12 @@ import {
 	parseRenewalQuery,
 	splitRenewalGroups
 } from '$lib/authorization/filters';
+import { canRecordRenewalApproval } from '$lib/authorization/permissions';
 import type { AuthorizationDetailItem } from '$lib/authorization/types';
 import {
 	handleReceiveRenewalAction,
 	handleRequestRenewalAction,
+	handleResetToRequestedAction,
 	handleSetAuthorizationClosedAction,
 	handleUndoRequestAction
 } from '$lib/server/authorizationActions';
@@ -43,6 +45,7 @@ export const load: PageServerLoad = async (event) => {
 	}
 
 	const receiveId = parseOptionalPositiveIntParam(event.url.searchParams.get('receive'));
+	if (receiveId !== null) await requireAuthorizationAccess(event, 'receive', receiveId);
 
 	const [renewalsRes, facilitiesRes, insurancesRes, receiveDetailRes] = await Promise.all([
 		listRenewals(event.locals.supabase, parsed.sqlFilters, today),
@@ -77,14 +80,25 @@ export const load: PageServerLoad = async (event) => {
 		});
 	}
 
-	const rows = renewalsRes.data?.rows ?? [];
-	const total = renewalsRes.data?.total ?? 0;
+	const {
+		datedRows = [],
+		datedTotal = 0,
+		noRenewalDateRows = [],
+		noRenewalDateTotal = 0
+	} = renewalsRes.data ?? {};
+	const { page, noDatePage, pageSize } = parsed.uiFilters;
+	const datedPage = Math.min(page, Math.max(1, Math.ceil(datedTotal / pageSize)));
+	const undatedPage = Math.min(noDatePage, Math.max(1, Math.ceil(noRenewalDateTotal / pageSize)));
 
-	if (total > 0) {
-		const totalPages = Math.ceil(total / parsed.uiFilters.pageSize);
-		if (parsed.uiFilters.page > totalPages) {
-			redirect(303, buildRenewalsUrl(parsed.uiFilters, { page: totalPages }, currentMonth));
-		}
+	if (page !== datedPage || noDatePage !== undatedPage) {
+		redirect(
+			303,
+			buildRenewalsUrl(
+				parsed.uiFilters,
+				{ page: datedPage, noDatePage: undatedPage, receive: receiveId },
+				currentMonth
+			)
+		);
 	}
 
 	let receiveTarget: AuthorizationDetailItem | null = null;
@@ -98,34 +112,25 @@ export const load: PageServerLoad = async (event) => {
 			receiveTargetError = 'Selected authorization could not be found.';
 		} else {
 			const candidate = receiveDetailRes.data.authorization;
-			if (candidate.is_closed || candidate.renewal_received_at !== null) {
-				receiveTargetError = 'This authorization is no longer open for renewal receipt.';
-			} else if (!candidate.patient_is_active) {
-				receiveTargetError = 'Cannot receive a renewal for an archived patient.';
-			} else if (
-				candidate.auth_number === null ||
-				candidate.qty === null ||
-				candidate.start_date === null ||
-				candidate.end_date === null ||
-				candidate.renew_on === null
-			) {
-				receiveTargetError =
-					'The authorization must have an authorization number, approved quantity, start date, end date, and renewal date before receiving a renewal.';
-			} else {
+			if (canRecordRenewalApproval(candidate)) {
 				receiveTarget = candidate;
+			} else if (!candidate.patient_is_active) {
+				receiveTargetError = 'Cannot record approval for an archived patient.';
+			} else {
+				receiveTargetError = 'This authorization is no longer eligible to receive approval.';
 			}
 		}
 	}
 
 	const { earlier: earlierRows, selectedMonth: selectedMonthRows } = splitRenewalGroups(
-		rows,
+		datedRows,
 		parsed.monthStart,
 		parsed.nextMonthStart
 	);
 
 	void logAuthorizationReadAudit(event, user.id, {
 		endpoint: '/authorizations/renewals',
-		resultCount: rows.length
+		resultCount: datedRows.length + noRenewalDateRows.length
 	}).catch((err) => {
 		console.error('[authorization-audit] Unexpected renewals read audit failure', {
 			message: err instanceof Error ? err.message : 'unknown error'
@@ -136,10 +141,13 @@ export const load: PageServerLoad = async (event) => {
 	const insurancesLoadFailed = Boolean(insurancesRes.error);
 
 	return {
-		rows,
+		datedRows,
 		earlierRows,
 		selectedMonthRows,
-		total,
+		datedTotal,
+		noRenewalDateRows,
+		noRenewalDateTotal,
+		total: datedTotal + noRenewalDateTotal,
 		filters: parsed.uiFilters,
 		monthStart: parsed.monthStart,
 		nextMonthStart: parsed.nextMonthStart,
@@ -162,6 +170,7 @@ export const load: PageServerLoad = async (event) => {
 export const actions: Actions = {
 	request: (event) => handleRequestRenewalAction(event),
 	undoRequest: (event) => handleUndoRequestAction(event),
-	receive: (event) => handleReceiveRenewalAction(event, { redirectOnSuccess: false }),
+	receive: (event) => handleReceiveRenewalAction(event),
+	resetToRequested: (event) => handleResetToRequestedAction(event),
 	close: (event) => handleSetAuthorizationClosedAction(event, true)
 };

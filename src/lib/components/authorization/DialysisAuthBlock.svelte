@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { DialysisAuthPrintBlock } from '$lib/authorization/print';
+	import { RENEWAL_STATUS_LABELS } from '$lib/authorization/types';
 	import { formatDate } from '$lib/utils';
 
 	let {
@@ -43,27 +44,33 @@
 				<tr class="bg-surface-50 print:bg-transparent">
 					<th
 						scope="col"
-						class="w-[22%] border border-surface-400 px-2.5 py-1.5 font-semibold text-surface-900 print:border-black"
+						class="w-[18%] border border-surface-400 px-2.5 py-1.5 font-semibold text-surface-900 print:border-black"
 					>
 						Start
 					</th>
 					<th
 						scope="col"
-						class="w-[22%] border border-surface-400 px-2.5 py-1.5 font-semibold text-surface-900 print:border-black"
+						class="w-[18%] border border-surface-400 px-2.5 py-1.5 font-semibold text-surface-900 print:border-black"
 					>
 						End
 					</th>
 					<th
 						scope="col"
-						class="w-[16%] border border-surface-400 px-2.5 py-1.5 font-semibold text-surface-900 print:border-black"
+						class="w-[12%] border border-surface-400 px-2.5 py-1.5 font-semibold text-surface-900 print:border-black"
 					>
 						Units
 					</th>
 					<th
 						scope="col"
-						class="w-[40%] border border-surface-400 px-2.5 py-1.5 font-semibold text-surface-900 print:border-black"
+						class="w-[32%] border border-surface-400 px-2.5 py-1.5 font-semibold text-surface-900 print:border-black"
 					>
 						Auth#
+					</th>
+					<th
+						scope="col"
+						class="w-[20%] border border-surface-400 px-2.5 py-1.5 font-semibold text-surface-900 print:border-black"
+					>
+						Renewal status
 					</th>
 				</tr>
 			</thead>
@@ -71,10 +78,10 @@
 				{#each block.rows as row (row.id)}
 					<tr data-testid="print-auth-row" data-authorization-id={row.id}>
 						<td class="border border-surface-400 px-2.5 py-1.5 tabular-nums print:border-black">
-							{formatDate(row.startDate)}
+							{formatDate(row.startDate) || '—'}
 						</td>
 						<td class="border border-surface-400 px-2.5 py-1.5 tabular-nums print:border-black">
-							{formatDate(row.endDate)}
+							{formatDate(row.endDate) || '—'}
 						</td>
 						<td class="border border-surface-400 px-2.5 py-1.5 tabular-nums print:border-black">
 							{row.units ?? '—'}
@@ -82,7 +89,10 @@
 						<td
 							class="border border-surface-400 px-2.5 py-1.5 font-mono break-all print:border-black"
 						>
-							{row.authNumber}
+							{row.authNumber ?? '—'}
+						</td>
+						<td class="border border-surface-400 px-2.5 py-1.5 print:border-black">
+							{RENEWAL_STATUS_LABELS[row.renewalStatus]}
 						</td>
 					</tr>
 				{/each}

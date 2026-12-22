@@ -15,7 +15,7 @@ import {
 	receiveAuthorizationRenewal,
 	requestAuthorizationRenewal,
 	setAuthorizationClosed,
-	undoAuthorizationReceipt,
+	resetAuthorizationRenewalToRequested,
 	undoAuthorizationRequest,
 	updateAuthorization
 } from '../../src/lib/server/db/authorizations';
@@ -30,8 +30,8 @@ const AUDIT_CTX = {
 const AUTHORIZATION_RPC_SIGNATURES = [
 	'public.search_authorizations(text, bigint, bigint, bigint, text, text, text, date, date, date, integer, integer, text, text)',
 	'public.get_authorization_detail(bigint, date)',
-	'public.list_authorization_renewals(date, date, bigint, bigint, text, text, date, boolean, integer, integer)',
-	'public.print_authorization_renewals(date, date, bigint, bigint, text, text, date, boolean)',
+	'public.list_authorization_renewals(date, date, bigint, bigint, text, date, boolean, integer, integer, integer)',
+	'public.print_authorization_renewals(date, date, bigint, bigint, text, date, boolean)',
 	'public.create_authorization(bigint, jsonb, jsonb, text, text)',
 	'public.update_authorization(bigint, timestamptz, jsonb, text, text)',
 	'public.set_authorization_closed(bigint, timestamptz, boolean, text, text)',
@@ -39,7 +39,7 @@ const AUTHORIZATION_RPC_SIGNATURES = [
 	'public.request_authorization_renewal(bigint, timestamptz, text, text)',
 	'public.undo_authorization_request(bigint, timestamptz, text, text)',
 	'public.receive_authorization_renewal(bigint, timestamptz, jsonb, text, text)',
-	'public.undo_authorization_receipt(bigint, timestamptz, bigint, timestamptz, text, text)'
+	'public.reset_authorization_renewal_to_requested(bigint, timestamptz, text, text)'
 ] as const;
 
 function runTestDbSql(sql: string): string {
@@ -113,39 +113,6 @@ function createTracker(): CleanupTracker {
 	};
 }
 
-async function deletePatientAuthorizationsLeafFirst(
-	dbAdmin: SupabaseClient<Database>,
-	patientId: number
-) {
-	while (true) {
-		const { data: rows, error } = await dbAdmin
-			.from('authorizations')
-			.select('id, renewed_from_id')
-			.eq('patient_id', patientId);
-		if (error) throw error;
-		if (!rows || rows.length === 0) break;
-
-		const remaining = new Map(rows.map((r) => [r.id, r.renewed_from_id]));
-		const referenced = new Set<number>();
-		for (const predId of remaining.values()) {
-			if (predId !== null && remaining.has(predId)) {
-				referenced.add(predId);
-			}
-		}
-		const leaves = [...remaining.keys()].filter((id) => !referenced.has(id));
-		if (leaves.length === 0) {
-			throw new Error(`Cycle resolving authorization cleanup for patient ${patientId}`);
-		}
-		for (let i = 0; i < leaves.length; i += 200) {
-			const { error: delErr } = await dbAdmin
-				.from('authorizations')
-				.delete()
-				.in('id', leaves.slice(i, i + 200));
-			if (delErr) throw delErr;
-		}
-	}
-}
-
 async function cleanupTracker(dbAdmin: SupabaseClient<Database>, tracker: CleanupTracker) {
 	// Also discover any inline-created patients linked through tracked facilities
 	if (tracker.facilityIds.length > 0) {
@@ -160,7 +127,8 @@ async function cleanupTracker(dbAdmin: SupabaseClient<Database>, tracker: Cleanu
 		}
 	}
 	for (const patientId of tracker.patientIds) {
-		await deletePatientAuthorizationsLeafFirst(dbAdmin, patientId);
+		const { error } = await dbAdmin.from('authorizations').delete().eq('patient_id', patientId);
+		if (error) throw error;
 	}
 	if (tracker.patientIds.length > 0) {
 		const { error } = await dbAdmin.from('patients').delete().in('id', tracker.patientIds);
@@ -285,7 +253,7 @@ async function createUserWithPermissions(
 	return { client, userId };
 }
 
-test('SQL status precedence, pending transition, search escaping, renewal exclusion, and history NULLS FIRST ordering', async ({
+test('SQL status boundaries, incomplete records, search escaping, renewal membership, and history ordering', async ({
 	dbAdmin
 }) => {
 	const tracker = createTracker();
@@ -302,7 +270,7 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 				fields: {
 					facility_id: facility.id,
 					insurance_id: insurance.id,
-					renew_on: '2026-12-10' // Even with an overdue renew_on, pending stays pending & excluded from worklist
+					renew_on: '2026-12-10'
 				}
 			},
 			AUDIT_CTX
@@ -344,7 +312,7 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		expect(pendingMissingDates.error).toBeNull();
 		const pendingMissingDatesId = pendingMissingDates.data!;
 
-		// Pending record with past end_date: pending_approval must take precedence over expired
+		// An incomplete record with a past end date is Expired.
 		const pendingPastEndDate = await createAuthorization(
 			adminDb,
 			{
@@ -396,7 +364,7 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		const activeId = await createDated({
 			auth_number: `ACT-${tag}`,
 			start_date: '2026-12-01',
-			end_date: '2027-01-16', // today + 31 -> active
+			end_date: '2027-01-16',
 			renew_on: '2027-01-10',
 			qty: 9999
 		});
@@ -404,7 +372,7 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		const expiringSoonId = await createDated({
 			auth_number: `EXP30-${tag}`,
 			start_date: '2026-12-01',
-			end_date: '2027-01-15', // today + 30 -> expiring_soon
+			end_date: '2027-01-15',
 			renew_on: '2027-01-10',
 			qty: 3
 		});
@@ -412,7 +380,7 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		const endTodayId = await createDated({
 			auth_number: `ENDTODAY-${tag}`,
 			start_date: '2026-12-01',
-			end_date: '2026-12-16', // end_date == today -> expiring_soon (not expired)
+			end_date: '2026-12-16',
 			renew_on: '2026-12-20'
 		});
 
@@ -433,8 +401,8 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		const futureStartId = await createDated({
 			auth_number: `FUT-${tag}`,
 			start_date: '2027-01-01',
-			end_date: '2027-01-10', // starts in future -> active (not expiring_soon)
-			renew_on: null // non-pending without renew_on -> excluded from date-based renewal list
+			end_date: '2027-01-10',
+			renew_on: null
 		});
 
 		// Verify statuses via search_authorizations
@@ -462,21 +430,21 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		const byId = new Map(allRes.data!.rows.map((r) => [r.id, r]));
 
 		expect(byId.get(pendingMinimalId)).toMatchObject({
-			status: 'pending_approval',
+			status: 'active',
 			progress: 'not_requested',
 			starts_in_future: false,
 			is_overdue: false
 		});
 		expect(byId.get(pendingMissingAuthId)).toMatchObject({
-			status: 'pending_approval',
+			status: 'active',
 			is_overdue: false
 		});
 		expect(byId.get(pendingMissingDatesId)).toMatchObject({
-			status: 'pending_approval',
+			status: 'active',
 			is_overdue: false
 		});
 		expect(byId.get(pendingPastEndDateId)).toMatchObject({
-			status: 'pending_approval',
+			status: 'expired',
 			is_overdue: false
 		});
 		expect(byId.get(activeId)).toMatchObject({
@@ -484,10 +452,10 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 			starts_in_future: false,
 			is_overdue: false
 		});
-		expect(byId.get(expiringSoonId)).toMatchObject({ status: 'expiring_soon', is_overdue: false });
-		expect(byId.get(endTodayId)).toMatchObject({ status: 'expiring_soon', is_overdue: false });
+		expect(byId.get(expiringSoonId)).toMatchObject({ status: 'active', is_overdue: false });
+		expect(byId.get(endTodayId)).toMatchObject({ status: 'active', is_overdue: false });
 		expect(byId.get(renewalDueTodayId)).toMatchObject({
-			status: 'renewal_due',
+			status: 'active',
 			is_overdue: false
 		});
 		expect(byId.get(expiredOverdueId)).toMatchObject({ status: 'expired', is_overdue: true });
@@ -497,7 +465,7 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 			is_overdue: false
 		});
 
-		// Verify closed precedence over pending_approval
+		// Closing an incomplete authorization sets its status to Closed.
 		const closePending = await setAuthorizationClosed(
 			adminDb,
 			{
@@ -512,7 +480,7 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		expect(closedDetail.error).toBeNull();
 		expect(closedDetail.data!.authorization.status).toBe('closed');
 
-		// Verify transition from pending_approval -> expiring_soon once auth_number is filled in
+		// Filling the authorization number preserves its date-derived status.
 		const completePending = await updateAuthorization(
 			adminDb,
 			{
@@ -531,9 +499,8 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		);
 		expect(completePending.error).toBeNull();
 		const completedDetail = await getAuthorization(adminDb, pendingMissingAuthId, TODAY);
-		expect(completedDetail.data!.authorization.status).toBe('expiring_soon');
+		expect(completedDetail.data!.authorization.status).toBe('active');
 
-		// Verify renewal worklist excludes pending records, closed records, and null renew_on records
 		const decRenewals = await listRenewals(
 			adminDb,
 			{
@@ -545,17 +512,24 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 			TODAY
 		);
 		expect(decRenewals.error).toBeNull();
-		const renewalIds = decRenewals.data!.rows.map((r) => r.id);
-		expect(renewalIds).toEqual([
-			expiredOverdueId, // 2026-12-10
-			renewalDueTodayId, // 2026-12-16
-			endTodayId, // 2026-12-20
-			pendingMissingAuthId // 2026-12-25 (now non-pending)
+		expect(decRenewals.data!.datedRows.map((r) => r.id)).toEqual([
+			pendingPastEndDateId,
+			expiredOverdueId,
+			renewalDueTodayId,
+			endTodayId,
+			pendingMissingAuthId
 		]);
-		expect(renewalIds).not.toContain(pendingMinimalId);
-		expect(renewalIds).not.toContain(pendingMissingDatesId);
-		expect(renewalIds).not.toContain(pendingPastEndDateId);
-		expect(renewalIds).not.toContain(futureStartId);
+		expect(decRenewals.data!.noRenewalDateRows.map((r) => r.id)).toEqual([
+			pendingMissingDatesId,
+			futureStartId
+		]);
+		expect(decRenewals.data!.datedRows.find((r) => r.id === pendingPastEndDateId)?.is_overdue).toBe(
+			true
+		);
+		expect(decRenewals.data!.datedRows.find((r) => r.id === renewalDueTodayId)?.is_overdue).toBe(
+			false
+		);
+		expect(decRenewals.data!.noRenewalDateRows.every((r) => !r.is_overdue)).toBe(true);
 
 		// Verify search by Last, First and literal escaped ILIKE (%, _, \)
 		const byLastFirst = await listAuthorizations(
@@ -563,13 +537,13 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 			{
 				search: `Dialysis-${tag}, Alex-${tag}`,
 				facilityId: facility.id,
-				status: 'pending_approval'
+				status: 'expired'
 			},
 			TODAY
 		);
 		expect(byLastFirst.error).toBeNull();
 		expect(byLastFirst.data!.rows.map((r) => r.id).sort((a, b) => a - b)).toEqual(
-			[pendingMissingDatesId, pendingPastEndDateId].sort((a, b) => a - b)
+			[expiredOverdueId, pendingPastEndDateId].sort((a, b) => a - b)
 		);
 
 		const byLiteralEscaped = await listAuthorizations(
@@ -606,20 +580,18 @@ test('SQL status precedence, pending transition, search escaping, renewal exclus
 		expect(byBackslashEscaped.error).toBeNull();
 		expect(byBackslashEscaped.data!.rows.map((r) => r.id)).toEqual([pendingMissingDatesId]);
 
-		// Verify get_authorization_detail embeds NULLS FIRST history ordering (end_date DESC NULLS FIRST, id DESC, excluding self)
 		const detailForActive = await getAuthorization(adminDb, activeId, TODAY);
 		expect(detailForActive.error).toBeNull();
-		const detailHistoryIds = detailForActive.data!.history.map((h) => h.id);
-		expect(detailHistoryIds).toEqual([
+		expect(detailForActive.data!.history.map((h) => h.id)).toEqual([
 			pendingMissingDatesId,
 			pendingMinimalId,
-			expiringSoonId, // 2027-01-15
-			futureStartId, // 2027-01-10
-			renewalDueTodayId, // 2026-12-31
-			pendingMissingAuthId, // 2026-12-20
-			endTodayId, // 2026-12-16
-			expiredOverdueId, // 2026-12-15
-			pendingPastEndDateId // 2026-12-01
+			expiringSoonId,
+			futureStartId,
+			renewalDueTodayId,
+			pendingMissingAuthId,
+			endTodayId,
+			expiredOverdueId,
+			pendingPastEndDateId
 		]);
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
@@ -660,7 +632,7 @@ test('inline patient creation, correlated audit rows with IP/UA, validation reje
 		expect(detail.error).toBeNull();
 		const createdPatientId = detail.data!.authorization.patient_id;
 		tracker.patientIds.push(createdPatientId);
-		expect(detail.data!.authorization.status).toBe('pending_approval');
+		expect(detail.data!.authorization.status).toBe('active');
 		expect(detail.data!.authorization.patient_last_name).toBe(`InlineLast-${tag}`);
 
 		// Verify correlated audit rows share one request_id, validated IPv6, and 512-char capped UA
@@ -812,7 +784,7 @@ test('inline patient creation, correlated audit rows with IP/UA, validation reje
 	}
 });
 
-test('renewal lifecycle, received blank-field 400 validation, undo receipt recovery, and multi-generation safeguard', async ({
+test('approval, edit, reset, close, reopen, and delete preserve independent authorization lifecycles', async ({
 	dbAdmin
 }) => {
 	const tracker = createTracker();
@@ -820,386 +792,289 @@ test('renewal lifecycle, received blank-field 400 validation, undo receipt recov
 
 	try {
 		const { tag, patient, facility, insurance } = await createFixtures(dbAdmin, tracker);
+		const fields = { facility_id: facility.id, insurance_id: insurance.id };
+		const create = async (extra = {}) => {
+			const result = await createAuthorization(
+				adminDb,
+				{ patient: { mode: 'existing', patientId: patient.id }, fields: { ...fields, ...extra } },
+				AUDIT_CTX
+			);
+			expect(result.error).toBeNull();
+			return result.data!;
+		};
+		const read = async (id: number) => {
+			const result = await getAuthorization(adminDb, id, TODAY);
+			expect(result.error).toBeNull();
+			return result.data!.authorization;
+		};
+		const version = async (id: number) => ({ id, expectedUpdatedAt: (await read(id)).updated_at });
+		const audit = async (ids: number[]) => {
+			const { data, error } = await dbAdmin
+				.from('audit_log')
+				.select('resource_id, request_id, action, details')
+				.eq('resource_type', 'dialysis_authorization')
+				.in('resource_id', ids.map(String));
+			expect(error).toBeNull();
+			return data!;
+		};
+		const month = {
+			monthStart: '2026-12-01',
+			nextMonthStart: '2027-01-01',
+			facilityId: facility.id
+		};
+		const january = { ...month, monthStart: '2027-01-01', nextMonthStart: '2027-02-01' };
+		const id = await create({ notes: 'Retro approval' });
+		const otherId = await create();
+		const unrelated = await read(otherId);
 
-		// Create pending A first; receipt must fail while A is incomplete
-		const createA = await createAuthorization(
-			adminDb,
-			{
-				patient: { mode: 'existing', patientId: patient.id },
-				fields: {
-					facility_id: facility.id,
-					insurance_id: insurance.id,
-					auth_number: `A-${tag}`
-				}
-			},
-			AUDIT_CTX
-		);
-		expect(createA.error).toBeNull();
-		const idA = createA.data!;
-		let detailA = (await getAuthorization(adminDb, idA, TODAY)).data!.authorization;
-
-		const requestPendingMissingDates = await requestAuthorizationRenewal(
-			adminDb,
-			{ id: idA, expectedUpdatedAt: detailA.updated_at },
-			AUDIT_CTX
-		);
-		expect(mapAuthorizationRpcError(requestPendingMissingDates.error!)).toMatchObject({
+		const firstRequest = await requestAuthorizationRenewal(adminDb, await version(id), AUDIT_CTX);
+		expect(firstRequest.error).toBeNull();
+		expect((await read(id)).progress).toBe('requested');
+		expect(
+			(await undoAuthorizationRequest(adminDb, await version(id), AUDIT_CTX)).error
+		).toBeNull();
+		const repeatUndo = await undoAuthorizationRequest(adminDb, await version(id), AUDIT_CTX);
+		expect(mapAuthorizationRpcError(repeatUndo.error!)).toMatchObject({
 			status: 409,
 			code: 'invalid_transition'
 		});
+		expect(
+			(await requestAuthorizationRenewal(adminDb, await version(id), AUDIT_CTX)).error
+		).toBeNull();
 
-		const receiveIncomplete = await receiveAuthorizationRenewal(
-			adminDb,
-			{
-				id: idA,
-				expectedUpdatedAt: detailA.updated_at,
-				fields: { facility_id: facility.id, insurance_id: insurance.id }
-			},
-			AUDIT_CTX
+		const before = await read(id);
+		const submitted = { id, expectedUpdatedAt: before.updated_at, fields };
+		const received = await receiveAuthorizationRenewal(adminDb, submitted, AUDIT_CTX);
+		expect(received.error).toBeNull();
+		const newId = received.data!;
+		const old = await read(id);
+		expect(old).toMatchObject({
+			is_closed: false,
+			progress: 'received',
+			notes: 'Retro approval',
+			auth_number: null,
+			qty: null,
+			start_date: null,
+			end_date: null,
+			renew_on: null,
+			renewal_requested_at: before.renewal_requested_at
+		});
+		expect(Date.parse(old.renewal_received_at!)).toBeGreaterThanOrEqual(
+			Date.parse(before.renewal_requested_at!)
 		);
-		expect(mapAuthorizationRpcError(receiveIncomplete.error!)).toMatchObject({
+		expect(await read(newId)).toMatchObject({
+			patient_id: patient.id,
+			is_closed: false,
+			progress: 'not_requested',
+			start_date: null,
+			end_date: null,
+			renew_on: null,
+			renewal_requested_at: null,
+			renewal_received_at: null
+		});
+		expect(old).not.toHaveProperty('successor_id');
+		expect(await read(newId)).not.toHaveProperty('renewed_from_id');
+		const logs = await audit([id, newId]);
+		const receiveEvent = logs.find(
+			(event) => (event.details as { operation?: string }).operation === 'receive'
+		);
+		expect(receiveEvent).toMatchObject({
+			resource_id: String(id),
+			action: 'update',
+			details: { operation: 'receive' }
+		});
+		expect(logs.filter((event) => event.request_id === receiveEvent?.request_id)).toEqual(
+			expect.arrayContaining([
+				receiveEvent,
+				expect.objectContaining({ resource_id: String(newId), action: 'create', details: {} })
+			])
+		);
+		expect(logs.filter((event) => event.request_id === receiveEvent?.request_id)).toHaveLength(2);
+
+		for (const [expectedUpdatedAt, code] of [
+			[before.updated_at, 'stale_record'],
+			[old.updated_at, 'already_received']
+		]) {
+			const replay = await receiveAuthorizationRenewal(
+				adminDb,
+				{ ...submitted, expectedUpdatedAt },
+				AUDIT_CTX
+			);
+			expect(mapAuthorizationRpcError(replay.error!)).toMatchObject({ status: 409, code });
+		}
+		expect(await audit([id, newId])).toHaveLength(logs.length);
+		const deleteOld = await deleteAuthorization(adminDb, await version(id), AUDIT_CTX);
+		expect(mapAuthorizationRpcError(deleteOld.error!)).toMatchObject({
 			status: 409,
-			code: 'incomplete_predecessor'
+			code: 'renewal_receipt_exists'
 		});
+		expect((await deleteAuthorization(adminDb, await version(newId), AUDIT_CTX)).error).toBeNull();
 
-		// Pending record with dates present but missing auth_number also rejects request_authorization_renewal
-		const pendingNoAuthRes = await createAuthorization(
-			adminDb,
-			{
-				patient: { mode: 'existing', patientId: patient.id },
-				fields: {
-					facility_id: facility.id,
-					insurance_id: insurance.id,
-					start_date: '2026-10-01',
-					end_date: '2026-12-31',
-					renew_on: '2026-12-10'
-				}
-			},
-			AUDIT_CTX
-		);
-		expect(pendingNoAuthRes.error).toBeNull();
-		const pendingNoAuthDetail = (await getAuthorization(adminDb, pendingNoAuthRes.data!, TODAY))
-			.data!.authorization;
-		const requestPendingNoAuth = await requestAuthorizationRenewal(
-			adminDb,
-			{ id: pendingNoAuthRes.data!, expectedUpdatedAt: pendingNoAuthDetail.updated_at },
-			AUDIT_CTX
-		);
-		expect(mapAuthorizationRpcError(requestPendingNoAuth.error!)).toMatchObject({
-			status: 409,
-			code: 'invalid_transition'
+		const datedId = await create({
+			auth_number: `RECEIVED-${tag}`,
+			qty: 12,
+			start_date: '2026-10-01',
+			end_date: '2026-12-15',
+			renew_on: '2026-12-10'
 		});
-
-		// Complete A's fields
-		const completeA = await updateAuthorization(
-			adminDb,
-			{
-				id: idA,
-				expectedUpdatedAt: detailA.updated_at,
-				fields: {
-					facility_id: facility.id,
-					insurance_id: insurance.id,
-					auth_number: `A-${tag}`,
-					member_id: `MEM-A-${tag}`,
-					qty: 36,
-					start_date: '2026-10-01',
-					end_date: '2026-12-31',
-					renew_on: '2026-12-10',
-					request_method: 'Online',
-					notes: 'Initial approval'
-				}
-			},
-			AUDIT_CTX
-		);
-		expect(completeA.error).toBeNull();
-		detailA = (await getAuthorization(adminDb, idA, TODAY)).data!.authorization;
-
-		// Request A -> Undo request A -> second undo fails
-		const reqA = await requestAuthorizationRenewal(
-			adminDb,
-			{ id: idA, expectedUpdatedAt: detailA.updated_at },
-			AUDIT_CTX
-		);
-		expect(reqA.error).toBeNull();
-		detailA = (await getAuthorization(adminDb, idA, TODAY)).data!.authorization;
-		expect(detailA.progress).toBe('requested');
-
-		const undoReqA = await undoAuthorizationRequest(
-			adminDb,
-			{ id: idA, expectedUpdatedAt: detailA.updated_at },
-			AUDIT_CTX
-		);
-		expect(undoReqA.error).toBeNull();
-		detailA = (await getAuthorization(adminDb, idA, TODAY)).data!.authorization;
-		expect(detailA.progress).toBe('not_requested');
-
-		const secondUndoReq = await undoAuthorizationRequest(
-			adminDb,
-			{ id: idA, expectedUpdatedAt: detailA.updated_at },
-			AUDIT_CTX
-		);
-		expect(mapAuthorizationRpcError(secondUndoReq.error!)).toMatchObject({
-			status: 409,
-			code: 'invalid_transition'
+		const matchingId = await create({
+			auth_number: `CONTROL-${tag}`,
+			start_date: '2026-10-01',
+			end_date: '2026-12-15',
+			renew_on: '2026-12-10'
 		});
-
-		// Receive B from A WITHOUT prior request -> populates request & receipt with single DB timestamp
-		const receiveB = await receiveAuthorizationRenewal(
+		const direct = await receiveAuthorizationRenewal(
 			adminDb,
-			{
-				id: idA,
-				expectedUpdatedAt: detailA.updated_at,
-				fields: {
-					facility_id: facility.id,
-					insurance_id: insurance.id,
-					auth_number: `B-${tag}`,
-					member_id: `MEM-B-${tag}`,
-					qty: 36,
-					start_date: '2027-01-01',
-					end_date: '2027-03-31',
-					renew_on: '2027-03-10',
-					request_method: 'Fax'
-				}
-			},
+			{ ...(await version(datedId)), fields },
 			AUDIT_CTX
 		);
-		expect(receiveB.error).toBeNull();
-		const idB = receiveB.data!;
+		expect(direct.error).toBeNull();
+		const dated = await read(datedId);
+		expect(dated.renewal_received_at).not.toBeNull();
+		expect(dated.renewal_requested_at).toBe(dated.renewal_received_at);
+		expect(dated).toMatchObject({ is_closed: false, status: 'expired', is_overdue: false });
+		const search = await listAuthorizations(adminDb, { patientId: patient.id }, TODAY);
+		expect(search.data?.rows.find((row) => row.id === datedId)?.is_overdue).toBe(false);
+		expect(search.data?.rows.find((row) => row.id === matchingId)?.is_overdue).toBe(true);
+		expect((await listRenewals(adminDb, month, TODAY)).data?.datedRows).toEqual([
+			expect.objectContaining({ id: datedId, renewal_status: 'renewed', is_overdue: false }),
+			expect.objectContaining({ id: matchingId, renewal_status: 'not_requested', is_overdue: true })
+		]);
+		expect(
+			(await listRenewals(adminDb, january, TODAY)).data?.datedRows.map((row) => row.id)
+		).toEqual([matchingId]);
 
-		detailA = (await getAuthorization(adminDb, idA, TODAY)).data!.authorization;
-		let detailB = (await getAuthorization(adminDb, idB, TODAY)).data!.authorization;
-		expect(detailA.is_closed).toBe(true);
-		expect(detailA.progress).toBe('received');
-		expect(detailA.renewal_requested_at).toBe(detailA.renewal_received_at);
-		expect(detailA.successor_id).toBe(idB);
-		expect(detailA.successor_updated_at).toBe(detailB.updated_at);
-		expect(detailB.renewed_from_id).toBe(idA);
-
-		// Clearing auth_number to blank on received record A must return 400 (22023 + validation_error), not 23514
-		const clearAuthOnReceived = await correctAuthorization(
-			adminDb,
-			{ id: idA, expectedUpdatedAt: detailA.updated_at, fields: { auth_number: '   ' } },
-			AUDIT_CTX
-		);
-		expect(clearAuthOnReceived.error?.code).toBe('22023');
-		expect(clearAuthOnReceived.error?.hint).toBe('validation_error');
-		expect(mapAuthorizationRpcError(clearAuthOnReceived.error!)).toMatchObject({
-			status: 400,
-			code: 'validation_error',
-			field: 'auth_number'
-		});
-
-		// Clearing member_id on received record A is allowed and stores NULL
-		const clearMemberOnReceived = await correctAuthorization(
-			adminDb,
-			{ id: idA, expectedUpdatedAt: detailA.updated_at, fields: { member_id: '' } },
-			AUDIT_CTX
-		);
-		expect(clearMemberOnReceived.error).toBeNull();
-		detailA = (await getAuthorization(adminDb, idA, TODAY)).data!.authorization;
-		expect(detailA.member_id).toBeNull();
-
-		// Locked field on received record rejected (22023); allowed notes correction succeeds
-		const editQtyOnReceived = await adminDb.rpc('update_authorization', {
-			p_id: idA,
-			p_expected_updated_at: detailA.updated_at,
-			p_fields: { qty: 12 },
+		const invalidDate = await adminDb.rpc('update_authorization', {
+			p_id: datedId,
+			p_expected_updated_at: dated.updated_at,
+			p_fields: { start_date: null },
 			p_ip_address: AUDIT_CTX.ipAddress,
 			p_user_agent: AUDIT_CTX.userAgent
 		});
-		expect(editQtyOnReceived.error?.code).toBe('22023');
+		expect(mapAuthorizationRpcError(invalidDate.error!)).toMatchObject({ status: 400 });
+		expect((await read(datedId)).updated_at).toBe(dated.updated_at);
+		for (const patch of [
+			{ auth_number: '   ', qty: null, renew_on: null },
+			{ start_date: null, end_date: null }
+		]) {
+			const result = await adminDb.rpc('update_authorization', {
+				p_id: datedId,
+				p_expected_updated_at: (await read(datedId)).updated_at,
+				p_fields: patch,
+				p_ip_address: AUDIT_CTX.ipAddress,
+				p_user_agent: AUDIT_CTX.userAgent
+			});
+			expect(result.error).toBeNull();
+			const updated = await read(datedId);
+			expect(updated).toMatchObject({
+				...patch,
+				auth_number: null,
+				is_closed: false,
+				renewal_requested_at: dated.renewal_requested_at,
+				renewal_received_at: dated.renewal_received_at
+			});
+			if ('renew_on' in patch)
+				expect(updated).toMatchObject({ status: 'expired', end_date: '2026-12-15' });
+		}
+		expect(
+			(await listRenewals(adminDb, january, TODAY)).data?.noRenewalDateRows.map((row) => row.id)
+		).toContain(datedId);
 
-		const correctNotesA = await correctAuthorization(
-			adminDb,
-			{ id: idA, expectedUpdatedAt: detailA.updated_at, fields: { notes: 'Verified fax copy' } },
-			AUDIT_CTX
-		);
-		expect(correctNotesA.error).toBeNull();
-		detailA = (await getAuthorization(adminDb, idA, TODAY)).data!.authorization;
+		for (const renewingId of [id, datedId]) {
+			const current = await read(renewingId);
+			const beforeCloseAudit = await audit([renewingId]);
+			const close = await setAuthorizationClosed(
+				adminDb,
+				{ id: renewingId, expectedUpdatedAt: current.updated_at, closed: true },
+				AUDIT_CTX
+			);
+			expect(close.error).toBeNull();
+			const afterClose = await read(renewingId);
+			expect(afterClose).toMatchObject({ is_closed: true, progress: 'received' });
+			expect(
+				(await printRenewals(adminDb, month, TODAY)).data?.rows.map((row) => row.id)
+			).not.toContain(renewingId);
+			const stale = await setAuthorizationClosed(
+				adminDb,
+				{ id: renewingId, expectedUpdatedAt: current.updated_at, closed: false },
+				AUDIT_CTX
+			);
+			expect(mapAuthorizationRpcError(stale.error!)).toMatchObject({
+				status: 409,
+				code: 'stale_record'
+			});
+			expect(
+				(
+					await setAuthorizationClosed(
+						adminDb,
+						{ ...(await version(renewingId)), closed: false },
+						AUDIT_CTX
+					)
+				).error
+			).toBeNull();
+			expect(await read(renewingId)).toMatchObject({
+				is_closed: false,
+				renewal_requested_at: current.renewal_requested_at,
+				renewal_received_at: current.renewal_received_at
+			});
+			expect(
+				(await printRenewals(adminDb, month, TODAY)).data?.rows.map((row) => row.id)
+			).toContain(renewingId);
+			expect(await audit([renewingId])).toHaveLength(beforeCloseAudit.length + 2);
+		}
 
-		// Ordinary delete on linked successor B is rejected; ordinary reopen on received A is rejected
-		const deleteLinkedB = await deleteAuthorization(
-			adminDb,
-			{ id: idB, expectedUpdatedAt: detailB.updated_at },
-			AUDIT_CTX
-		);
-		expect(mapAuthorizationRpcError(deleteLinkedB.error!)).toMatchObject({
-			status: 409,
-			code: 'linked_successor'
+		expect(
+			(await setAuthorizationClosed(adminDb, { ...(await version(id)), closed: true }, AUDIT_CTX))
+				.error
+		).toBeNull();
+		for (const authNumber of [`CORRECTED-${tag}`, '   ']) {
+			const corrected = await correctAuthorization(
+				adminDb,
+				{ ...(await version(id)), fields: { auth_number: authNumber } },
+				AUDIT_CTX
+			);
+			expect(corrected.error).toBeNull();
+			expect((await read(id)).auth_number).toBe(authNumber.trim() || null);
+		}
+		const afterCorrection = await read(id);
+		expect(afterCorrection.renewal_received_at).toBe(old.renewal_received_at);
+		const beforeResetAudit = await audit([id]);
+		expect(
+			(await resetAuthorizationRenewalToRequested(adminDb, await version(id), AUDIT_CTX)).error
+		).toBeNull();
+		expect(await read(id)).toMatchObject({
+			is_closed: true,
+			progress: 'requested',
+			renewal_requested_at: old.renewal_requested_at,
+			renewal_received_at: null
 		});
-
-		const reopenReceivedA = await setAuthorizationClosed(
+		const afterResetAudit = await audit([id]);
+		expect(afterResetAudit).toHaveLength(beforeResetAudit.length + 1);
+		expect(afterResetAudit).toContainEqual(
+			expect.objectContaining({ action: 'update', details: { operation: 'reset_to_requested' } })
+		);
+		const repeat = await resetAuthorizationRenewalToRequested(
 			adminDb,
-			{ id: idA, expectedUpdatedAt: detailA.updated_at, closed: false },
+			await version(id),
 			AUDIT_CTX
 		);
-		expect(mapAuthorizationRpcError(reopenReceivedA.error!)).toMatchObject({
+		expect(mapAuthorizationRpcError(repeat.error!)).toMatchObject({
 			status: 409,
-			code: 'received_predecessor'
+			code: 'not_renewed'
 		});
-
-		// Multi-generation safeguard: Receive pending C from B (A -> B -> C)
-		const receiveC = await receiveAuthorizationRenewal(
+		expect(
+			(await setAuthorizationClosed(adminDb, { ...(await version(id)), closed: false }, AUDIT_CTX))
+				.error
+		).toBeNull();
+		const renewedAgain = await receiveAuthorizationRenewal(
 			adminDb,
-			{
-				id: idB,
-				expectedUpdatedAt: detailB.updated_at,
-				fields: {
-					facility_id: facility.id,
-					insurance_id: insurance.id // successor starts pending!
-				}
-			},
+			{ ...(await version(id)), fields },
 			AUDIT_CTX
 		);
-		expect(receiveC.error).toBeNull();
-		const idC = receiveC.data!;
-
-		detailB = (await getAuthorization(adminDb, idB, TODAY)).data!.authorization;
-		const detailC = (await getAuthorization(adminDb, idC, TODAY)).data!.authorization;
-		expect(detailC.status).toBe('pending_approval');
-
-		// Cannot undo receipt on A -> B while C is live
-		const undoAWhileCLive = await undoAuthorizationReceipt(
-			adminDb,
-			{
-				id: idA,
-				expectedUpdatedAt: detailA.updated_at,
-				successorId: idB,
-				successorExpectedUpdatedAt: detailB.updated_at
-			},
-			AUDIT_CTX
-		);
-		expect(mapAuthorizationRpcError(undoAWhileCLive.error!)).toMatchObject({
-			status: 409,
-			code: 'successor_received'
-		});
-
-		// Reverse latest receipt first (B -> C)
-		const undoBC = await undoAuthorizationReceipt(
-			adminDb,
-			{
-				id: idB,
-				expectedUpdatedAt: detailB.updated_at,
-				successorId: idC,
-				successorExpectedUpdatedAt: detailC.updated_at
-			},
-			AUDIT_CTX
-		);
-		expect(undoBC.error).toBeNull();
-		detailB = (await getAuthorization(adminDb, idB, TODAY)).data!.authorization;
-		expect(detailB.is_closed).toBe(false);
-		expect(detailB.progress).toBe('requested');
-
-		// Cannot undo A -> B while B still has renewal_requested_at set
-		const undoAWhileBRequested = await undoAuthorizationReceipt(
-			adminDb,
-			{
-				id: idA,
-				expectedUpdatedAt: detailA.updated_at,
-				successorId: idB,
-				successorExpectedUpdatedAt: detailB.updated_at
-			},
-			AUDIT_CTX
-		);
-		expect(mapAuthorizationRpcError(undoAWhileBRequested.error!)).toMatchObject({
-			status: 409,
-			code: 'successor_requested'
-		});
-
-		// Undo B's request, then undo receipt A -> B
-		const undoReqB = await undoAuthorizationRequest(
-			adminDb,
-			{ id: idB, expectedUpdatedAt: detailB.updated_at },
-			AUDIT_CTX
-		);
-		expect(undoReqB.error).toBeNull();
-		const staleTokenB = detailB.updated_at;
-		detailB = (await getAuthorization(adminDb, idB, TODAY)).data!.authorization;
-
-		// Stale successor token rejected
-		const staleUndoAB = await undoAuthorizationReceipt(
-			adminDb,
-			{
-				id: idA,
-				expectedUpdatedAt: detailA.updated_at,
-				successorId: idB,
-				successorExpectedUpdatedAt: staleTokenB
-			},
-			AUDIT_CTX
-		);
-		expect(mapAuthorizationRpcError(staleUndoAB.error!)).toMatchObject({
-			status: 409,
-			code: 'stale_successor'
-		});
-
-		// Valid undo receipt A -> B succeeds
-		const undoAB = await undoAuthorizationReceipt(
-			adminDb,
-			{
-				id: idA,
-				expectedUpdatedAt: detailA.updated_at,
-				successorId: idB,
-				successorExpectedUpdatedAt: detailB.updated_at
-			},
-			AUDIT_CTX
-		);
-		expect(undoAB.error).toBeNull();
-
-		// B is soft-deleted (hidden from authenticated detail, retained in service storage)
-		expect((await getAuthorization(adminDb, idB, TODAY)).data).toBeNull();
-		const storedB = await dbAdmin
-			.from('authorizations')
-			.select('deleted_at, renewed_from_id')
-			.eq('id', idB)
-			.single();
-		expect(storedB.data?.deleted_at).toBeTruthy();
-		expect(storedB.data?.renewed_from_id).toBe(idA);
-
-		// A is reopened and retains renewal_requested_at; correlated undo_receipt audits exist
-		detailA = (await getAuthorization(adminDb, idA, TODAY)).data!.authorization;
-		expect(detailA.is_closed).toBe(false);
-		expect(detailA.progress).toBe('requested');
-
-		const undoAuditRows = await dbAdmin
-			.from('audit_log')
-			.select('action, resource_type, resource_id, request_id, details')
-			.in('resource_id', [String(idA), String(idB)])
-			.eq('resource_type', 'dialysis_authorization')
-			.contains('details', { operation: 'undo_receipt' });
-		expect(undoAuditRows.error).toBeNull();
-		const pairB = (undoAuditRows.data ?? []).filter(
-			(r) => r.resource_id === String(idB) && r.action === 'delete'
-		);
-		const pairA = (undoAuditRows.data ?? []).filter(
-			(r) => r.resource_id === String(idA) && r.action === 'update'
-		);
-		expect(pairB).toHaveLength(1);
-		expect(pairA).toHaveLength(1);
-		expect(pairB[0].request_id).toBe(pairA[0].request_id);
-
-		// Receive corrected replacement D from A succeeds (partial unique index allows after soft-deleted B)
-		const receiveD = await receiveAuthorizationRenewal(
-			adminDb,
-			{
-				id: idA,
-				expectedUpdatedAt: detailA.updated_at,
-				fields: {
-					facility_id: facility.id,
-					insurance_id: insurance.id,
-					auth_number: `D-${tag}`,
-					qty: 24,
-					start_date: '2027-01-01',
-					end_date: '2027-02-28',
-					renew_on: '2027-02-10'
-				}
-			},
-			AUDIT_CTX
-		);
-		expect(receiveD.error).toBeNull();
-		const idD = receiveD.data!;
-		detailA = (await getAuthorization(adminDb, idA, TODAY)).data!.authorization;
-		expect(detailA.is_closed).toBe(true);
-		expect(detailA.successor_id).toBe(idD);
+		expect(renewedAgain.error).toBeNull();
+		expect(renewedAgain.data).not.toBe(newId);
+		expect((await read(direct.data!)).progress).toBe('not_requested');
+		expect(await read(otherId)).toEqual(unrelated);
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
 	}
@@ -1230,6 +1105,35 @@ test('direct RPC permission checks enforce anonymous lockout, tracker read grant
 			);
 			expect(anonCanExecute, `anon should not have EXECUTE on ${signature}`).toBe('f');
 		}
+
+		for (const signature of AUTHORIZATION_RPC_SIGNATURES) {
+			expect(
+				runTestDbSql(`SELECT has_function_privilege('authenticated', '${signature}', 'EXECUTE')`)
+			).toBe('t');
+			expect(
+				runTestDbSql(`SELECT has_function_privilege('service_role', '${signature}', 'EXECUTE')`)
+			).toBe('f');
+		}
+		for (const signature of [
+			'public.list_authorization_renewals(date, date, bigint, bigint, text, text, date, boolean, integer, integer)',
+			'public.print_authorization_renewals(date, date, bigint, bigint, text, text, date, boolean)',
+			'authorization_internal.renewal_worklist_rows(date, date, bigint, bigint, text, text, date, boolean)',
+			'public.undo_authorization_receipt(bigint, timestamptz, bigint, timestamptz, text, text)'
+		]) {
+			expect(runTestDbSql(`SELECT to_regprocedure('${signature}') IS NULL`)).toBe('t');
+		}
+		expect(
+			runTestDbSql(`SELECT count(*) FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'authorizations'
+			AND column_name IN ('renewed_from_id', 'renewal_archived_at')`)
+		).toBe('0');
+		expect(
+			runTestDbSql(`SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.authorizations'::regclass
+			AND conname IN ('authorizations_previous_same_patient', 'authorizations_not_self_renewal', 'authorizations_patient_record_unique')`)
+		).toBe('0');
+		expect(runTestDbSql("SELECT to_regclass('public.authorizations_one_successor') IS NULL")).toBe(
+			't'
+		);
 
 		// Anonymous calls rejected (42501)
 		const anonSearch = await listAuthorizations(anonDb, {}, TODAY);
@@ -1293,7 +1197,7 @@ test('direct RPC permission checks enforce anonymous lockout, tracker read grant
 		);
 		expect(deniedInline.error?.code).toBe('42501');
 
-		// Existing-patient create, receive succeed; delete & undo_receipt denied without authorization.delete
+		// Existing-patient create and receive succeed with create and update grants.
 		const createdA = await createAuthorization(
 			coordinator.client,
 			{
@@ -1331,34 +1235,38 @@ test('direct RPC permission checks enforce anonymous lockout, tracker read grant
 			AUDIT_CTX
 		);
 		expect(receivedB.error).toBeNull();
-		const idB = receivedB.data!;
 		detailA = (await getAuthorization(coordinator.client, idA, TODAY)).data!.authorization;
-		const detailB = (await getAuthorization(coordinator.client, idB, TODAY)).data!.authorization;
+		const version = { id: idA, expectedUpdatedAt: detailA.updated_at };
+		expect(
+			(await resetAuthorizationRenewalToRequested(readerDb, version, AUDIT_CTX)).error?.code
+		).toBe('42501');
+		expect(
+			(await setAuthorizationClosed(readerDb, { ...version, closed: false }, AUDIT_CTX)).error?.code
+		).toBe('42501');
+		expect(
+			(await resetAuthorizationRenewalToRequested(coordinator.client, version, AUDIT_CTX)).error
+		).toBeNull();
 
-		const deniedUndoReceipt = await undoAuthorizationReceipt(
-			coordinator.client,
-			{
-				id: idA,
-				expectedUpdatedAt: detailA.updated_at,
-				successorId: idB,
-				successorExpectedUpdatedAt: detailB.updated_at
-			},
-			AUDIT_CTX
-		);
-		expect(deniedUndoReceipt.error?.code).toBe('42501');
-
-		// Admin can undo receipt and delete
-		const adminUndo = await undoAuthorizationReceipt(
-			adminDb,
-			{
-				id: idA,
-				expectedUpdatedAt: detailA.updated_at,
-				successorId: idB,
-				successorExpectedUpdatedAt: detailB.updated_at
-			},
-			AUDIT_CTX
-		);
-		expect(adminUndo.error).toBeNull();
+		const updateOnly = await createUserWithPermissions(dbAdmin, tracker, [
+			'authorization.read',
+			'patient.read',
+			'insurance.read',
+			'authorization.update'
+		]);
+		const resetDetail = (await getAuthorization(adminDb, idA, TODAY)).data!.authorization;
+		expect(
+			(
+				await receiveAuthorizationRenewal(
+					updateOnly.client,
+					{
+						id: idA,
+						expectedUpdatedAt: resetDetail.updated_at,
+						fields: { facility_id: facility.id, insurance_id: insurance.id }
+					},
+					AUDIT_CTX
+				)
+			).error?.code
+		).toBe('42501');
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
 	}
@@ -1374,7 +1282,7 @@ test('concurrent receive_authorization_renewal and optimistic concurrency edit v
 	try {
 		const { tag, patient, facility, insurance } = await createFixtures(dbAdmin, tracker);
 
-		// 1. Two simultaneous receive_authorization_renewal calls commit exactly one successor
+		// 1. Two simultaneous receive_authorization_renewal calls create exactly one authorization
 		const predCreate = await createAuthorization(
 			adminDbA,
 			{
@@ -1439,18 +1347,34 @@ test('concurrent receive_authorization_renewal and optimistic concurrency edit v
 		expect(receiveFailures).toHaveLength(1);
 		const mappedReceiveFailure = mapAuthorizationRpcError(receiveFailures[0].error!);
 		expect(mappedReceiveFailure.status).toBe(409);
-		expect(['stale_record', 'duplicate_successor', 'invalid_transition']).toContain(
-			mappedReceiveFailure.code
-		);
+		expect(['stale_record']).toContain(mappedReceiveFailure.code);
 
-		const liveSuccessors = await dbAdmin
+		const createdAuthorizations = await dbAdmin
 			.from('authorizations')
 			.select('id, auth_number')
-			.eq('renewed_from_id', predId)
+			.eq('patient_id', patient.id)
+			.neq('id', predId)
 			.is('deleted_at', null);
-		expect(liveSuccessors.error).toBeNull();
-		expect(liveSuccessors.data).toHaveLength(1);
-		expect(liveSuccessors.data![0].id).toBe(receiveSuccesses[0].data);
+		expect(createdAuthorizations.error).toBeNull();
+		expect(createdAuthorizations.data).toHaveLength(1);
+		expect(createdAuthorizations.data![0].id).toBe(receiveSuccesses[0].data);
+
+		const received = (await getAuthorization(adminDbA, predId, TODAY)).data!.authorization;
+		const version = { id: predId, expectedUpdatedAt: received.updated_at };
+		const [reset, close] = await Promise.all([
+			resetAuthorizationRenewalToRequested(adminDbA, version, AUDIT_CTX),
+			setAuthorizationClosed(adminDbB, { ...version, closed: true }, AUDIT_CTX)
+		]);
+		expect(Number(reset.error === null) + Number(close.error === null)).toBe(1);
+		expect(mapAuthorizationRpcError((reset.error ?? close.error)!)).toMatchObject({
+			status: 409,
+			code: 'stale_record'
+		});
+		const raced = (await getAuthorization(adminDbA, predId, TODAY)).data!.authorization;
+		expect(raced).toMatchObject({
+			is_closed: close.error === null,
+			renewal_received_at: reset.error === null ? null : received.renewal_received_at
+		});
 
 		// 2. Simultaneous edit vs update respects optimistic concurrency (stale_record, no lost update)
 		const editTargetCreate = await createAuthorization(
@@ -1588,7 +1512,90 @@ test('concurrent receive_authorization_renewal and optimistic concurrency edit v
 	}
 });
 
-test('archived patient rejects request and receive while allowing undo_request and undo_receipt', async ({
+test('inactive patients retain request, undo, reset, and close actions while approval is forbidden', async ({
+	dbAdmin
+}) => {
+	const tracker = createTracker();
+	const adminDb = await userClient('admin');
+	try {
+		const { patient, facility, insurance } = await createFixtures(dbAdmin, tracker);
+		const fields = { facility_id: facility.id, insurance_id: insurance.id };
+		const seeded = await dbAdmin
+			.from('authorizations')
+			.insert([
+				{ ...fields, patient_id: patient.id },
+				{ ...fields, patient_id: patient.id, renew_on: '2026-12-10' },
+				{
+					...fields,
+					patient_id: patient.id,
+					renewal_requested_at: '2026-12-01T00:00:00Z',
+					renewal_received_at: '2026-12-02T00:00:00Z'
+				}
+			])
+			.select('id, updated_at')
+			.order('id');
+		expect(seeded.error).toBeNull();
+		expect(
+			(await dbAdmin.from('patients').update({ is_active: false }).eq('id', patient.id)).error
+		).toBeNull();
+		const [undated, dated, renewed] = seeded.data!;
+		for (const record of [undated, dated]) {
+			const result = await requestAuthorizationRenewal(
+				adminDb,
+				{ id: record.id, expectedUpdatedAt: record.updated_at },
+				AUDIT_CTX
+			);
+			expect(result.error).toBeNull();
+			const pending = (await getAuthorization(adminDb, record.id, TODAY)).data!.authorization;
+			expect(pending).toMatchObject({ progress: 'requested', patient_is_active: false });
+			const undo = await undoAuthorizationRequest(
+				adminDb,
+				{ id: record.id, expectedUpdatedAt: pending.updated_at },
+				AUDIT_CTX
+			);
+			expect(undo.error).toBeNull();
+			const open = (await getAuthorization(adminDb, record.id, TODAY)).data!.authorization;
+			const approval = await receiveAuthorizationRenewal(
+				adminDb,
+				{ id: record.id, expectedUpdatedAt: open.updated_at, fields },
+				AUDIT_CTX
+			);
+			expect(mapAuthorizationRpcError(approval.error!)).toMatchObject({
+				status: 409,
+				code: 'archived_patient'
+			});
+		}
+		const reset = await resetAuthorizationRenewalToRequested(
+			adminDb,
+			{ id: renewed.id, expectedUpdatedAt: renewed.updated_at },
+			AUDIT_CTX
+		);
+		expect(reset.error).toBeNull();
+		const requested = (await getAuthorization(adminDb, renewed.id, TODAY)).data!.authorization;
+		expect(requested).toMatchObject({
+			progress: 'requested',
+			is_closed: false,
+			renewal_received_at: null
+		});
+		const closed = await setAuthorizationClosed(
+			adminDb,
+			{ id: renewed.id, expectedUpdatedAt: requested.updated_at, closed: true },
+			AUDIT_CTX
+		);
+		expect(closed.error).toBeNull();
+		expect((await getAuthorization(adminDb, renewed.id, TODAY)).data!.authorization).toMatchObject({
+			is_closed: true,
+			renewal_requested_at: requested.renewal_requested_at
+		});
+		expect(
+			(await dbAdmin.from('authorizations').select('id').eq('patient_id', patient.id)).data
+		).toHaveLength(3);
+	} finally {
+		await cleanupTracker(dbAdmin, tracker);
+	}
+});
+
+test('audit write_event failure after writes rolls back inline create and renewal approval', async ({
 	dbAdmin
 }) => {
 	const tracker = createTracker();
@@ -1596,153 +1603,6 @@ test('archived patient rejects request and receive while allowing undo_request a
 
 	try {
 		const { tag, patient, facility, insurance } = await createFixtures(dbAdmin, tracker);
-
-		const makeComplete = async (suffix: string) => {
-			const res = await createAuthorization(
-				adminDb,
-				{
-					patient: { mode: 'existing', patientId: patient.id },
-					fields: {
-						facility_id: facility.id,
-						insurance_id: insurance.id,
-						auth_number: `ARCH-${suffix}-${tag}`,
-						qty: 36,
-						start_date: '2026-10-01',
-						end_date: '2026-12-31',
-						renew_on: '2026-12-10'
-					}
-				},
-				AUDIT_CTX
-			);
-			expect(res.error).toBeNull();
-			return res.data!;
-		};
-
-		const openId = await makeComplete('OPEN');
-		const requestedId = await makeComplete('REQ');
-		const receivedPredId = await makeComplete('RECV');
-
-		let openDetail = (await getAuthorization(adminDb, openId, TODAY)).data!.authorization;
-		let requestedDetail = (await getAuthorization(adminDb, requestedId, TODAY)).data!.authorization;
-		let receivedPredDetail = (await getAuthorization(adminDb, receivedPredId, TODAY)).data!
-			.authorization;
-
-		expect(
-			(
-				await requestAuthorizationRenewal(
-					adminDb,
-					{ id: requestedId, expectedUpdatedAt: requestedDetail.updated_at },
-					AUDIT_CTX
-				)
-			).error
-		).toBeNull();
-		requestedDetail = (await getAuthorization(adminDb, requestedId, TODAY)).data!.authorization;
-
-		const receiveBeforeArchive = await receiveAuthorizationRenewal(
-			adminDb,
-			{
-				id: receivedPredId,
-				expectedUpdatedAt: receivedPredDetail.updated_at,
-				fields: {
-					facility_id: facility.id,
-					insurance_id: insurance.id,
-					auth_number: `ARCH-SUCC-${tag}`,
-					qty: 24,
-					start_date: '2027-01-01',
-					end_date: '2027-03-31',
-					renew_on: '2027-03-10'
-				}
-			},
-			AUDIT_CTX
-		);
-		expect(receiveBeforeArchive.error).toBeNull();
-		const receivedSuccId = receiveBeforeArchive.data!;
-		receivedPredDetail = (await getAuthorization(adminDb, receivedPredId, TODAY)).data!
-			.authorization;
-		const receivedSuccDetail = (await getAuthorization(adminDb, receivedSuccId, TODAY)).data!
-			.authorization;
-
-		// Archive patient
-		const archiveRes = await dbAdmin
-			.from('patients')
-			.update({ is_active: false })
-			.eq('id', patient.id);
-		expect(archiveRes.error).toBeNull();
-
-		// Request and receive must be rejected for archived patient
-		const archivedRequest = await requestAuthorizationRenewal(
-			adminDb,
-			{ id: openId, expectedUpdatedAt: openDetail.updated_at },
-			AUDIT_CTX
-		);
-		expect(mapAuthorizationRpcError(archivedRequest.error!)).toMatchObject({
-			status: 409,
-			code: 'archived_patient'
-		});
-
-		const archivedReceive = await receiveAuthorizationRenewal(
-			adminDb,
-			{
-				id: openId,
-				expectedUpdatedAt: openDetail.updated_at,
-				fields: {
-					facility_id: facility.id,
-					insurance_id: insurance.id,
-					auth_number: `ARCH-BLOCKED-${tag}`
-				}
-			},
-			AUDIT_CTX
-		);
-		expect(mapAuthorizationRpcError(archivedReceive.error!)).toMatchObject({
-			status: 409,
-			code: 'archived_patient'
-		});
-		const blockedSucc = await dbAdmin
-			.from('authorizations')
-			.select('id')
-			.eq('renewed_from_id', openId);
-		expect(blockedSucc.data).toEqual([]);
-
-		// undo_request is allowed for an archived patient
-		const archivedUndoReq = await undoAuthorizationRequest(
-			adminDb,
-			{ id: requestedId, expectedUpdatedAt: requestedDetail.updated_at },
-			AUDIT_CTX
-		);
-		expect(archivedUndoReq.error).toBeNull();
-		requestedDetail = (await getAuthorization(adminDb, requestedId, TODAY)).data!.authorization;
-		expect(requestedDetail.progress).toBe('not_requested');
-
-		// undo_receipt is allowed for an archived patient
-		const archivedUndoReceipt = await undoAuthorizationReceipt(
-			adminDb,
-			{
-				id: receivedPredId,
-				expectedUpdatedAt: receivedPredDetail.updated_at,
-				successorId: receivedSuccId,
-				successorExpectedUpdatedAt: receivedSuccDetail.updated_at
-			},
-			AUDIT_CTX
-		);
-		expect(archivedUndoReceipt.error).toBeNull();
-		receivedPredDetail = (await getAuthorization(adminDb, receivedPredId, TODAY)).data!
-			.authorization;
-		expect(receivedPredDetail.is_closed).toBe(false);
-		expect(receivedPredDetail.progress).toBe('requested');
-		expect((await getAuthorization(adminDb, receivedSuccId, TODAY)).data).toBeNull();
-	} finally {
-		await cleanupTracker(dbAdmin, tracker);
-	}
-});
-
-test('audit write_event failure after writes rolls back patient and authorization rows', async ({
-	dbAdmin
-}) => {
-	const tracker = createTracker();
-	const adminDb = await userClient('admin');
-
-	try {
-		const { tag, facility, insurance } = await createFixtures(dbAdmin, tracker);
 		const rollbackLastName = `AuditRollback-${tag}`;
 		const rollbackAuthNumber = `RB-${tag}`;
 
@@ -1752,6 +1612,17 @@ test('audit write_event failure after writes rolls back patient and authorizatio
 				 WHERE action = 'create' AND resource_type = 'patient';`
 			)
 		);
+
+		const base = await createAuthorization(
+			adminDb,
+			{
+				patient: { mode: 'existing', patientId: patient.id },
+				fields: { facility_id: facility.id, insurance_id: insurance.id }
+			},
+			AUDIT_CTX
+		);
+		expect(base.error).toBeNull();
+		const before = (await getAuthorization(adminDb, base.data!, TODAY)).data!.authorization;
 
 		try {
 			// Force the second write_event ('create|dialysis_authorization') inside create_authorization
@@ -1810,6 +1681,38 @@ test('audit write_event failure after writes rolls back patient and authorizatio
 				)
 			);
 			expect(patientAuditCountAfter).toBe(patientAuditCountBefore);
+			const approval = await receiveAuthorizationRenewal(
+				adminDb,
+				{
+					id: before.id,
+					expectedUpdatedAt: before.updated_at,
+					fields: {
+						facility_id: facility.id,
+						insurance_id: insurance.id,
+						auth_number: rollbackAuthNumber
+					}
+				},
+				AUDIT_CTX
+			);
+			expect(mapAuthorizationRpcError(approval.error!)).toMatchObject({
+				status: 500,
+				code: 'database_error'
+			});
+			expect((await getAuthorization(adminDb, before.id, TODAY)).data?.authorization).toEqual(
+				before
+			);
+			expect(
+				(await dbAdmin.from('authorizations').select('id').eq('patient_id', patient.id)).data
+			).toEqual([{ id: before.id }]);
+			expect(
+				(
+					await dbAdmin
+						.from('audit_log')
+						.select('action')
+						.eq('resource_type', 'dialysis_authorization')
+						.eq('resource_id', String(before.id))
+				).data
+			).toEqual([{ action: 'create' }]);
 		} finally {
 			// Always restore event_payload_schema cleanly
 			runTestDbSql(
@@ -1832,6 +1735,227 @@ test('audit write_event failure after writes rolls back patient and authorizatio
 			 WHERE stream = 'audit' AND event_key = 'create|dialysis_authorization';`
 		);
 		expect(restoredRequiredKeys).toBe('');
+	} finally {
+		await cleanupTracker(dbAdmin, tracker);
+	}
+});
+
+test('renewal RPCs share date boundaries and workflow filters across independent pages', async ({
+	dbAdmin
+}) => {
+	const tracker = createTracker();
+	const adminDb = await userClient('admin');
+
+	try {
+		const first = await createFixtures(dbAdmin, tracker);
+		const other = await createFixtures(dbAdmin, tracker);
+		const inactive = await dbAdmin
+			.from('patients')
+			.update({ is_active: false })
+			.eq('id', other.patient.id);
+		expect(inactive.error).toBeNull();
+		const base = {
+			patient_id: first.patient.id,
+			facility_id: first.facility.id,
+			insurance_id: first.insurance.id,
+			is_closed: false
+		};
+		const requested = { renewal_requested_at: '2026-10-10T00:00:00Z' };
+		const renewed = { ...requested, renewal_received_at: '2026-10-11T00:00:00Z' };
+		const keys = [
+			'earlier',
+			'earlier-renewed',
+			'start',
+			'start-tie',
+			'due-today',
+			'next-start',
+			'undated',
+			'undated-requested',
+			'undated-renewed',
+			'closed',
+			'deleted',
+			'other-facility-date',
+			'other-facility-undated',
+			'other-insurance-date',
+			'other-insurance-undated'
+		];
+		const created = await dbAdmin
+			.from('authorizations')
+			.insert(
+				[
+					{ ...base, ...requested, renew_on: '2026-11-30' },
+					{ ...base, ...renewed, renew_on: '2026-11-30' },
+					{ ...base, ...renewed, renew_on: '2026-12-01' },
+					{ ...base, ...requested, renew_on: '2026-12-01' },
+					{ ...base, renew_on: TODAY },
+					{ ...base, renew_on: '2027-01-01' },
+					base,
+					{ ...base, ...requested, patient_id: other.patient.id },
+					{ ...base, ...renewed },
+					{ ...base, ...renewed, is_closed: true },
+					{ ...base, deleted_at: '2026-11-30T00:00:00Z', renew_on: '2026-12-10' },
+					{ ...base, ...requested, facility_id: other.facility.id, renew_on: '2026-12-04' },
+					{ ...base, ...requested, facility_id: other.facility.id },
+					{ ...base, ...requested, insurance_id: other.insurance.id, renew_on: '2026-12-04' },
+					{ ...base, ...requested, insurance_id: other.insurance.id }
+				].map((row, idx) => ({ ...row, auth_number: keys[idx] }))
+			)
+			.select('id, auth_number, updated_at');
+		expect(created.error).toBeNull();
+		const args = {
+			p_month_start: '2026-12-01',
+			p_next_month_start: '2027-01-01',
+			p_today: TODAY,
+			p_facility_id: first.facility.id,
+			p_insurance_id: first.insurance.id
+		};
+		const list = await listRenewals(
+			adminDb,
+			{
+				monthStart: args.p_month_start,
+				nextMonthStart: args.p_next_month_start,
+				facilityId: first.facility.id,
+				insuranceId: first.insurance.id
+			},
+			TODAY
+		);
+		expect(list.error).toBeNull();
+		expect(list.data!.datedRows.map((row) => row.auth_number)).toEqual([
+			'earlier',
+			'start',
+			'start-tie',
+			'due-today'
+		]);
+		expect(list.data!.datedRows.map((row) => row.is_overdue)).toEqual([true, false, true, false]);
+		const inactiveRow = list.data!.noRenewalDateRows.find(
+			(row) => row.auth_number === 'undated-requested'
+		);
+		expect(inactiveRow).toMatchObject({
+			patient_is_active: false,
+			renewal_status: 'requested',
+			is_overdue: false
+		});
+		expect(list.data!.noRenewalDateTotal).toBe(3);
+
+		const direct = await adminDb.rpc('list_authorization_renewals', {
+			...args,
+			p_renewal_status: 'requested',
+			p_limit: 1,
+			p_offset: 1,
+			p_no_date_offset: 0
+		});
+		expect(direct.error).toBeNull();
+		expect(direct.data).toMatchObject({
+			datedRows: [
+				expect.objectContaining({ auth_number: 'start-tie', renewal_status: 'requested' })
+			],
+			datedTotal: 2,
+			noRenewalDateRows: [expect.objectContaining({ auth_number: 'undated-requested' })],
+			noRenewalDateTotal: 1
+		});
+		const secondUndatedPage = await adminDb.rpc('list_authorization_renewals', {
+			...args,
+			p_renewal_status: 'requested',
+			p_limit: 1,
+			p_offset: 0,
+			p_no_date_offset: 1
+		});
+		expect(secondUndatedPage.data).toMatchObject({
+			datedRows: [expect.objectContaining({ auth_number: 'earlier' })],
+			datedTotal: 2,
+			noRenewalDateRows: [],
+			noRenewalDateTotal: 1
+		});
+
+		for (const [bounds, includeEarlier, expected] of [
+			[args, false, ['start', 'start-tie', 'due-today']],
+			[
+				{ ...args, p_month_start: '2027-01-01', p_next_month_start: '2027-02-01' },
+				false,
+				['next-start']
+			],
+			[
+				{ ...args, p_month_start: '2027-01-01', p_next_month_start: '2027-02-01' },
+				true,
+				['earlier', 'start-tie', 'due-today', 'next-start']
+			]
+		] as const) {
+			const response = await adminDb.rpc('list_authorization_renewals', {
+				...bounds,
+				p_include_earlier: includeEarlier
+			});
+			expect(response.error).toBeNull();
+			expect(response.data).toMatchObject({
+				datedRows: expected.map((name) => expect.objectContaining({ auth_number: name })),
+				datedTotal: expected.length,
+				noRenewalDateTotal: 3
+			});
+		}
+
+		for (const [scope, matched] of [
+			[{ p_facility_id: other.facility.id }, ['other-facility-date', 'other-facility-undated']],
+			[{ p_insurance_id: other.insurance.id }, ['other-insurance-date', 'other-insurance-undated']],
+			[{}, ['earlier', 'start-tie', 'undated-requested']]
+		] as const) {
+			const filters = { ...args, ...scope, p_renewal_status: 'requested' };
+			const all = await adminDb.rpc('list_authorization_renewals', filters);
+			expect(all.error).toBeNull();
+			expect(all.data).toMatchObject({
+				datedRows: matched
+					.slice(0, -1)
+					.map((auth_number) => expect.objectContaining({ auth_number })),
+				noRenewalDateRows: [expect.objectContaining({ auth_number: matched.at(-1) })]
+			});
+			const printed = await adminDb.rpc('print_authorization_renewals', filters);
+			expect(printed.error).toBeNull();
+			expect(printed.data).toMatchObject({
+				count: matched.length,
+				rows: matched.map((auth_number) =>
+					expect.objectContaining({ auth_number, renewal_status: 'requested' })
+				)
+			});
+		}
+
+		const dated = created.data!.find((row) => row.auth_number === 'start')!;
+		const undated = created.data!.find((row) => row.auth_number === 'undated-renewed')!;
+		expect(
+			(
+				await resetAuthorizationRenewalToRequested(
+					adminDb,
+					{ id: dated.id, expectedUpdatedAt: dated.updated_at },
+					AUDIT_CTX
+				)
+			).error
+		).toBeNull();
+		expect(
+			(
+				await resetAuthorizationRenewalToRequested(
+					adminDb,
+					{ id: undated.id, expectedUpdatedAt: undated.updated_at },
+					AUDIT_CTX
+				)
+			).error
+		).toBeNull();
+		const january = await listRenewals(
+			adminDb,
+			{
+				monthStart: '2027-01-01',
+				nextMonthStart: '2027-02-01',
+				facilityId: first.facility.id,
+				insuranceId: first.insurance.id,
+				renewalStatus: 'requested'
+			},
+			TODAY
+		);
+		expect(january.data?.datedRows.map((row) => row.auth_number)).toEqual([
+			'earlier',
+			'start',
+			'start-tie'
+		]);
+		expect(january.data?.noRenewalDateRows.map((row) => row.auth_number).sort()).toEqual([
+			'undated-renewed',
+			'undated-requested'
+		]);
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
 	}
@@ -1887,12 +2011,12 @@ test('print_authorization_renewals enforces privileges, minimal projection, empt
 			patient_id: patient.id,
 			facility_id: facility.id,
 			insurance_id: insurance.id,
-			auth_number: `00${String(idx + 1).padStart(4, '0')}-${tag}`,
+			auth_number: idx >= 899 ? null : `00${String(idx + 1).padStart(4, '0')}-${tag}`,
 			member_id: `SECRET-MEM-${idx}`,
-			qty: 36,
-			start_date: '2026-11-01',
-			end_date: '2026-12-31',
-			renew_on: idx === 0 ? '2026-11-20' : '2026-12-18',
+			qty: idx >= 899 ? null : 36,
+			start_date: idx >= 899 ? null : '2026-11-01',
+			end_date: idx >= 899 ? null : '2026-12-31',
+			renew_on: idx >= 899 ? null : idx === 0 ? '2026-11-20' : '2026-12-18',
 			request_method: 'Fax',
 			notes: `Sensitive note ${idx}`,
 			is_closed: false
@@ -1903,7 +2027,7 @@ test('print_authorization_renewals enforces privileges, minimal projection, empt
 			if (insertRes.error) throw insertRes.error;
 		}
 
-		// Also insert a pending record and a closed record that must be excluded
+		// Insert soft-deleted and closed controls.
 		const excludedRes = await dbAdmin.from('authorizations').insert([
 			{
 				patient_id: patient.id,
@@ -1914,6 +2038,7 @@ test('print_authorization_renewals enforces privileges, minimal projection, empt
 				start_date: '2026-11-01',
 				end_date: '2026-12-31',
 				renew_on: '2026-12-10',
+				deleted_at: '2026-12-15T00:00:00Z',
 				is_closed: false
 			},
 			{
@@ -1952,6 +2077,16 @@ test('print_authorization_renewals enforces privileges, minimal projection, empt
 		expect(first.renew_on).toBe('2026-11-20');
 		expect(first.is_overdue).toBe(true);
 		expect(first.auth_number).toBe(`000001-${tag}`);
+		expect(fullPrint.data!.rows.filter((row) => row.renew_on === null)).toHaveLength(102);
+		expect(fullPrint.data!.rows.at(-1)).toMatchObject({
+			renew_on: null,
+			auth_number: null,
+			qty: null,
+			start_date: null,
+			end_date: null,
+			renewal_status: 'not_requested',
+			is_overdue: false
+		});
 
 		// Minimal print projection excludes DOB, member_id, notes, request_method, and admin metadata
 		for (const forbiddenKey of [
@@ -1965,14 +2100,16 @@ test('print_authorization_renewals enforces privileges, minimal projection, empt
 			'deleted_at',
 			'renewal_requested_at',
 			'renewal_received_at',
-			'renewed_from_id'
+			'renewed_from_id',
+			'status',
+			'progress'
 		]) {
 			expect(first).not.toHaveProperty(forbiddenKey);
 		}
 
 		// Collect every ID from listRenewals across pages and verify exact ID parity with printRenewals
 		const allFullListIds: number[] = [];
-		for (let page = 1; page <= 11; page++) {
+		for (let page = 1; page <= 9; page++) {
 			const pageRes = await listRenewals(
 				viewer.client,
 				{
@@ -1982,13 +2119,17 @@ test('print_authorization_renewals enforces privileges, minimal projection, empt
 					insuranceId: insurance.id,
 					includeEarlier: true,
 					page,
+					noDatePage: page,
 					pageSize: 100
 				},
 				TODAY
 			);
 			expect(pageRes.error).toBeNull();
-			expect(pageRes.data?.total).toBe(1001);
-			allFullListIds.push(...(pageRes.data?.rows.map((r) => r.id) ?? []));
+			expect(pageRes.data?.datedTotal).toBe(899);
+			expect(pageRes.data?.noRenewalDateTotal).toBe(102);
+			allFullListIds.push(
+				...[...pageRes.data!.datedRows, ...pageRes.data!.noRenewalDateRows].map((r) => r.id)
+			);
 		}
 		const fullPrintIds = fullPrint.data!.rows.map((r) => r.id).sort((a, b) => a - b);
 		expect(allFullListIds.sort((a, b) => a - b)).toEqual(fullPrintIds);
@@ -2008,7 +2149,7 @@ test('print_authorization_renewals enforces privileges, minimal projection, empt
 		expect(monthOnlyPrint.data?.count).toBe(1000);
 
 		const allMonthOnlyListIds: number[] = [];
-		for (let page = 1; page <= 10; page++) {
+		for (let page = 1; page <= 9; page++) {
 			const pageRes = await listRenewals(
 				adminDb,
 				{
@@ -2017,13 +2158,17 @@ test('print_authorization_renewals enforces privileges, minimal projection, empt
 					facilityId: facility.id,
 					includeEarlier: false,
 					page,
+					noDatePage: page,
 					pageSize: 100
 				},
 				TODAY
 			);
 			expect(pageRes.error).toBeNull();
-			expect(pageRes.data?.total).toBe(1000);
-			allMonthOnlyListIds.push(...(pageRes.data?.rows.map((r) => r.id) ?? []));
+			expect(pageRes.data?.datedTotal).toBe(898);
+			expect(pageRes.data?.noRenewalDateTotal).toBe(102);
+			allMonthOnlyListIds.push(
+				...[...pageRes.data!.datedRows, ...pageRes.data!.noRenewalDateRows].map((r) => r.id)
+			);
 		}
 		const monthOnlyPrintIds = monthOnlyPrint.data!.rows.map((r) => r.id).sort((a, b) => a - b);
 		expect(allMonthOnlyListIds.sort((a, b) => a - b)).toEqual(monthOnlyPrintIds);

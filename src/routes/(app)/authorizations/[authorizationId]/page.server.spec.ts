@@ -105,18 +105,12 @@ describe('/authorizations/[authorizationId] load', () => {
 					is_closed: false,
 					renewal_requested_at: null,
 					renewal_received_at: null,
-					renewed_from_id: null,
 					created_at: '2026-12-01T00:00:00Z',
 					updated_at: '2026-12-16T21:40:12.123456+00:00',
 					status: 'active',
 					progress: 'not_requested',
 					starts_in_future: false,
-					is_overdue: false,
-					successor_id: null,
-					successor_updated_at: null,
-					successor_auth_number: null,
-					successor_is_closed: null,
-					successor_has_activity: null
+					is_overdue: false
 				},
 				history: [],
 				history_total: 0
@@ -166,18 +160,12 @@ describe('/authorizations/[authorizationId] load', () => {
 					is_closed: false,
 					renewal_requested_at: null,
 					renewal_received_at: null,
-					renewed_from_id: null,
 					created_at: '2026-12-01T00:00:00Z',
 					updated_at: '2026-12-16T21:40:12.123456+00:00',
 					status: 'active',
 					progress: 'not_requested',
 					starts_in_future: false,
-					is_overdue: false,
-					successor_id: null,
-					successor_updated_at: null,
-					successor_auth_number: null,
-					successor_is_closed: null,
-					successor_has_activity: null
+					is_overdue: false
 				},
 				history: [],
 				history_total: 0
@@ -202,4 +190,31 @@ describe('/authorizations/[authorizationId] load', () => {
 		expect(data.insurancesLoadFailed).toBe(true);
 		expect(data.optionsLoadError).toContain('Unable to load facility or insurance options');
 	});
+	it.each([
+		[true, false, null, 'receive'],
+		[false, false, null, null],
+		[true, true, null, null],
+		[true, false, 'receipt-time', null]
+	] as const)(
+		'gates approval mode by patient activity, close state and receipt',
+		async (active, closed, receivedAt, initialMode) => {
+			mockGetAuthorization.mockResolvedValue({
+				data: {
+					authorization: {
+						id: 42,
+						patient_is_active: active,
+						is_closed: closed,
+						renewal_received_at: receivedAt
+					},
+					history: [],
+					history_total: 0
+				},
+				error: null
+			});
+
+			const event = makeDetailEvent('42', 'mode=receive');
+			expect(await load(event)).toMatchObject({ initialMode });
+			expect(mockRequireAuthorizationAccess).toHaveBeenCalledWith(event, 'receive', 42);
+		}
+	);
 });

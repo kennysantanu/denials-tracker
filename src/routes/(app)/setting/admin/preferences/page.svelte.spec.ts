@@ -107,6 +107,29 @@ beforeEach(() => {
 });
 
 describe('/setting/admin/preferences +page.svelte', () => {
+	it('keeps legacy authorization JSON visible alongside the fallback explanation', async () => {
+		const legacy = '{"version":1,"status":"expiring_soon"}';
+		render(AdminPreferencesPage, {
+			data: makePageData({
+				legacyAuthorizationDefault: true,
+				preferences: [
+					{
+						id: 12,
+						name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
+						data_type: 'json',
+						value: legacy
+					}
+				]
+			}) as any
+		});
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent(/uses a removed authorization status/);
+		await expect
+			.element(page.getByRole('textbox', { name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME }))
+			.toHaveValue(legacy);
+	});
+
 	it('populates the structured preference textarea via Use example without clipboard APIs and keeps the example pre selectable', async () => {
 		const hadOwnClipboard = Object.prototype.hasOwnProperty.call(navigator, 'clipboard');
 		const ownDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');

@@ -6,8 +6,7 @@ import { clinicToday } from '../../src/lib/server/clinicDate';
 import {
 	createAuthorization,
 	getAuthorization,
-	receiveAuthorizationRenewal,
-	requestAuthorizationRenewal
+	receiveAuthorizationRenewal
 } from '../../src/lib/server/db/authorizations';
 import { expect, signIn, test, userClient } from './fixtures';
 
@@ -42,37 +41,10 @@ function shiftMonth(month: string, delta: number): string {
 	return `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}`;
 }
 
-async function deletePatientAuthorizationsLeafFirst(
-	dbAdmin: SupabaseClient<Database>,
-	patientId: number
-) {
-	const { data: rows, error } = await dbAdmin
-		.from('authorizations')
-		.select('id, renewed_from_id')
-		.eq('patient_id', patientId);
-	if (error) throw error;
-
-	const remaining = new Map((rows ?? []).map((r) => [r.id, r.renewed_from_id]));
-	while (remaining.size > 0) {
-		const referenced = new Set<number>();
-		for (const predId of remaining.values()) {
-			if (predId !== null && remaining.has(predId)) {
-				referenced.add(predId);
-			}
-		}
-		const leaves = [...remaining.keys()].filter((id) => !referenced.has(id));
-		if (leaves.length === 0) {
-			throw new Error(`Cycle resolving authorization cleanup for patient ${patientId}`);
-		}
-		const { error: delErr } = await dbAdmin.from('authorizations').delete().in('id', leaves);
-		if (delErr) throw delErr;
-		for (const id of leaves) remaining.delete(id);
-	}
-}
-
 async function cleanupTracker(dbAdmin: SupabaseClient<Database>, tracker: CleanupTracker) {
 	for (const patientId of tracker.patientIds) {
-		await deletePatientAuthorizationsLeafFirst(dbAdmin, patientId);
+		const { error } = await dbAdmin.from('authorizations').delete().eq('patient_id', patientId);
+		if (error) throw error;
 	}
 	if (tracker.patientIds.length > 0) {
 		const { error } = await dbAdmin.from('patients').delete().in('id', tracker.patientIds);
@@ -176,10 +148,19 @@ async function createAdminClient(): Promise<SupabaseClient<Database>> {
 	return userClient('admin');
 }
 
-test('worklist defaults, grouping, filters, request/undo, receive without request, and close without renewal', async ({
+async function openRenewalMenu(
+	page: import('@playwright/test').Page,
+	row: import('@playwright/test').Locator,
+	name: string
+) {
+	await row.getByRole('button', { name: /Actions for/ }).click();
+	await page.getByRole('menuitem', { name, exact: true }).click();
+}
+
+test('worklist defaults, month rollover, request, approval, reset, and manual close', async ({
 	page,
 	dbAdmin
-}) => {
+}, testInfo) => {
 	const tracker = createTracker();
 	const adminDb = await createAdminClient();
 	const tag = randomUUID().slice(0, 8);
@@ -322,7 +303,7 @@ test('worklist defaults, grouping, filters, request/undo, receive without reques
 			},
 			AUDIT_CTX
 		);
-		// Pending approval record must NEVER appear on renewal worklist even with renew_on set
+		// An incomplete dated authorization participates in the worklist.
 		await createAuthorization(
 			adminDb,
 			{
@@ -341,6 +322,7 @@ test('worklist defaults, grouping, filters, request/undo, receive without reques
 		expect(currentAuth.error).toBeNull();
 		expect(closeAuth.error).toBeNull();
 
+		await page.setViewportSize({ width: 1440, height: 900 });
 		await signIn(page, 'admin');
 
 		// Secondary nav navigates between All authorizations and Renewals
@@ -374,7 +356,7 @@ test('worklist defaults, grouping, filters, request/undo, receive without reques
 			'Validity',
 			'Renew on',
 			'Method',
-			'Status',
+			'Renewal status',
 			'Actions'
 		]);
 		await expect(earlierSection.locator('table')).not.toContainText(`MEM-E-${tag}`);
@@ -382,10 +364,8 @@ test('worklist defaults, grouping, filters, request/undo, receive without reques
 		await expect(earlierSection.locator('[data-testid="overdue-badge"]')).toHaveCount(0);
 		await expect(earlierSection.locator('[data-testid="starts-in-future-badge"]')).toHaveCount(0);
 		await expect(earlierSection.getByRole('button', { name: 'Mark requested' })).toHaveCount(0);
-		await expect(earlierSection.getByRole('button', { name: 'Receive renewal' })).toHaveCount(0);
-		await expect(earlierSection.getByRole('button', { name: 'Close without renewal' })).toHaveCount(
-			0
-		);
+		await expect(earlierSection.getByRole('button', { name: 'Received approval' })).toHaveCount(0);
+		await expect(earlierSection.getByRole('button', { name: 'Close' })).toHaveCount(0);
 		await expect(earlierSection.getByRole('link', { name: 'View history' })).toHaveCount(0);
 
 		const initialEarlierRow = earlierSection
@@ -393,445 +373,336 @@ test('worklist defaults, grouping, filters, request/undo, receive without reques
 			.first();
 		await expect(initialEarlierRow.locator('td').nth(1)).toHaveText(`RenFacA-${tag}`);
 		await expect(initialEarlierRow.locator('td').nth(2)).toHaveText(`RenInsA-${tag}`);
-		await expect(initialEarlierRow.getByTestId('authorization-status-badge')).toHaveText('Expired');
+		const badge = (row: import('@playwright/test').Locator) =>
+			row.getByTestId('renewal-status-badge');
+		const earlierRow = page.locator(
+			`[data-testid="renewal-row"][data-authorization-id="${earlierAuth.data}"]`
+		);
+		const currentRow = page.locator(
+			`[data-testid="renewal-row"][data-authorization-id="${currentAuth.data}"]`
+		);
+		await expect(badge(earlierRow)).toHaveText('Not requested');
+		await expect(page.getByRole('heading', { name: 'No renewal date' })).toBeVisible();
 
-		// Uncheck Include earlier -> earlier section disappears and URL preserves includeEarlier=false across reload
 		await page.locator('input[name="includeEarlier"]').uncheck();
 		await expect(page).toHaveURL(/includeEarlier=false/);
-		await expect(page.getByTestId('earlier-outstanding-section')).toHaveCount(0);
+		await expect(earlierSection).toHaveCount(0);
+		await expect(page.getByRole('heading', { name: 'No renewal date' })).toBeVisible();
 		await page.reload();
 		await expect(page.locator('input[name="includeEarlier"]')).not.toBeChecked();
 
-		// Re-check Include earlier and browse future month to verify non-overdue earlier labeling
-		await page.locator('input[name="includeEarlier"]').check();
 		await page.goto(
 			`/authorizations/renewals?month=${futureBrowseMonth}&facilityId=${facARes.data.id}`
 		);
-		await expect(page.getByTestId('earlier-outstanding-section')).toContainText(`00222-${tag}`);
-		await expect(page.getByTestId('earlier-outstanding-section')).toContainText('not yet overdue');
-
-		// Return to current month filtered to facility A for request/undo & receive workflow
+		await expect(earlierSection).toContainText(`00222-${tag}`);
+		await expect(earlierSection).toContainText('not yet overdue');
 		await page.goto(
 			`/authorizations/renewals?month=${upcomingMonth}&facilityId=${facARes.data.id}`
 		);
 
-		// Mark requested -> Requested stays visible -> Undo requested restores prior display status
-		const earlierRow = page
-			.locator(`[data-testid="renewal-row"][data-authorization-id="${earlierAuth.data}"]`)
-			.first();
-		await earlierRow.getByRole('button', { name: /Actions for/ }).click();
-		await page.getByRole('menuitem', { name: 'Mark requested', exact: true }).click();
-		await expect(page.getByText('Renewal marked as requested.')).toBeVisible();
-		// Expired takes priority over Requested in the single display badge
-		await expect(earlierRow.getByTestId('authorization-status-badge')).toHaveText('Expired');
-
-		// Non-expired row transitions its single display badge to Requested and back on Undo requested
-		const currentRow = page
-			.locator(`[data-testid="renewal-row"][data-authorization-id="${currentAuth.data}"]`)
-			.first();
-		await currentRow.getByRole('button', { name: /Actions for/ }).click();
-		await page.getByRole('menuitem', { name: 'Mark requested', exact: true }).click();
-		await expect(currentRow.getByTestId('authorization-status-badge')).toHaveText('Requested');
-		await currentRow.getByRole('button', { name: /Actions for/ }).click();
-		await page.getByRole('menuitem', { name: 'Undo requested', exact: true }).click();
-		await expect(currentRow.getByTestId('authorization-status-badge')).not.toHaveText('Requested');
-
-		// Filter by progress=requested keeps requested earlierAuth record
-		await page.locator('select[name="progress"]').selectOption('requested');
-		await expect(page).toHaveURL(/progress=requested/);
-		await expect(
-			page.locator(`[data-testid="renewal-row"][data-authorization-id="${earlierAuth.data}"]`)
-		).toBeVisible();
-
-		// Undo requested via kebab menu; wait for the undo result before clearing filter
-		await earlierRow.getByRole('button', { name: /Actions for/ }).click();
-		await page.getByRole('menuitem', { name: 'Undo requested', exact: true }).click();
-		await expect(page.getByText('Renewal request undone.')).toBeVisible();
-		await expect(
-			page.locator(`[data-testid="renewal-row"][data-authorization-id="${earlierAuth.data}"]`)
-		).toHaveCount(0);
-		await page.locator('select[name="progress"]').selectOption('');
-		await expect(page).not.toHaveURL(/progress=requested/);
+		await openRenewalMenu(page, earlierRow, 'Mark requested');
+		await expect(badge(earlierRow)).toHaveText('Requested');
+		await openRenewalMenu(page, currentRow, 'Mark requested');
+		await expect(badge(currentRow)).toHaveText('Requested');
+		await openRenewalMenu(page, currentRow, 'Undo requested');
+		await expect(badge(currentRow)).toHaveText('Not requested');
+		await page.locator('select[name="renewalStatus"]').selectOption('requested');
+		await expect(page).toHaveURL(/renewalStatus=requested/);
 		await expect(earlierRow).toBeVisible();
+		await expect(currentRow).toHaveCount(0);
+		await page.locator('select[name="renewalStatus"]').selectOption('');
+		await expect(currentRow).toBeVisible();
 
-		// Receive renewal WITHOUT prior request via kebab menu -> prefilled form, auto-fills request timestamp, closes predecessor, refreshes worklist
-		await earlierRow.getByRole('button', { name: /Actions for/ }).click();
-		await page.getByRole('menuitem', { name: 'Receive renewal', exact: true }).click();
+		await openRenewalMenu(page, earlierRow, 'Received approval');
 		const receiveForm = page.getByTestId('receive-renewal-form');
 		await expect(receiveForm).toBeVisible();
-		await expect(receiveForm.getByTestId('receive-without-request-notice')).toBeVisible();
-		await expect(receiveForm.locator('input[name="member_id"]')).toHaveValue(`MEM-E-${tag}`);
-		await expect(receiveForm.locator('textarea[name="notes"]')).toHaveValue(
-			`Carryover note ${tag}`
-		);
+		await expect(receiveForm).toContainText('Earlier');
+		for (const [name, value] of [
+			['facility_id', String(facARes.data.id)],
+			['insurance_id', String(insARes.data.id)],
+			['auth_number', `00111-${tag}`],
+			['member_id', `MEM-E-${tag}`],
+			['qty', '36'],
+			['request_method', 'Fax'],
+			['notes', `Carryover note ${tag}`],
+			['start_date', ''],
+			['end_date', ''],
+			['renew_on', '']
+		]) {
+			await expect(receiveForm.locator(`[name="${name}"]`)).toHaveValue(value);
+		}
+		await page.screenshot({ path: testInfo.outputPath('approval-desktop.png'), fullPage: true });
 
 		await receiveForm.locator('input[name="auth_number"]').fill(`00111-NEXT-${tag}`);
 		await receiveForm.locator('input[name="qty"]').fill('40');
 		await receiveForm.locator('input[name="start_date"]').fill(today);
+		await receiveForm.getByRole('button', { name: 'Save approval' }).click();
+		await expect(receiveForm.locator('input[name="auth_number"]')).toHaveValue(`00111-NEXT-${tag}`);
+		await expect(receiveForm.locator('input[name="qty"]')).toHaveValue('40');
+		await expect(
+			receiveForm.getByText(/both be provided|end date is required/i).first()
+		).toBeVisible();
 		await receiveForm.locator('input[name="end_date"]').fill(addCalendarDays(today, 90));
 		await receiveForm.locator('input[name="renew_on"]').fill(nextMonthRenewDate);
-		await receiveForm.getByRole('button', { name: 'Save received renewal' }).click();
-
-		// Banner shows link to newly created approval & predecessor; URL drops receive= and shows no error
-		const banner = page.getByTestId('recent-receipt-banner');
-		await expect(banner).toBeVisible();
-		await expect(banner).toContainText(`00111-NEXT-${tag}`);
-		await expect(banner.getByTestId('view-new-successor-link')).toBeVisible();
-		await expect(banner.getByTestId('view-closed-predecessor-link')).toBeVisible();
+		await receiveForm.getByRole('button', { name: 'Save approval' }).click();
+		await expect(
+			page.getByText('Approval recorded and new authorization created.').first()
+		).toBeVisible();
 		await expect(page).not.toHaveURL(/[?&]receive=/);
-		await expect(page.getByTestId('receive-target-error')).toHaveCount(0);
-		await expect(page.getByTestId('receive-renewal-form')).toHaveCount(0);
-		await expect(
-			page.locator(`[data-testid="renewal-row"][data-authorization-id="${earlierAuth.data}"]`)
-		).toHaveCount(0);
+		await expect(earlierRow).toHaveCount(0);
 
-		// Verify predecessor was closed and both request & receipt timestamps populated
-		const predAfter = await getAuthorization(adminDb, earlierAuth.data!, today);
-		expect(predAfter.data?.authorization.is_closed).toBe(true);
-		expect(predAfter.data?.authorization.renewal_requested_at).not.toBeNull();
-		expect(predAfter.data?.authorization.renewal_received_at).not.toBeNull();
-		const successorId = predAfter.data!.authorization.successor_id!;
-		expect(successorId).toBeGreaterThan(0);
+		const oldApproval = (await getAuthorization(adminDb, earlierAuth.data!, today)).data!
+			.authorization;
+		expect(oldApproval).toMatchObject({
+			is_closed: false,
+			progress: 'received',
+			auth_number: `00111-${tag}`
+		});
+		expect(oldApproval.renewal_requested_at).not.toBeNull();
+		expect(oldApproval.renewal_received_at).not.toBeNull();
 
-		// Successor appears under its own renewal month in the worklist
-		await page.goto(`/authorizations/renewals?month=${nextMonth}&facilityId=${facARes.data.id}`);
-		const nextMonthSection = page.getByTestId('selected-month-section');
-		await expect(nextMonthSection).toBeVisible();
-		const successorRow = nextMonthSection
-			.locator(`[data-testid="renewal-row"][data-authorization-id="${successorId}"]`)
-			.first();
-		await expect(successorRow).toBeVisible();
-		await expect(successorRow).toContainText(`00111-NEXT-${tag}`);
+		await page.goto(`/authorizations/renewals?month=${prevMonth}&facilityId=${facARes.data.id}`);
+		await expect(badge(earlierRow)).toHaveText('Renewed');
+		await page.reload();
+		await expect(badge(earlierRow)).toHaveText('Renewed');
+		await openRenewalMenu(page, earlierRow, 'Reset to Requested');
+		const reset = page.getByRole('dialog');
+		await expect(reset).toContainText(
+			'The new authorization stays in Authorizations. Delete it there if it was created by mistake.'
+		);
+		await page.screenshot({ path: testInfo.outputPath('reset-desktop.png'), fullPage: true });
+		await reset.getByRole('button', { name: 'Reset to Requested', exact: true }).click();
+		await expect(page.getByText('Renewal reset to Requested.').first()).toBeVisible();
+		await expect(badge(earlierRow)).toHaveText('Requested');
+		await page.getByRole('link', { name: 'Next month' }).click();
+		await expect(earlierSection).toContainText(`00111-${tag}`);
 
-		// Close without renewal via kebab menu removes closeAuth from facility B worklist
 		await page.goto(`/authorizations/renewals?month=${currentMonth}&facilityId=${facBRes.data.id}`);
-		const closeRow = page
-			.locator(`[data-testid="renewal-row"][data-authorization-id="${closeAuth.data}"]`)
-			.first();
-		await closeRow.getByRole('button', { name: /Actions for/ }).click();
-		await page.getByRole('menuitem', { name: 'Close without renewal', exact: true }).click();
-		await page.getByRole('dialog').getByRole('button', { name: 'Close without renewal' }).click();
-		await expect(
-			page.locator(`[data-testid="renewal-row"][data-authorization-id="${closeAuth.data}"]`)
-		).toHaveCount(0);
+		const closeRow = page.locator(
+			`[data-testid="renewal-row"][data-authorization-id="${closeAuth.data}"]`
+		);
+		await openRenewalMenu(page, closeRow, 'Close');
+		await page.getByRole('dialog').getByRole('button', { name: 'Close authorization' }).click();
+		await expect(closeRow).toHaveCount(0);
 
-		// Mobile cards omit Member ID, show single badge, and expose actions inside kebab menu
 		await page.setViewportSize({ width: 390, height: 844 });
 		await page.goto(`/authorizations/renewals?month=${nextMonth}&facilityId=${facARes.data.id}`);
 		const mobileCard = page
-			.locator(`[data-testid="renewal-card"][data-authorization-id="${successorId}"]`)
-			.first();
+			.getByTestId('selected-month-section')
+			.getByTestId('renewal-card')
+			.filter({ hasText: `00111-NEXT-${tag}` });
 		await expect(mobileCard).toBeVisible();
 		await expect(mobileCard).not.toContainText('Member ID');
 		await expect(mobileCard).not.toContainText(`MEM-E-${tag}`);
-		await expect(mobileCard.getByTestId('authorization-status-badge')).toBeVisible();
-		await expect(mobileCard.locator('[data-testid="renewal-progress-badge"]')).toHaveCount(0);
+		await expect(badge(mobileCard)).toHaveText('Not requested');
 		await mobileCard.getByRole('button', { name: /Actions for/ }).click();
-		await expect(page.getByRole('menuitem', { name: 'Mark requested', exact: true })).toBeVisible();
-		await expect(
-			page.getByRole('menuitem', { name: 'Receive renewal', exact: true })
-		).toBeVisible();
-		await expect(
-			page.getByRole('menuitem', { name: 'Close without renewal', exact: true })
-		).toBeVisible();
-		await expect(page.getByRole('menuitem', { name: 'View history', exact: true })).toBeVisible();
-		await page.setViewportSize({ width: 1280, height: 720 });
+		for (const name of ['Mark requested', 'Received approval', 'Close', 'View history']) {
+			await expect(page.getByRole('menuitem', { name, exact: true })).toBeVisible();
+		}
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
 	}
 });
 
-test('detail early renewal, undo receipt, corrected replacement, multi-generation safeguard, and archived patient restrictions', async ({
+test('undated retro approval, renewal-date edits, manual close and reopen, and independent pages', async ({
 	page,
 	dbAdmin
-}) => {
+}, testInfo) => {
 	const tracker = createTracker();
 	const adminDb = await createAdminClient();
 	const tag = randomUUID().slice(0, 8);
 	const today = clinicToday();
+	const currentMonth = yearMonthFromIsoDate(today);
+	const previousMonth = shiftMonth(currentMonth, -1);
+	const pastRenew = `${previousMonth}-10`;
+	const endDate = addCalendarDays(today, -1);
 
 	try {
-		const [facRes, insRes, patRes, archivedPatRes] = await Promise.all([
-			dbAdmin
-				.from('facilities')
-				.insert({ name: `DetailFac-${tag}` })
-				.select()
-				.single(),
-			dbAdmin
-				.from('insurances')
-				.insert({ name: `DetailIns-${tag}` })
-				.select()
-				.single(),
-			dbAdmin
-				.from('patients')
-				.insert({
-					first_name: 'Chain',
-					last_name: `Patient-${tag}`,
-					date_of_birth: '1975-01-15',
-					is_active: true
-				})
-				.select()
-				.single(),
-			dbAdmin
-				.from('patients')
-				.insert({
-					first_name: 'Archived',
-					last_name: `Patient-${tag}`,
-					date_of_birth: '1974-02-20',
-					is_active: true
-				})
-				.select()
-				.single()
-		]);
-		if (facRes.error || insRes.error || patRes.error || archivedPatRes.error) {
-			throw new Error('Failed to create detail renewal fixtures');
-		}
-		tracker.facilityIds.push(facRes.data.id);
-		tracker.insuranceIds.push(insRes.data.id);
-		tracker.patientIds.push(patRes.data.id, archivedPatRes.data.id);
-
-		// Create generation A with future renewal date (tests early renewal directly from detail)
-		const authARes = await createAuthorization(
-			adminDb,
-			{
-				patient: { mode: 'existing', patientId: patRes.data.id },
-				fields: {
-					facility_id: facRes.data.id,
-					insurance_id: insRes.data.id,
-					auth_number: `GEN-A-${tag}`,
-					member_id: `MEM-A-${tag}`,
-					qty: 30,
-					start_date: today,
-					end_date: addCalendarDays(today, 90),
-					renew_on: addCalendarDays(today, 75),
-					request_method: 'Online',
-					notes: 'Gen A notes'
-				}
-			},
-			AUDIT_CTX
-		);
-		expect(authARes.error).toBeNull();
-		const authAId = authARes.data!;
-
-		// Create archived patient's requested authorization before archiving patient
-		const archAuthRes = await createAuthorization(
-			adminDb,
-			{
-				patient: { mode: 'existing', patientId: archivedPatRes.data.id },
-				fields: {
-					facility_id: facRes.data.id,
-					insurance_id: insRes.data.id,
-					auth_number: `ARCH-${tag}`,
-					qty: 20,
-					start_date: addCalendarDays(today, -30),
-					end_date: addCalendarDays(today, 30),
-					renew_on: today,
-					request_method: 'Fax'
-				}
-			},
-			AUDIT_CTX
-		);
-		const archAuthId = archAuthRes.data!;
-		const archDetail = await getAuthorization(adminDb, archAuthId, today);
-		await requestAuthorizationRenewal(
-			adminDb,
-			{ id: archAuthId, expectedUpdatedAt: archDetail.data!.authorization.updated_at },
-			AUDIT_CTX
-		);
-		await dbAdmin.from('patients').update({ is_active: false }).eq('id', archivedPatRes.data.id);
+		const facility = await dbAdmin
+			.from('facilities')
+			.insert({ name: `Retro facility ${tag}` })
+			.select()
+			.single();
+		if (facility.error) throw facility.error;
+		tracker.facilityIds.push(facility.data.id);
+		const insurance = await dbAdmin
+			.from('insurances')
+			.insert({ name: `Retro insurance ${tag}` })
+			.select()
+			.single();
+		if (insurance.error) throw insurance.error;
+		tracker.insuranceIds.push(insurance.data.id);
+		const patient = await dbAdmin
+			.from('patients')
+			.insert({
+				first_name: 'Retro',
+				last_name: `Billing-${tag}`,
+				date_of_birth: '1981-05-09'
+			})
+			.select()
+			.single();
+		if (patient.error) throw patient.error;
+		tracker.patientIds.push(patient.data.id);
+		const fields = {
+			patient_id: patient.data.id,
+			facility_id: facility.data.id,
+			insurance_id: insurance.data.id
+		};
+		const dateFields = { start_date: addCalendarDays(today, -60), end_date: endDate };
+		const inserted = await dbAdmin
+			.from('authorizations')
+			.insert([
+				{ ...fields, ...dateFields, notes: 'Awaiting billing' },
+				{
+					...fields,
+					...dateFields,
+					renew_on: pastRenew,
+					auth_number: `RENEWED-${tag}`,
+					renewal_requested_at: `${previousMonth}-10T12:00:00Z`,
+					renewal_received_at: `${previousMonth}-11T12:00:00Z`
+				},
+				{ ...fields, ...dateFields, renew_on: pastRenew, auth_number: `CONTROL-${tag}` },
+				{ ...fields, renew_on: `${currentMonth}-01`, auth_number: `CURRENT-${tag}` }
+			])
+			.select('id')
+			.order('id');
+		expect(inserted.error).toBeNull();
+		const [retro, renewed, control, current] = inserted.data!;
+		const worklist = `/authorizations/renewals?facilityId=${facility.data.id}`;
+		const authList = `/authorizations?facilityId=${facility.data.id}`;
+		const section = page.getByTestId('no-renewal-date-section');
+		const workRow = (id: number) =>
+			page.locator(`[data-testid="renewal-row"][data-authorization-id="${id}"]`);
+		const workCard = (id: number) =>
+			page.locator(`[data-testid="renewal-card"][data-authorization-id="${id}"]`);
+		const authRow = (id: number) => page.locator(`tbody tr[data-authorization-id="${id}"]`);
+		const authCard = (id: number) => page.locator(`[data-authorization-card-id="${id}"]`);
+		const badge = (item: import('@playwright/test').Locator) =>
+			item.getByTestId('renewal-status-badge');
 
 		await signIn(page, 'admin');
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto(worklist);
+		await expect(section.getByRole('heading', { name: 'No renewal date' })).toBeVisible();
+		await expect(workRow(retro.id)).toBeVisible();
+		await expect(badge(workRow(retro.id))).toHaveText('Not requested');
+		await page.screenshot({ path: testInfo.outputPath('worklist-desktop.png'), fullPage: true });
 
-		// 1. Receive early renewal B directly from A's detail page
-		await page.goto(`/authorizations/${authAId}`);
-		await page.getByRole('button', { name: 'Receive renewal' }).click();
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.screenshot({ path: testInfo.outputPath('worklist-mobile.png'), fullPage: true });
+		await openRenewalMenu(page, workCard(retro.id), 'Received approval');
 		const form = page.getByTestId('receive-renewal-form');
-		await form.locator('input[name="auth_number"]').fill(`GEN-B-${tag}`);
-		await form.locator('input[name="qty"]').fill('36');
-		await form.locator('input[name="start_date"]').fill(addCalendarDays(today, 91));
-		await form.locator('input[name="end_date"]').fill(addCalendarDays(today, 180));
-		await form.locator('input[name="renew_on"]').fill(addCalendarDays(today, 165));
-		await form.getByRole('button', { name: 'Save received renewal' }).click();
+		await expect(form.locator('[name="notes"]')).toHaveValue('Awaiting billing');
+		for (const name of ['auth_number', 'qty', 'start_date', 'end_date', 'renew_on']) {
+			await expect(form.locator(`[name="${name}"]`)).toHaveValue('');
+		}
+		await page.screenshot({ path: testInfo.outputPath('approval-mobile.png'), fullPage: true });
+		await form.locator('[name="auth_number"]').fill(`MISTAKEN-${tag}`);
+		await form.getByRole('button', { name: 'Save approval' }).click();
+		await expect(badge(workCard(retro.id))).toHaveText('Renewed');
+		const created = section.getByTestId('renewal-card').filter({ hasText: `MISTAKEN-${tag}` });
+		await expect(badge(created)).toHaveText('Not requested');
+		const newId = Number(await created.getAttribute('data-authorization-id'));
+		await openRenewalMenu(page, workCard(retro.id), 'Reset to Requested');
+		await expect(page.getByRole('dialog')).toBeVisible();
+		await page.screenshot({ path: testInfo.outputPath('reset-mobile.png'), fullPage: true });
+		await page.keyboard.press('Escape');
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await page.locator('[name="renewalStatus"]').selectOption('renewed');
+		await expect(workCard(retro.id)).toBeVisible();
+		await expect(created).toHaveCount(0);
+		await page.locator('[name="renewalStatus"]').selectOption('not_requested');
+		await expect(workCard(retro.id)).toHaveCount(0);
+		await expect(created).toBeVisible();
 
-		// Redirects to newly created B detail page showing predecessor link to A
-		await page.waitForURL(
-			(url) =>
-				/^\/authorizations\/\d+$/.test(url.pathname) &&
-				url.pathname !== `/authorizations/${authAId}`
-		);
-		const authBId = Number(new URL(page.url()).pathname.split('/').pop());
-		expect(authBId).not.toBe(authAId);
-		await expect(page.getByText(`GEN-B-${tag}`)).toBeVisible();
-		await expect(page.getByTestId('renewal-links')).toContainText(`GEN-A-${tag}`);
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto(`${worklist}&pageSize=1`);
+		const datedPages = page.getByRole('navigation', { name: 'Dated renewals pagination' });
+		const undatedPages = page.getByRole('navigation', { name: 'No renewal date pagination' });
+		await datedPages.getByRole('link', { name: 'Next' }).click();
+		await expect(workRow(current.id)).toBeVisible();
+		await undatedPages.getByRole('link', { name: 'Next' }).click();
+		await expect(page).toHaveURL(/^(?=.*[?&]page=2)(?=.*[?&]noDatePage=2)/);
+		await expect(workRow(newId)).toBeVisible();
+		await page.locator('[name="includeEarlier"]').uncheck();
+		await expect(page).toHaveURL(/noDatePage=2/);
+		await expect(page).not.toHaveURL(/[?&]page=2/);
+		await expect(workRow(newId)).toBeVisible();
+		await page.locator('[name="includeEarlier"]').check();
+		await datedPages.getByRole('link', { name: 'Next' }).click();
+		await openRenewalMenu(page, workRow(newId), 'Close');
+		await page.getByRole('dialog').getByRole('button', { name: 'Close authorization' }).click();
+		await expect(page).toHaveURL(/[?&]page=2/);
+		await expect(page).not.toHaveURL(/noDatePage=2/);
+		await expect(workRow(current.id)).toBeVisible();
+		await expect(workRow(retro.id)).toBeVisible();
 
-		// 2. Receive generation C from B so chain is A -> B -> C
-		const detailB = await getAuthorization(adminDb, authBId, today);
-		const authCRes = await receiveAuthorizationRenewal(
-			adminDb,
-			{
-				id: authBId,
-				expectedUpdatedAt: detailB.data!.authorization.updated_at,
-				fields: {
-					facility_id: facRes.data.id,
-					insurance_id: insRes.data.id,
-					auth_number: `GEN-C-${tag}`,
-					qty: 36,
-					start_date: addCalendarDays(today, 181),
-					end_date: addCalendarDays(today, 270),
-					renew_on: addCalendarDays(today, 255)
-				}
-			},
-			AUDIT_CTX
-		);
-		expect(authCRes.error).toBeNull();
+		await page.goto(`/authorizations/${newId}`);
+		await page.getByRole('button', { name: 'Delete', exact: true }).click();
+		await page.getByRole('dialog').getByRole('button', { name: 'Delete authorization' }).click();
+		await expect(page).toHaveURL(/\/authorizations(?:\?|$)/);
 
-		// 3. Multi-generation safeguard on A: Undo receipt hidden and safeguard message points to successor B
-		await page.goto(`/authorizations/${authAId}`);
-		await expect(page.getByRole('button', { name: 'Undo receipt' })).toHaveCount(0);
-		await expect(page.getByTestId('undo-receipt-blocked-notice')).toContainText(
-			'Reverse the later renewal receipt on the successor first'
-		);
+		await page.goto(`/authorizations/${retro.id}`);
+		await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Expired');
+		await expect(page.getByText('Renewed by', { exact: true })).toHaveCount(0);
+		await expect(page.getByText('Renewed from', { exact: true })).toHaveCount(0);
+		await expect(page.getByText(/Received: /).first()).toBeVisible();
+		await page.getByRole('button', { name: 'Edit', exact: true }).click();
+		await page.locator('input[name="renew_on"]').fill(`${currentMonth}-02`);
+		await page.getByRole('button', { name: 'Save changes' }).click();
+		await expect(page.getByRole('heading', { name: 'Edit authorization' })).toHaveCount(0);
+		await page.goto(worklist);
+		await expect(
+			page
+				.getByTestId('selected-month-section')
+				.locator(`[data-testid="renewal-row"][data-authorization-id="${retro.id}"]`)
+		).toBeVisible();
+		await expect(
+			section.locator(`[data-testid="renewal-row"][data-authorization-id="${retro.id}"]`)
+		).toHaveCount(0);
+		await page.goto(`/authorizations/${retro.id}?mode=edit`);
+		await page.locator('input[name="renew_on"]').fill('');
+		await page.getByRole('button', { name: 'Save changes' }).click();
+		await expect(page.getByRole('heading', { name: 'Edit authorization' })).toHaveCount(0);
+		await page.goto(worklist);
+		await expect(
+			section.locator(`[data-testid="renewal-row"][data-authorization-id="${retro.id}"]`)
+		).toBeVisible();
+		await expect(badge(workRow(retro.id))).toHaveText('Renewed');
 
-		// 4. Reverse B -> C first from B's detail page
-		await page
-			.getByTestId('undo-receipt-blocked-notice')
-			.getByRole('link', { name: 'Open successor approval' })
-			.click();
-		await expect(page).toHaveURL(new RegExp(`/authorizations/${authBId}$`));
-		await page.getByRole('button', { name: 'Undo receipt' }).click();
-		await expect(page.getByRole('dialog')).toContainText(`GEN-C-${tag}`);
-		await page.getByRole('dialog').getByRole('button', { name: 'Undo receipt' }).click();
-		await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Requested');
-
-		// 5. Notice B is now Requested, so A still blocks undo receipt until B's request is undone
-		await page.goto(`/authorizations/${authAId}`);
-		await expect(page.getByRole('button', { name: 'Undo receipt' })).toHaveCount(0);
-		await expect(page.getByTestId('undo-receipt-blocked-notice')).toContainText(
-			'Undo the successor renewal request first'
-		);
-
-		// Undo B's request, then undo A -> B receipt and create corrected B2
-		await page.goto(`/authorizations/${authBId}`);
-		await page.getByRole('button', { name: 'Undo requested' }).click();
-		await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Active');
-
-		await page.goto(`/authorizations/${authAId}`);
-		await page.getByRole('button', { name: 'Undo receipt' }).click();
-		await expect(page.getByRole('dialog')).toContainText(`GEN-B-${tag}`);
-		await expect(page.getByRole('dialog')).toContainText(`GEN-A-${tag}`);
-		await page.getByRole('dialog').getByRole('button', { name: 'Undo receipt' }).click();
-		await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Requested');
-
-		// Receive corrected successor B2 from A
-		await page.getByRole('button', { name: 'Receive renewal' }).click();
-		const correctedForm = page.getByTestId('receive-renewal-form');
-		await correctedForm.locator('input[name="auth_number"]').fill(`GEN-B2-${tag}`);
-		await correctedForm.locator('input[name="qty"]').fill('42');
-		await correctedForm.locator('input[name="start_date"]').fill(addCalendarDays(today, 91));
-		await correctedForm.locator('input[name="end_date"]').fill(addCalendarDays(today, 180));
-		await correctedForm.locator('input[name="renew_on"]').fill(addCalendarDays(today, 165));
-		await correctedForm.getByRole('button', { name: 'Save received renewal' }).click();
-		await page.waitForURL(
-			(url) =>
-				/^\/authorizations\/\d+$/.test(url.pathname) &&
-				url.pathname !== `/authorizations/${authAId}`
-		);
-		await expect(page.getByText(`GEN-B2-${tag}`)).toBeVisible();
-
-		// 6. Archived patient restrictions on detail page
-		await page.goto(`/authorizations/${archAuthId}`);
-		await expect(page.getByTestId('archived-patient-warning')).toBeVisible();
-		await expect(page.getByRole('button', { name: 'Receive renewal' })).toHaveCount(0);
-		await expect(page.getByRole('button', { name: 'Undo requested' })).toBeVisible();
-		await page.getByRole('button', { name: 'Undo requested' }).click();
-		await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Renewal due');
-		await expect(page.getByRole('button', { name: 'Mark requested' })).toHaveCount(0);
-
-		// 7. Archived patient direct route POST rejections (request and receive on worklist + detail)
-		const archAfterUndo = await getAuthorization(adminDb, archAuthId, today);
-		const archUpdatedAt = archAfterUndo.data!.authorization.updated_at;
-		const postHeaders = {
-			'content-type': 'application/x-www-form-urlencoded',
-			origin: new URL(page.url()).origin,
-			accept: 'application/json'
-		};
-
-		const archWorklistReqRes = await page.request.post('/authorizations/renewals?/request', {
-			headers: postHeaders,
-			data: new URLSearchParams({
-				id: String(archAuthId),
-				expected_updated_at: archUpdatedAt
-			}).toString()
+		for (const reopened of [false, true]) {
+			if (reopened) {
+				await page.goto(`/authorizations/${renewed.id}`);
+				await page.getByRole('button', { name: 'Close', exact: true }).click();
+				await page.getByRole('dialog').getByRole('button', { name: 'Close authorization' }).click();
+				await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Closed');
+				await page.getByRole('button', { name: 'Reopen', exact: true }).click();
+				await page
+					.getByRole('dialog')
+					.getByRole('button', { name: 'Reopen authorization' })
+					.click();
+				await expect(page.getByTestId('authorization-status-badge').first()).toHaveText('Expired');
+			}
+			await page.goto(authList);
+			await expect(authRow(renewed.id).locator('span.text-red-700')).toHaveCount(0);
+			await expect(authRow(control.id).locator('span.text-red-700')).toHaveCount(1);
+			await page.setViewportSize({ width: 390, height: 844 });
+			await expect(authCard(renewed.id).locator('dd.text-red-700')).toHaveCount(0);
+			await expect(authCard(control.id).locator('dd.text-red-700')).toHaveCount(1);
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await page.goto(`/authorizations/${control.id}`);
+			await expect(page.locator('dd.text-red-700')).toHaveCount(1);
+			await page.goto(`/authorizations/${renewed.id}`);
+			await expect(page.locator('dd.text-red-700')).toHaveCount(0);
+		}
+		const persisted = (await getAuthorization(adminDb, retro.id, today)).data!.authorization;
+		expect(persisted).toMatchObject({
+			is_closed: false,
+			status: 'expired',
+			progress: 'received',
+			renew_on: null,
+			end_date: endDate
 		});
-		const archWorklistReqJson = (await archWorklistReqRes.json()) as {
-			type?: string;
-			status?: number;
-			data?: unknown;
-		};
-		expect(archWorklistReqJson.type).toBe('failure');
-		expect(archWorklistReqJson.status).toBe(409);
-		expect(String(archWorklistReqJson.data)).toContain('archived_patient');
-
-		const archDetailReqRes = await page.request.post(`/authorizations/${archAuthId}?/request`, {
-			headers: postHeaders,
-			data: new URLSearchParams({
-				id: String(archAuthId),
-				expected_updated_at: archUpdatedAt
-			}).toString()
-		});
-		const archDetailReqJson = (await archDetailReqRes.json()) as {
-			type?: string;
-			status?: number;
-			data?: unknown;
-		};
-		expect(archDetailReqJson.type).toBe('failure');
-		expect(archDetailReqJson.status).toBe(409);
-		expect(String(archDetailReqJson.data)).toContain('archived_patient');
-
-		const archReceivePayload = new URLSearchParams({
-			id: String(archAuthId),
-			expected_updated_at: archUpdatedAt,
-			facility_id: String(facRes.data.id),
-			insurance_id: String(insRes.data.id),
-			auth_number: `ARCH-BLOCKED-${tag}`,
-			qty: '20',
-			start_date: today,
-			end_date: addCalendarDays(today, 60),
-			renew_on: addCalendarDays(today, 45)
-		}).toString();
-
-		const archWorklistReceiveRes = await page.request.post('/authorizations/renewals?/receive', {
-			headers: postHeaders,
-			data: archReceivePayload
-		});
-		const archWorklistReceiveJson = (await archWorklistReceiveRes.json()) as {
-			type?: string;
-			status?: number;
-			data?: unknown;
-		};
-		expect(archWorklistReceiveJson.type).toBe('failure');
-		expect(archWorklistReceiveJson.status).toBe(409);
-		expect(String(archWorklistReceiveJson.data)).toContain('archived_patient');
-
-		const archDetailReceiveRes = await page.request.post(`/authorizations/${archAuthId}?/receive`, {
-			headers: postHeaders,
-			data: archReceivePayload
-		});
-		const archDetailReceiveJson = (await archDetailReceiveRes.json()) as {
-			type?: string;
-			status?: number;
-			data?: unknown;
-		};
-		expect(archDetailReceiveJson.type).toBe('failure');
-		expect(archDetailReceiveJson.status).toBe(409);
-		expect(String(archDetailReceiveJson.data)).toContain('archived_patient');
-
-		// Confirm archived patient authorization remained open, unrequested, and without a successor
-		const archCheck = await getAuthorization(adminDb, archAuthId, today);
-		expect(archCheck.data?.authorization.is_closed).toBe(false);
-		expect(archCheck.data?.authorization.renewal_requested_at).toBeNull();
-		expect(archCheck.data?.authorization.renewal_received_at).toBeNull();
-		expect(archCheck.data?.authorization.successor_id).toBeNull();
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
 	}
@@ -981,6 +852,16 @@ test('printable DIALYSIS AUTH layout, ordering, count parity, exclusions, future
 			AUDIT_CTX
 		);
 
+		const undated = await createAuthorization(
+			adminDb,
+			{
+				patient: { mode: 'existing', patientId: patAdamsRes.data.id },
+				fields: { facility_id: facARes.data.id, insurance_id: insRes.data.id }
+			},
+			AUDIT_CTX
+		);
+		expect(undated.error).toBeNull();
+
 		// Sign in as read-only viewer (can read worklist and print, cannot mutate)
 		await signInCustom(page, viewer.email, viewer.password);
 
@@ -988,8 +869,8 @@ test('printable DIALYSIS AUTH layout, ordering, count parity, exclusions, future
 			`/authorizations/renewals?month=${upcomingMonth}&facilityId=${facARes.data.id}&insuranceId=${insRes.data.id}`
 		);
 		await expect(page.getByRole('button', { name: 'Mark requested' })).toHaveCount(0);
-		await expect(page.getByRole('button', { name: 'Receive renewal' })).toHaveCount(0);
-		await expect(page.locator('[data-testid="renewal-row"]')).toHaveCount(3);
+		await expect(page.getByRole('button', { name: 'Received approval' })).toHaveCount(0);
+		await expect(page.locator('[data-testid="renewal-row"]')).toHaveCount(4);
 		await page
 			.locator('[data-testid="renewal-row"]')
 			.first()
@@ -1009,8 +890,8 @@ test('printable DIALYSIS AUTH layout, ordering, count parity, exclusions, future
 
 		const doc = page.getByTestId('dialysis-auth-document');
 		await expect(doc).toContainText('DIALYSIS AUTH');
-		await expect(page.getByTestId('print-record-count')).toContainText('3 matching authorizations');
-		await expect(doc.getByTestId('print-auth-row')).toHaveCount(3);
+		await expect(page.getByTestId('print-record-count')).toContainText('4 matching authorizations');
+		await expect(doc.getByTestId('print-auth-row')).toHaveCount(4);
 		const printIds = (
 			await doc
 				.locator('[data-testid="print-auth-row"]')
@@ -1020,10 +901,15 @@ test('printable DIALYSIS AUTH layout, ordering, count parity, exclusions, future
 
 		// Overdue section appears before selected month section
 		const sections = doc.getByTestId('print-section');
-		await expect(sections).toHaveCount(2);
+		await expect(sections).toHaveCount(3);
 		await expect(sections.nth(0)).toHaveAttribute('data-section-key', 'overdue');
 		await expect(sections.nth(0)).toContainText('Overdue');
 		await expect(sections.nth(1)).toHaveAttribute('data-section-key', 'selected_month');
+
+		await expect(sections.nth(2)).toHaveAttribute('data-section-key', 'no_renewal_date');
+		const undatedRow = sections.nth(2).getByTestId('print-auth-row');
+		await expect(undatedRow).toContainText('Not requested');
+		await expect(undatedRow).toContainText('—');
 
 		// Adams has 2 rows grouped into 1 block ordered by start date with leading zeros preserved
 		const overdueBlocks = sections.nth(0).getByTestId('dialysis-auth-block');
@@ -1057,11 +943,28 @@ test('printable DIALYSIS AUTH layout, ordering, count parity, exclusions, future
 			`/authorizations/renewals/print?month=${futureMonth}&facilityId=${facARes.data.id}&insuranceId=${insRes.data.id}&includeEarlier=true`
 		);
 		const futureSections = page.getByTestId('dialysis-auth-document').getByTestId('print-section');
-		await expect(futureSections).toHaveCount(2);
+		await expect(futureSections).toHaveCount(3);
 		await expect(futureSections.nth(0)).toHaveAttribute('data-section-key', 'overdue');
 		await expect(futureSections.nth(1)).toHaveAttribute('data-section-key', 'earlier_outstanding');
 		await expect(futureSections.nth(1)).toContainText('Earlier outstanding');
 		await expect(futureSections.nth(1)).toContainText(`000099999-${tag}`);
+
+		for (const path of ['/authorizations/renewals', '/authorizations/renewals/print']) {
+			expect((await page.request.get(`${path}?status=active`)).status()).toBe(400);
+			expect(
+				(await page.request.get(`${path}?progress=received&renewalStatus=renewed`)).status()
+			).toBe(400);
+		}
+		await page.goto(
+			`/authorizations/renewals/print?month=${futureMonth}&facilityId=${facARes.data.id}&progress=received`
+		);
+		const noDateSection = page.locator('[data-section-key="no_renewal_date"]');
+		await expect(noDateSection).toContainText(
+			'No authorizations without a renewal date match your filters.'
+		);
+		const returnLink = page.getByRole('link', { name: /back to renewals/i });
+		await expect(returnLink).toHaveAttribute('href', /renewalStatus=renewed/);
+		await expect(returnLink).not.toHaveAttribute('href', /progress=/);
 
 		// Direct POST to renewal mutation action as read-only viewer returns 403
 		const formBody = new URLSearchParams({
@@ -1081,8 +984,9 @@ test('printable DIALYSIS AUTH layout, ordering, count parity, exclusions, future
 	}
 });
 
-test('direct POST denial for receive without create and undoReceipt without delete', async ({
+test('direct action permissions and a patient archived after approval form load', async ({
 	browser,
+	page,
 	dbAdmin
 }) => {
 	const tracker = createTracker();
@@ -1142,7 +1046,7 @@ test('direct POST denial for receive without create and undoReceipt without dele
 		const openAuthId = openAuthRes.data!;
 		const openAuthDetail = await getAuthorization(adminDb, openAuthId, today);
 
-		// Received predecessor + live successor for undoReceipt denial test
+		// A recorded approval exercises reset permissions.
 		const predAuthRes = await createAuthorization(
 			adminDb,
 			{
@@ -1192,13 +1096,10 @@ test('direct POST denial for receive without create and undoReceipt without dele
 			'authorization.delete'
 		]);
 
-		// User 2: has authorization.update (and create) but NOT authorization.delete -> undoReceipt must be 403
-		const updateWithoutDelete = await createUserWithPermissions(dbAdmin, tracker, [
+		const viewer = await createUserWithPermissions(dbAdmin, tracker, [
 			'authorization.read',
 			'patient.read',
-			'insurance.read',
-			'authorization.update',
-			'authorization.create'
+			'insurance.read'
 		]);
 
 		const ctx1 = await browser.newContext();
@@ -1240,40 +1141,56 @@ test('direct POST denial for receive without create and undoReceipt without dele
 		const openAuthAfter = await getAuthorization(adminDb, openAuthId, today);
 		expect(openAuthAfter.data?.authorization.is_closed).toBe(false);
 		expect(openAuthAfter.data?.authorization.renewal_received_at).toBeNull();
-		expect(openAuthAfter.data?.authorization.successor_id).toBeNull();
+		expect(openAuthAfter.data?.authorization).not.toHaveProperty('successor_id');
 
 		const ctx2 = await browser.newContext();
 		try {
-			const page2 = await ctx2.newPage();
-			await signInCustom(page2, updateWithoutDelete.email, updateWithoutDelete.password);
+			const reader = await ctx2.newPage();
+			await signInCustom(reader, viewer.email, viewer.password);
 			const headers = {
 				'content-type': 'application/x-www-form-urlencoded',
-				origin: new URL(page2.url()).origin
+				origin: new URL(reader.url()).origin
 			};
-			const undoReceiptRes = await page2.request.post(
-				`/authorizations/${predAuthId}?/undoReceipt`,
-				{
+			for (const path of ['/authorizations/renewals', `/authorizations/${predAuthId}`]) {
+				const reset = await reader.request.post(`${path}?/resetToRequested`, {
 					headers,
 					data: new URLSearchParams({
 						id: String(predAuthId),
-						expected_updated_at: predAfterReceive.data!.authorization.updated_at,
-						successor_id: String(predAfterReceive.data!.authorization.successor_id!),
-						successor_expected_updated_at:
-							predAfterReceive.data!.authorization.successor_updated_at!,
-						confirm_undo: 'true'
+						expected_updated_at: predAfterReceive.data!.authorization.updated_at
 					}).toString()
-				}
-			);
-			expect(undoReceiptRes.status()).toBe(403);
+				});
+				expect(reset.status()).toBe(403);
+			}
 		} finally {
 			await ctx2.close();
 		}
 
-		// Confirm received predecessor and successor remain intact
 		const predStillReceived = await getAuthorization(adminDb, predAuthId, today);
-		expect(predStillReceived.data?.authorization.is_closed).toBe(true);
-		expect(predStillReceived.data?.authorization.renewal_received_at).not.toBeNull();
-		expect(predStillReceived.data?.authorization.successor_id).toBe(succRes.data);
+		expect(predStillReceived.data?.authorization).toMatchObject({
+			is_closed: false,
+			renewal_received_at: predAfterReceive.data?.authorization.renewal_received_at
+		});
+		expect(
+			(await getAuthorization(adminDb, succRes.data!, today)).data?.authorization.progress
+		).toBe('not_requested');
+
+		await signIn(page, 'admin');
+		await page.goto(`/authorizations/renewals?receive=${openAuthId}`);
+		const form = page.getByTestId('receive-renewal-form');
+		await expect(form).toBeVisible();
+		const archived = await dbAdmin
+			.from('patients')
+			.update({ is_active: false })
+			.eq('id', patRes.data.id);
+		expect(archived.error).toBeNull();
+		await form.getByRole('button', { name: 'Save approval' }).click();
+		await expect(page.getByText(/archived patient/i).first()).toBeVisible();
+		expect(
+			(await getAuthorization(adminDb, openAuthId, today)).data?.authorization.renewal_received_at
+		).toBeNull();
+		expect(
+			(await dbAdmin.from('authorizations').select('id').eq('patient_id', patRes.data.id)).data
+		).toHaveLength(3);
 	} finally {
 		await cleanupTracker(dbAdmin, tracker);
 	}

@@ -266,7 +266,6 @@ export type Database = {
 					renew_on: string | null;
 					renewal_received_at: string | null;
 					renewal_requested_at: string | null;
-					renewed_from_id: number | null;
 					request_method: string | null;
 					start_date: string | null;
 					updated_at: string;
@@ -287,7 +286,6 @@ export type Database = {
 					renew_on?: string | null;
 					renewal_received_at?: string | null;
 					renewal_requested_at?: string | null;
-					renewed_from_id?: number | null;
 					request_method?: string | null;
 					start_date?: string | null;
 					updated_at?: string;
@@ -308,7 +306,6 @@ export type Database = {
 					renew_on?: string | null;
 					renewal_received_at?: string | null;
 					renewal_requested_at?: string | null;
-					renewed_from_id?: number | null;
 					request_method?: string | null;
 					start_date?: string | null;
 					updated_at?: string;
@@ -331,12 +328,6 @@ export type Database = {
 						columns: ['patient_id'];
 						referencedRelation: 'patients';
 						referencedColumns: ['id'];
-					},
-					{
-						foreignKeyName: 'authorizations_previous_same_patient';
-						columns: ['renewed_from_id', 'patient_id'];
-						referencedRelation: 'authorizations';
-						referencedColumns: ['id', 'patient_id'];
 					}
 				];
 			};
@@ -1305,12 +1296,12 @@ export type Database = {
 					p_next_month_start: string;
 					p_facility_id?: number | null;
 					p_insurance_id?: number | null;
-					p_progress?: string | null;
-					p_status?: string | null;
+					p_renewal_status?: string | null;
 					p_today: string;
 					p_include_earlier?: boolean;
 					p_limit?: number;
 					p_offset?: number;
+					p_no_date_offset?: number;
 				};
 				Returns: Json;
 			};
@@ -1320,8 +1311,7 @@ export type Database = {
 					p_next_month_start: string;
 					p_facility_id?: number | null;
 					p_insurance_id?: number | null;
-					p_progress?: string | null;
-					p_status?: string | null;
+					p_renewal_status?: string | null;
 					p_today: string;
 					p_include_earlier?: boolean;
 				};
@@ -1369,6 +1359,15 @@ export type Database = {
 				};
 				Returns: number;
 			};
+			reset_authorization_renewal_to_requested: {
+				Args: {
+					p_id: number;
+					p_expected_updated_at: string;
+					p_ip_address?: string | null;
+					p_user_agent?: string | null;
+				};
+				Returns: number;
+			};
 			search_authorizations: {
 				Args: {
 					p_sort?: string | null;
@@ -1393,17 +1392,6 @@ export type Database = {
 					p_id: number;
 					p_expected_updated_at: string;
 					p_closed: boolean;
-					p_ip_address?: string | null;
-					p_user_agent?: string | null;
-				};
-				Returns: number;
-			};
-			undo_authorization_receipt: {
-				Args: {
-					p_id: number;
-					p_expected_updated_at: string;
-					p_successor_id: number;
-					p_successor_expected_updated_at: string;
 					p_ip_address?: string | null;
 					p_user_agent?: string | null;
 				};

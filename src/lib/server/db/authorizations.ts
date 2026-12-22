@@ -8,12 +8,12 @@ import type {
 	AuthorizationPageResult,
 	AuthorizationPrintItem,
 	AuthorizationPrintResult,
-	AuthorizationRenewalItem,
 	AuthorizationSearchFilters,
 	NewPatientFields,
 	PatientSelection,
 	RenewalPrintFilters,
 	RenewalWorklistFilters,
+	RenewalWorklistResult,
 	VersionedAuthorization
 } from '$lib/authorization/types';
 import type { Database, Json } from '$lib/supabase';
@@ -46,39 +46,35 @@ const VALIDATION_FIELD_SET = new Set([
 	'notes',
 	'closed',
 	'expected_updated_at',
-	'successor_id',
-	'successor_expected_updated_at',
 	'status',
 	'progress',
+	'renewal_status',
 	'month',
 	'today',
 	'limit',
-	'offset'
+	'offset',
+	'no_date_offset'
 ]);
 
 const CONFLICT_MESSAGES: Record<string, string> = {
 	stale_record: 'This authorization changed since you opened it. Refresh and try again.',
-	stale_successor: 'The renewal successor changed since you opened it. Refresh and try again.',
 	archived_patient: 'This action is not allowed for an archived patient.',
 	already_closed: 'This authorization is already closed.',
 	already_open: 'This authorization is already open.',
-	received_predecessor:
-		'This authorization has a received renewal. Undo the receipt before changing its status.',
-	has_live_successor: 'This authorization already has a live renewal successor.',
-	duplicate_successor:
-		'A renewal has already been recorded for this authorization. Refresh to view it.',
-	linked_successor: 'Remove a linked renewal successor using Undo receipt on its predecessor.',
-	incomplete_predecessor:
-		'The authorization must have an authorization number, approved quantity, start date, end date, and renewal date before receiving a renewal.',
-	successor_missing: 'The linked renewal successor could not be found. Refresh and try again.',
-	successor_mismatch:
-		'The submitted successor does not match the current live renewal. Refresh and try again.',
-	successor_received: 'Reverse the later renewal receipt before undoing this receipt.',
-	successor_has_successor: 'Reverse the later renewal receipt before undoing this receipt.',
-	successor_requested: 'Undo the successor renewal request before reversing this receipt.',
-	successor_closed: 'Reopen the closed successor before reversing this receipt.',
+	already_received: 'Approval is already recorded for this authorization. Refresh to view it.',
+	not_renewed: 'This authorization has no recorded approval to reset.',
+	renewal_receipt_exists: 'Use Reset to Requested before deleting this authorization.',
 	invalid_transition: 'This authorization cannot perform that action in its current state.'
 };
+
+export function mapAuthorizationConflict(code: string): AuthorizationMappedError {
+	return {
+		status: 409,
+		code,
+		message:
+			CONFLICT_MESSAGES[code] ?? 'Conflict while updating authorization. Refresh and try again.'
+	};
+}
 
 /**
  * Translates a PostgREST / PostgreSQL RPC error into a sanitized HTTP status
@@ -97,6 +93,15 @@ export function mapAuthorizationRpcError(error: PostgrestError): AuthorizationMa
 			status: 403,
 			code: 'forbidden',
 			message: 'You do not have permission to perform this authorization action.'
+		};
+	}
+
+	if (error.code === '22007' || error.code === '22008') {
+		return {
+			status: 400,
+			code: 'validation_error',
+			field: 'expected_updated_at',
+			message: 'Invalid concurrency token.'
 		};
 	}
 
@@ -121,22 +126,8 @@ export function mapAuthorizationRpcError(error: PostgrestError): AuthorizationMa
 		};
 	}
 
-	if (error.code === '23505') {
-		return {
-			status: 409,
-			code: 'duplicate_successor',
-			message: CONFLICT_MESSAGES.duplicate_successor
-		};
-	}
-
 	if (error.code === 'P0001' && error.hint === 'conflict') {
-		const detail = typeof error.details === 'string' ? error.details : 'conflict';
-		return {
-			status: 409,
-			code: detail,
-			message:
-				CONFLICT_MESSAGES[detail] ?? 'Conflict while updating authorization. Refresh and try again.'
-		};
+		return mapAuthorizationConflict(typeof error.details === 'string' ? error.details : 'conflict');
 	}
 
 	if (error.code === 'P0001' && error.hint === 'audit_context') {
@@ -261,10 +252,11 @@ export async function listRenewals(
 	filters: RenewalWorklistFilters,
 	today: string
 ): Promise<{
-	data: AuthorizationPageResult<AuthorizationRenewalItem> | null;
+	data: RenewalWorklistResult | null;
 	error: PostgrestError | null;
 }> {
 	const page = Math.max(1, filters.page ?? 1);
+	const noDatePage = Math.max(1, filters.noDatePage ?? 1);
 	const pageSize = Math.min(100, Math.max(1, filters.pageSize ?? 25));
 	const offset = (page - 1) * pageSize;
 
@@ -273,21 +265,21 @@ export async function listRenewals(
 		p_next_month_start: filters.nextMonthStart,
 		p_facility_id: filters.facilityId ?? null,
 		p_insurance_id: filters.insuranceId ?? null,
-		p_progress: filters.progress ?? null,
-		p_status: filters.status ?? null,
+		p_renewal_status: filters.renewalStatus ?? null,
 		p_today: today,
 		p_include_earlier: filters.includeEarlier ?? true,
 		p_limit: pageSize,
-		p_offset: offset
+		p_offset: offset,
+		p_no_date_offset: (noDatePage - 1) * pageSize
 	});
 
 	if (error) {
 		return { data: null, error };
 	}
 
-	const parsed = data as unknown as AuthorizationPageResult<AuthorizationRenewalItem> | null;
+	const parsed = data as unknown as RenewalWorklistResult | null;
 	return {
-		data: parsed ?? { rows: [], total: 0 },
+		data: parsed ?? { datedRows: [], datedTotal: 0, noRenewalDateRows: [], noRenewalDateTotal: 0 },
 		error: null
 	};
 }
@@ -306,8 +298,7 @@ export async function printRenewals(
 		p_next_month_start: filters.nextMonthStart,
 		p_facility_id: filters.facilityId ?? null,
 		p_insurance_id: filters.insuranceId ?? null,
-		p_progress: filters.progress ?? null,
-		p_status: filters.status ?? null,
+		p_renewal_status: filters.renewalStatus ?? null,
 		p_today: today,
 		p_include_earlier: filters.includeEarlier ?? true
 	});
@@ -378,14 +369,16 @@ export async function createAuthorization(
 export async function updateAuthorization(
 	db: DbClient,
 	input: VersionedAuthorization & {
-		fields: AuthorizationMutationFields;
+		fields: Partial<AuthorizationMutationFields>;
 	},
 	auditContext: Pick<AuthorizationAuditContext, 'ipAddress' | 'userAgent'>
 ): Promise<{ data: number | null; error: PostgrestError | null }> {
 	const { data, error } = await db.rpc('update_authorization', {
 		p_id: input.id,
 		p_expected_updated_at: input.expectedUpdatedAt,
-		p_fields: toFieldsJson(input.fields),
+		p_fields: Object.fromEntries(
+			Object.entries(input.fields).filter(([, value]) => value !== undefined)
+		),
 		...auditArgs(auditContext)
 	});
 
@@ -490,19 +483,14 @@ export async function receiveAuthorizationRenewal(
 	return { data: typeof data === 'number' ? data : null, error: null };
 }
 
-export async function undoAuthorizationReceipt(
+export async function resetAuthorizationRenewalToRequested(
 	db: DbClient,
-	input: VersionedAuthorization & {
-		successorId: number;
-		successorExpectedUpdatedAt: string;
-	},
+	input: VersionedAuthorization,
 	auditContext: Pick<AuthorizationAuditContext, 'ipAddress' | 'userAgent'>
 ): Promise<{ data: number | null; error: PostgrestError | null }> {
-	const { data, error } = await db.rpc('undo_authorization_receipt', {
+	const { data, error } = await db.rpc('reset_authorization_renewal_to_requested', {
 		p_id: input.id,
 		p_expected_updated_at: input.expectedUpdatedAt,
-		p_successor_id: input.successorId,
-		p_successor_expected_updated_at: input.successorExpectedUpdatedAt,
 		...auditArgs(auditContext)
 	});
 

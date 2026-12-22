@@ -109,6 +109,39 @@ beforeEach(() => {
 });
 
 describe('/setting/manage/preferences +page.svelte', () => {
+	it.each([
+		[
+			{ hasPersonalOverride: true, personalInvalid: true, personalInvalidReason: 'legacy_status' },
+			/personal default uses a removed status/i
+		],
+		[
+			{ systemInvalid: true, systemInvalidReason: 'legacy_status' },
+			/system default uses a removed status/i
+		]
+	])(
+		'explains the built-in fallback for a removed authorization status',
+		async (overrides, copy) => {
+			render(ManagePreferencesPage, {
+				data: {
+					userPreferences: [],
+					systemPreferences: [],
+					authorizationDefaultView: makeAuthDefault(overrides),
+					reportDefaultView: null
+				} as any
+			});
+
+			const card = page.getByTestId('authorizations-default-view-card');
+			await expect.element(card.getByText(copy)).toBeVisible();
+			await expect
+				.element(card.getByRole('combobox', { name: 'Status', exact: true }))
+				.toHaveValue('');
+			await expect.element(card.getByRole('button', { name: /save/i })).toBeEnabled();
+			if ('hasPersonalOverride' in overrides && overrides.hasPersonalOverride) {
+				await expect.element(card.getByRole('button', { name: /remove/i })).toBeEnabled();
+			}
+		}
+	);
+
 	it('renders Default views heading with both Authorizations and Report cards and the default sort label', async () => {
 		render(ManagePreferencesPage, {
 			data: {

@@ -141,11 +141,17 @@
 		if (!authDefault.available) {
 			return 'Default view settings are currently unavailable.';
 		}
-		if (authDefault.hasPersonalOverride && authDefault.personalInvalid) {
-			return 'Your saved personal default could not be read and is currently falling back to the inherited default. Save new settings to replace it or remove it.';
+		if (authDefault.personalInvalidReason === 'legacy_status') {
+			return 'Your saved personal default uses a removed status. Authorizations is using the built-in view. Save new settings to replace your default or remove it.';
 		}
 		if (authDefault.effectiveSource === 'personal') {
 			return 'Using your personal default.';
+		}
+		if (authDefault.systemInvalidReason === 'legacy_status') {
+			return 'The system default uses a removed status. Authorizations is using the built-in view. You can save a personal default.';
+		}
+		if (authDefault.hasPersonalOverride && authDefault.personalInvalid) {
+			return 'Your saved personal default could not be read and is currently falling back to the inherited default. Save new settings to replace it or remove it.';
 		}
 		if (authDefault.effectiveSource === 'system') {
 			return 'Inheriting the system default.';

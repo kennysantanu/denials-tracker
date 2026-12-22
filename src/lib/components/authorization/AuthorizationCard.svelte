@@ -50,7 +50,6 @@
 
 			<AuthorizationStatusBadge
 				status={authorization.status}
-				progress={authorization.progress}
 				startsInFuture={authorization.starts_in_future}
 				startDate={authorization.start_date}
 				compact

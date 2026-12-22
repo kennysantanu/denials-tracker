@@ -1,14 +1,19 @@
 import { formatYearMonthLabel } from '$lib/authorization/dates';
-import type { AuthorizationPrintItem } from '$lib/authorization/types';
+import type { AuthorizationPrintItem, RenewalStatus } from '$lib/authorization/types';
 
-export type DialysisAuthSectionKey = 'overdue' | 'earlier_outstanding' | 'selected_month';
+export type DialysisAuthSectionKey =
+	| 'overdue'
+	| 'earlier_outstanding'
+	| 'selected_month'
+	| 'no_renewal_date';
 
 export interface DialysisAuthPrintRow {
 	id: number;
-	startDate: string;
-	endDate: string;
+	startDate: string | null;
+	endDate: string | null;
 	units: number | null;
-	authNumber: string;
+	authNumber: string | null;
+	renewalStatus: RenewalStatus;
 }
 
 export interface DialysisAuthPrintBlock {
@@ -38,6 +43,8 @@ function compareTextInsensitive(a: string, b: string): number {
 }
 
 export function comparePrintItems(a: AuthorizationPrintItem, b: AuthorizationPrintItem): number {
+	const aStart = a.start_date ?? '9999-99-99';
+	const bStart = b.start_date ?? '9999-99-99';
 	return (
 		compareTextInsensitive(a.patient_last_name, b.patient_last_name) ||
 		compareTextInsensitive(a.patient_first_name, b.patient_first_name) ||
@@ -46,7 +53,7 @@ export function comparePrintItems(a: AuthorizationPrintItem, b: AuthorizationPri
 		a.facility_id - b.facility_id ||
 		compareTextInsensitive(a.insurance_name, b.insurance_name) ||
 		a.insurance_id - b.insurance_id ||
-		(a.start_date < b.start_date ? -1 : a.start_date > b.start_date ? 1 : 0) ||
+		(aStart < bStart ? -1 : aStart > bStart ? 1 : 0) ||
 		a.id - b.id
 	);
 }
@@ -82,19 +89,14 @@ function groupSectionBlocks(
 			startDate: item.start_date,
 			endDate: item.end_date,
 			units: item.qty,
-			authNumber: item.auth_number
+			authNumber: item.auth_number,
+			renewalStatus: item.renewal_status
 		});
 	}
 
 	return blocks;
 }
 
-/**
- * Organizes print rows into ordered sections (`Overdue`, `Earlier outstanding`
- * for future-month browsing when earlier rows are not yet overdue, and the
- * selected calendar month), grouped by `(section, patient_id, facility_id, insurance_id)`
- * and sorted by patient last name, first name, facility, insurance, start date, and ID.
- */
 export function buildDialysisAuthPrintSections(
 	rows: readonly AuthorizationPrintItem[],
 	month: string,
@@ -104,9 +106,12 @@ export function buildDialysisAuthPrintSections(
 	const overdueItems: AuthorizationPrintItem[] = [];
 	const earlierOutstandingItems: AuthorizationPrintItem[] = [];
 	const selectedMonthItems: AuthorizationPrintItem[] = [];
+	const noRenewalDateItems: AuthorizationPrintItem[] = [];
 
 	for (const row of rows) {
-		if (row.renew_on < monthStart) {
+		if (row.renew_on === null) {
+			noRenewalDateItems.push(row);
+		} else if (row.renew_on < monthStart) {
 			if (row.is_overdue) {
 				overdueItems.push(row);
 			} else {
@@ -145,6 +150,13 @@ export function buildDialysisAuthPrintSections(
 			rowCount: selectedMonthItems.length
 		});
 	}
+
+	sections.push({
+		key: 'no_renewal_date',
+		title: 'No renewal date',
+		blocks: groupSectionBlocks('no_renewal_date', noRenewalDateItems),
+		rowCount: noRenewalDateItems.length
+	});
 
 	return sections;
 }

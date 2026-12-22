@@ -82,12 +82,11 @@ describe('authorizationAccess', () => {
 			'authorization.update',
 			'authorization.create'
 		]);
-		expect(getRequiredAuthorizationPermissions('undoReceipt')).toEqual([
+		expect(getRequiredAuthorizationPermissions('resetToRequested')).toEqual([
 			'authorization.read',
 			'patient.read',
 			'insurance.read',
-			'authorization.update',
-			'authorization.delete'
+			'authorization.update'
 		]);
 	});
 
@@ -125,6 +124,10 @@ describe('authorizationAccess', () => {
 			status: 403
 		});
 
+		await expect(requireAuthorizationAccess(reader, 'resetToRequested', 99)).rejects.toMatchObject({
+			status: 403
+		});
+
 		const coordinator = createEventFake([
 			'authorization.read',
 			'patient.read',
@@ -135,14 +138,18 @@ describe('authorizationAccess', () => {
 		await expect(requireAuthorizationAccess(coordinator, 'receive', 99)).resolves.toMatchObject({
 			id: USER_ID
 		});
-		await expect(requireAuthorizationAccess(coordinator, 'undoReceipt', 99)).rejects.toMatchObject({
-			status: 403
+		await expect(
+			requireAuthorizationAccess(coordinator, 'resetToRequested', 99)
+		).resolves.toMatchObject({
+			id: USER_ID
 		});
 	});
 
 	it('honors break_glass.admin for all operations and hasTrackerReadAccess', async () => {
 		const breakGlass = createEventFake(['break_glass.admin']);
-		await expect(requireAuthorizationAccess(breakGlass, 'undoReceipt', 5)).resolves.toMatchObject({
+		await expect(
+			requireAuthorizationAccess(breakGlass, 'resetToRequested', 5)
+		).resolves.toMatchObject({
 			id: USER_ID
 		});
 

@@ -1,5 +1,9 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import {
+	AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
+	parseAuthorizationsDefaultViewJson
+} from '$lib/authorization/defaultView';
 import { createClient } from '@supabase/supabase-js';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import { logAudit } from '$lib/server/audit';
@@ -52,11 +56,18 @@ export const load: PageServerLoad = async (event) => {
 	// Filter out managed prefs from the generic list
 	const preferences = (prefResult.data ?? []).filter((p) => !MANAGED_PREFERENCE_NAMES.has(p.name));
 
+	const authDefault = preferences.find(
+		(pref) => pref.name === AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME
+	);
+	const parsedAuthDefault = parseAuthorizationsDefaultViewJson(authDefault?.value ?? null);
+
 	// Env cap for idle timeout (max allowed value, up to 1440 min / 24 h)
 	const maxIdleTimeout = Math.min(parseInt(env.SESSION_TIMEOUT_MINUTES ?? '30', 10) || 30, 1440);
 
 	return {
 		preferences,
+		legacyAuthorizationDefault:
+			!parsedAuthDefault.ok && parsedAuthDefault.reason === 'legacy_status',
 		structuredPreferenceNames: Array.from(STRUCTURED_USER_PREFERENCE_NAMES),
 		aiBaseUrl: aiBaseUrlResult.data?.value ?? '',
 		aiModelName: aiModelNameResult.data?.value ?? '',

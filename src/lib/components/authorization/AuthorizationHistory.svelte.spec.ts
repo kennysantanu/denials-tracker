@@ -26,18 +26,13 @@ const current: AuthorizationDetailItem = {
 	is_closed: false,
 	renewal_requested_at: null,
 	renewal_received_at: null,
-	renewed_from_id: 10,
+
 	created_at: '2026-12-01T00:00:00Z',
 	updated_at: '2026-12-16T10:00:00.123456+00:00',
 	status: 'active',
 	progress: 'not_requested',
 	starts_in_future: false,
-	is_overdue: false,
-	successor_id: 30,
-	successor_updated_at: '2026-12-16T11:00:00.123456+00:00',
-	successor_auth_number: 'AUTH-30',
-	successor_is_closed: false,
-	successor_has_activity: false
+	is_overdue: false
 };
 
 const history: AuthorizationHistoryItem[] = [
@@ -46,8 +41,7 @@ const history: AuthorizationHistoryItem[] = [
 		id: 30,
 		auth_number: 'AUTH-30',
 		start_date: '2027-03-01',
-		end_date: '2027-05-31',
-		renewed_from_id: 20
+		end_date: '2027-05-31'
 	},
 	{
 		...current,
@@ -58,25 +52,32 @@ const history: AuthorizationHistoryItem[] = [
 		is_closed: true,
 		status: 'closed',
 		progress: 'received',
-		renewed_from_id: null
+		renewal_requested_at: '2026-12-01T10:00:00Z',
+		renewal_received_at: '2026-12-12T10:00:00Z'
 	}
 ];
 
 describe('AuthorizationHistory.svelte', () => {
-	it('renders predecessor/successor links and other approval periods in order', async () => {
+	it('renders ordinary history, lifecycle timestamps, and authorization badges', async () => {
 		const { container } = render(AuthorizationHistory, {
 			current,
 			history,
 			historyTotal: 2
 		});
 
-		await expect.element(page.getByTestId('renewal-links')).toBeVisible();
+		await expect.element(page.getByTestId('renewal-links')).not.toBeInTheDocument();
 		await expect
-			.element(page.getByRole('link', { name: 'Auth #AUTH-10' }))
+			.element(page.getByRole('link', { name: 'AUTH-10' }))
 			.toHaveAttribute('href', '/authorizations/10');
 		await expect
-			.element(page.getByRole('link', { name: 'Auth #AUTH-30' }))
+			.element(page.getByRole('link', { name: 'AUTH-30' }))
 			.toHaveAttribute('href', '/authorizations/30');
+
+		await expect.element(page.getByText('Renewal requested')).toBeVisible();
+		await expect.element(page.getByText('Approval received')).toBeVisible();
+		await expect.element(page.getByText('12/01/2026', { exact: false })).toBeVisible();
+		await expect.element(page.getByText('12/12/2026', { exact: false })).toBeVisible();
+		await expect.element(page.getByText('Closed', { exact: true })).toBeVisible();
 
 		const ids = Array.from(container.querySelectorAll('[data-history-id]')).map((el) =>
 			el.getAttribute('data-history-id')
