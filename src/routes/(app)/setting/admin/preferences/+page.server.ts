@@ -6,10 +6,12 @@ import { logAudit } from '$lib/server/audit';
 import { buildEventContext } from '$lib/server/auditContext';
 import { AI_REASONING_EFFORT_OPTIONS, normalizeAIReasoningEffort } from '$lib/server/ai/reasoning';
 import {
+	getPageDefaultViewRegistryEntry,
 	getSystemPreferences,
 	getSystemPreference,
 	setSystemPreference,
-	MANAGED_PREFERENCE_NAMES
+	MANAGED_PREFERENCE_NAMES,
+	STRUCTURED_USER_PREFERENCE_NAMES
 } from '$lib/server/db/preferences';
 import { getWikiStatus } from '$lib/server/ai/wiki';
 import { requirePermission } from '$lib/server/authz';
@@ -55,6 +57,7 @@ export const load: PageServerLoad = async (event) => {
 
 	return {
 		preferences,
+		structuredPreferenceNames: Array.from(STRUCTURED_USER_PREFERENCE_NAMES),
 		aiBaseUrl: aiBaseUrlResult.data?.value ?? '',
 		aiModelName: aiModelNameResult.data?.value ?? '',
 		idleTimeoutMinutes: idleTimeoutResult.data?.value
@@ -297,6 +300,35 @@ export const actions: Actions = {
 		);
 		if (existingError || !existing) {
 			return fail(404, { error: 'Preference not found' });
+		}
+
+		const structuredEntry = getPageDefaultViewRegistryEntry(name);
+		if (structuredEntry) {
+			const trimmed = typeof value === 'string' ? value.trim() : '';
+			let normalizedValue: string | null = null;
+			if (trimmed.length > 0) {
+				const parsed = structuredEntry.validateAndEncodeJson(trimmed);
+				if (!parsed.ok) {
+					return fail(400, { error: parsed.error });
+				}
+				normalizedValue = parsed.encoded;
+			}
+
+			const { error } = await setSystemPreference(
+				getAdminClient(),
+				name,
+				normalizedValue,
+				structuredEntry.dataType
+			);
+			if (error) return fail(500, { error: error.message });
+
+			logAudit(buildEventContext(locals, user.id), 'update', 'preference', name, {
+				name,
+				dataType: structuredEntry.dataType,
+				cleared: normalizedValue === null
+			});
+
+			return { success: true };
 		}
 
 		const { error } = await setSystemPreference(getAdminClient(), name, value, existing.data_type);

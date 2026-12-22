@@ -43,7 +43,7 @@ export const AUTHORIZATION_SORT_COLUMNS = [
 	{ key: 'insurance', label: 'Insurance' },
 	{ key: 'auth_number', label: 'Auth #' },
 	{ key: 'qty', label: 'Qty' },
-	{ key: 'validity', label: 'Validity' },
+	{ key: 'validity', label: 'Start date' },
 	{ key: 'renew_on', label: 'Renew on' },
 	{ key: 'status', label: 'Status' }
 ] as const;

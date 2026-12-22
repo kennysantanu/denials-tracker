@@ -1,10 +1,16 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import Plus from '@lucide/svelte/icons/plus';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import {
+		areDefaultViewsEqual,
+		projectTrackerFiltersToDefaultView
+	} from '$lib/authorization/defaultView';
+	import {
+		BUILT_IN_TRACKER_DEFAULTS,
 		buildTrackerUrl,
 		hasActiveTrackerFilters,
 		type TrackerUiFilters
@@ -19,11 +25,15 @@
 	import AuthorizationFilters from '$lib/components/authorization/AuthorizationFilters.svelte';
 	import AuthorizationSubNav from '$lib/components/authorization/AuthorizationSubNav.svelte';
 	import AuthorizationTable from '$lib/components/authorization/AuthorizationTable.svelte';
+	import { toastError, toastSuccess } from '$lib/toast';
+
+	const STANDARD_PAGE_SIZES = [25, 50, 100] as const;
 
 	let { data } = $props();
 
 	let actionError = $state<string | null>(null);
 	let actionConflict = $state(false);
+	let pendingDefaultAction = $state<'save' | 'remove' | null>(null);
 
 	let effectivePermissions = $derived(
 		(page.data as { effectivePermissions?: Record<string, boolean> }).effectivePermissions ?? {}
@@ -47,6 +57,40 @@
 	let currentReturnTo = $derived(buildTrackerUrl(data.filters));
 	let filtersActive = $derived(hasActiveTrackerFilters(data.filters));
 	let directionLabel = $derived(data.filters.dir === 'asc' ? 'Ascending' : 'Descending');
+	let pageSizeOptions = $derived(
+		STANDARD_PAGE_SIZES.includes(data.filters.pageSize as (typeof STANDARD_PAGE_SIZES)[number])
+			? [...STANDARD_PAGE_SIZES]
+			: [...STANDARD_PAGE_SIZES, data.filters.pageSize].sort((a, b) => a - b)
+	);
+
+	let saveDefaultAction = $derived.by(() => {
+		const queryIndex = currentReturnTo.indexOf('?');
+		const query = queryIndex >= 0 ? currentReturnTo.slice(queryIndex + 1) : '';
+		return query ? `?/saveDefault&${query}` : '?/saveDefault';
+	});
+
+	let currentProjectedView = $derived(projectTrackerFiltersToDefaultView(data.filters));
+	let matchesPersonalDefault = $derived(
+		data.defaultView.hasPersonalOverride &&
+			!data.defaultView.personalInvalid &&
+			areDefaultViewsEqual(currentProjectedView, data.defaultView.personalView)
+	);
+
+	let defaultStatusText = $derived.by(() => {
+		if (!data.defaultView.available) {
+			return 'Default view settings are currently unavailable.';
+		}
+		if (data.defaultView.hasPersonalOverride && data.defaultView.personalInvalid) {
+			return 'Saved default could not be read; using inherited default.';
+		}
+		if (data.defaultView.hasPersonalOverride) {
+			return matchesPersonalDefault ? 'Using your saved default.' : 'Personal default saved.';
+		}
+		if (data.defaultView.effectiveSource === 'system') {
+			return 'Using system default.';
+		}
+		return 'Using built-in default.';
+	});
 
 	let newAuthHref = $derived(
 		currentReturnTo !== '/authorizations'
@@ -63,7 +107,13 @@
 	async function clearFilters() {
 		actionError = null;
 		actionConflict = false;
-		await goto('/authorizations');
+		await goto(
+			buildTrackerUrl(BUILT_IN_TRACKER_DEFAULTS, {
+				sort: data.filters.sort,
+				dir: data.filters.dir,
+				pageSize: data.filters.pageSize
+			})
+		);
 	}
 
 	async function goToPage(targetPage: number) {
@@ -84,10 +134,6 @@
 		await goto(buildTrackerUrl(data.filters, { pageSize: size, page: 1 }));
 	}
 
-	async function showClosedRecords() {
-		await goto(buildTrackerUrl(data.filters, { closed: 'all', page: 1 }));
-	}
-
 	function handleActionSuccess() {
 		actionError = null;
 		actionConflict = false;
@@ -96,6 +142,44 @@
 	function handleActionError(msg: string, code?: string) {
 		actionError = msg;
 		actionConflict = code === 'stale_record';
+	}
+
+	function createDefaultViewEnhanceHandler(
+		mode: 'save' | 'remove',
+		successMessage: string
+	) {
+		return ({ cancel }: { cancel: () => void }) => {
+			if (pendingDefaultAction !== null) {
+				cancel();
+				return;
+			}
+			pendingDefaultAction = mode;
+			return async ({
+				result,
+				update
+			}: {
+				result: { type: string; location?: string; data?: Record<string, unknown> };
+				update: (options?: { reset?: boolean }) => Promise<void>;
+			}) => {
+				pendingDefaultAction = null;
+				if (result.type === 'redirect' && result.location) {
+					actionError = null;
+					actionConflict = false;
+					toastSuccess(successMessage);
+					await goto(result.location, { invalidateAll: true, noScroll: true });
+				} else if (result.type === 'failure') {
+					const msg =
+						typeof result.data?.error === 'string'
+							? result.data.error
+							: 'Unable to update default view.';
+					actionError = msg;
+					actionConflict = false;
+					toastError(msg);
+				} else {
+					await update({ reset: false });
+				}
+			};
+		};
 	}
 
 	async function refreshList() {
@@ -136,6 +220,49 @@
 		onClear={clearFilters}
 	/>
 
+	<div
+		class="flex flex-wrap items-center justify-between gap-2 rounded-base border border-surface-200 bg-surface-50 px-3 py-2 text-xs text-surface-600"
+		data-testid="authorization-default-view-bar"
+	>
+		<span data-testid="authorization-default-view-status">{defaultStatusText}</span>
+
+		<div class="flex flex-wrap items-center gap-2">
+			<form
+				method="POST"
+				action={saveDefaultAction}
+				use:enhance={createDefaultViewEnhanceHandler('save', 'Default view saved.')}
+			>
+				<button
+					type="submit"
+					disabled={!data.defaultView.available || pendingDefaultAction !== null}
+					class="btn preset-tonal-primary btn-sm whitespace-nowrap"
+				>
+					{pendingDefaultAction === 'save' ? 'Saving...' : 'Save as my default'}
+				</button>
+			</form>
+
+			{#if data.defaultView.hasPersonalOverride}
+				<a href="/authorizations" class="btn preset-tonal btn-sm whitespace-nowrap">
+					Open my default
+				</a>
+
+				<form
+					method="POST"
+					action="?/removeDefault"
+					use:enhance={createDefaultViewEnhanceHandler('remove', 'Personal default removed.')}
+				>
+					<button
+						type="submit"
+						disabled={!data.defaultView.available || pendingDefaultAction !== null}
+						class="btn preset-tonal btn-sm whitespace-nowrap"
+					>
+						{pendingDefaultAction === 'remove' ? 'Removing...' : 'Remove my default'}
+					</button>
+				</form>
+			{/if}
+		</div>
+	</div>
+
 	{#if data.loadError}
 		<div
 			class="rounded-base border-l-4 border-error-500 bg-error-50 p-4 text-sm text-error-700"
@@ -174,19 +301,31 @@
 			{/if}
 		</p>
 
-		<label class="flex items-center gap-2 text-xs text-surface-600">
-			<span>Per page</span>
-			<select
-				aria-label="Results per page"
-				value={String(data.filters.pageSize)}
-				onchange={handlePageSizeChange}
-				class="select w-20 py-1 text-xs"
-			>
-				<option value="25">25</option>
-				<option value="50">50</option>
-				<option value="100">100</option>
-			</select>
-		</label>
+		<div class="flex flex-wrap items-center gap-2">
+			{#if data.filters.sort !== null}
+				<button
+					type="button"
+					onclick={() => changeSort(null, 'asc')}
+					class="btn preset-tonal btn-sm hidden lg:inline-flex"
+				>
+					Reset sort
+				</button>
+			{/if}
+
+			<label class="flex items-center gap-2 text-xs text-surface-600">
+				<span>Per page</span>
+				<select
+					aria-label="Results per page"
+					value={String(data.filters.pageSize)}
+					onchange={handlePageSizeChange}
+					class="select w-20 py-1 text-xs"
+				>
+					{#each pageSizeOptions as size (size)}
+						<option value={String(size)}>{size}</option>
+					{/each}
+				</select>
+			</label>
+		</div>
 	</div>
 
 	{#if data.total > 0}
@@ -204,21 +343,23 @@
 					}}
 					class="select w-auto py-1 text-xs"
 				>
-					<option value="">Default</option>
+					<option value="">Default (Start date, newest first)</option>
 					{#each AUTHORIZATION_SORT_COLUMNS as { key, label } (key)}
 						<option value={key}>{label}</option>
 					{/each}
 				</select>
 			</label>
-			<button
-				type="button"
-				aria-label={`Sort direction: ${directionLabel}`}
-				disabled={data.filters.sort === null}
-				onclick={() => changeSort(data.filters.sort, data.filters.dir === 'asc' ? 'desc' : 'asc')}
-				class="btn preset-tonal btn-sm"
-			>
-				{directionLabel}
-			</button>
+			{#if data.filters.sort !== null}
+				<button
+					type="button"
+					aria-label={`Sort direction: ${directionLabel}`}
+					onclick={() =>
+						changeSort(data.filters.sort, data.filters.dir === 'asc' ? 'desc' : 'asc')}
+					class="btn preset-tonal btn-sm"
+				>
+					{directionLabel}
+				</button>
+			{/if}
 		</div>
 	{/if}
 
@@ -270,14 +411,10 @@
 			>
 				<h2 class="text-base font-semibold text-surface-900">No matching authorizations found</h2>
 				<p class="mx-auto mt-1 max-w-md text-sm text-surface-500">
-					{#if filtersActive}
-						Try adjusting or clearing your search and filters.
-					{:else}
-						There are no open authorizations right now, though closed records exist.
-					{/if}
+					Try adjusting or clearing your search and filters.
 				</p>
-				<div class="mt-4 flex flex-wrap justify-center gap-2">
-					{#if filtersActive}
+				{#if filtersActive}
+					<div class="mt-4 flex flex-wrap justify-center gap-2">
 						<button
 							type="button"
 							onclick={clearFilters}
@@ -285,16 +422,8 @@
 						>
 							Clear filters
 						</button>
-					{:else}
-						<button
-							type="button"
-							onclick={showClosedRecords}
-							class="btn preset-tonal-primary btn-sm"
-						>
-							Show all records (including closed)
-						</button>
-					{/if}
-				</div>
+					</div>
+				{/if}
 			</div>
 		{/if}
 	{:else if data.authorizations.length > 0}

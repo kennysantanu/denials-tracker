@@ -4,7 +4,6 @@ import {
 	correctAuthorization,
 	createAuthorization,
 	getAuthorization,
-	getAuthorizationHistory,
 	listAuthorizations,
 	listRenewals,
 	mapAuthorizationRpcError,
@@ -47,7 +46,7 @@ describe('authorization DB wrappers', () => {
 			p_patient_id: null,
 			p_facility_id: null,
 			p_insurance_id: null,
-			p_closed: 'open',
+			p_closed: 'all',
 			p_status: 'pending_approval',
 			p_progress: null,
 			p_renew_from: null,
@@ -60,16 +59,16 @@ describe('authorization DB wrappers', () => {
 		});
 	});
 
-	it('uses the default SQL ordering when no sort is specified', async () => {
+	it('uses the default SQL ordering and all-records closure when omitted', async () => {
 		const db = makeDb({ data: { rows: [], total: 0 }, error: null });
 		await listAuthorizations(db, {}, '2026-12-16');
 		expect(db.rpc).toHaveBeenCalledWith(
 			'search_authorizations',
-			expect.objectContaining({ p_sort: null, p_sort_dir: 'asc' })
+			expect.objectContaining({ p_closed: 'all', p_sort: null, p_sort_dir: 'asc' })
 		);
 	});
 
-	it('forwards detail, history, and renewal read calls with expected RPC names', async () => {
+	it('forwards detail and renewal read calls with expected RPC names', async () => {
 		const detailDb = makeDb({ data: null, error: null });
 		expect(await getAuthorization(detailDb, 9, '2026-12-16')).toEqual({
 			data: null,
@@ -79,18 +78,6 @@ describe('authorization DB wrappers', () => {
 			p_id: 9,
 			p_today: '2026-12-16'
 		});
-
-		const historyDb = makeDb({ data: { rows: [], total: 0 }, error: null });
-		await getAuthorizationHistory(historyDb, 15, '2026-12-16');
-		expect(historyDb.rpc).toHaveBeenCalledWith(
-			'search_authorizations',
-			expect.objectContaining({
-				p_patient_id: 15,
-				p_closed: 'all',
-				p_today: '2026-12-16'
-			})
-		);
-		expect(historyDb.rpc.mock.calls[0][1]).not.toHaveProperty('p_sort');
 
 		const renewalsDb = makeDb({ data: { rows: [], total: 0 }, error: null });
 		await listRenewals(

@@ -3,7 +3,6 @@ import type {
 	AuthorizationAuditContext,
 	AuthorizationCorrectionFields,
 	AuthorizationDetailProjection,
-	AuthorizationHistoryItem,
 	AuthorizationListItem,
 	AuthorizationMutationFields,
 	AuthorizationPageResult,
@@ -214,7 +213,7 @@ export async function listAuthorizations(
 		p_patient_id: filters.patientId ?? null,
 		p_facility_id: filters.facilityId ?? null,
 		p_insurance_id: filters.insuranceId ?? null,
-		p_closed: filters.closed === undefined ? 'open' : filters.closed,
+		p_closed: filters.closed === undefined ? 'all' : filters.closed,
 		p_status: filters.status ?? null,
 		p_progress: filters.progress ?? null,
 		p_renew_from: filters.renewFrom ?? null,
@@ -253,45 +252,6 @@ export async function getAuthorization(
 
 	return {
 		data: (data as unknown as AuthorizationDetailProjection | null) ?? null,
-		error: null
-	};
-}
-
-export async function getAuthorizationHistory(
-	db: DbClient,
-	patientId: number,
-	today: string,
-	options: { page?: number; pageSize?: number } = {}
-): Promise<{
-	data: AuthorizationPageResult<AuthorizationHistoryItem> | null;
-	error: PostgrestError | null;
-}> {
-	const page = Math.max(1, options.page ?? 1);
-	const pageSize = Math.min(100, Math.max(1, options.pageSize ?? 100));
-	const offset = (page - 1) * pageSize;
-
-	const { data, error } = await db.rpc('search_authorizations', {
-		p_search: null,
-		p_patient_id: patientId,
-		p_facility_id: null,
-		p_insurance_id: null,
-		p_closed: 'all',
-		p_status: null,
-		p_progress: null,
-		p_renew_from: null,
-		p_renew_before: null,
-		p_today: today,
-		p_limit: pageSize,
-		p_offset: offset
-	});
-
-	if (error) {
-		return { data: null, error };
-	}
-
-	const parsed = data as unknown as AuthorizationPageResult<AuthorizationHistoryItem> | null;
-	return {
-		data: parsed ?? { rows: [], total: 0 },
 		error: null
 	};
 }

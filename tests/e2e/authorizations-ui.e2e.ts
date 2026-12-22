@@ -686,7 +686,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 		}
 	});
 
-	test('searches across full dataset, preserves GET state across pagination/refresh/back, excludes closed by default, and enforces historical correction rules', async ({
+	test('searches across full dataset, preserves GET state across pagination/refresh/back, includes closed by default, and enforces historical correction rules', async ({
 		page,
 		dbAdmin
 	}) => {
@@ -828,26 +828,25 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await page.setViewportSize({ width: 1440, height: 900 });
 			await signInCustom(page, admin.email, admin.password);
 
-			// 1. Default view excludes closed predecessor, searches full dataset with pageSize=2
+			// 1. Default view includes closed predecessor across paginated results with pageSize=2
 			await page.goto(
 				`/authorizations?search=${encodeURIComponent(`Zeta_${suffix}`)}&facilityId=${fac.data.id}&pageSize=2`
 			);
 			await expect(page.getByTestId('authorization-result-count')).toContainText(
-				'Showing 1–2 of 4'
+				'Showing 1–2 of 5'
 			);
-			await expect(page.getByText(`PRED-${suffix}`)).toHaveCount(0);
 
 			// 2. Paginate to page 2 -> refresh -> navigate to detail -> browser Back restores page 2 state
 			await page.getByRole('button', { name: 'Next', exact: true }).click();
 			await expect(page).toHaveURL(/page=2/);
 			await expect(page.getByTestId('authorization-result-count')).toContainText(
-				'Showing 3–4 of 4'
+				'Showing 3–4 of 5'
 			);
 
 			await page.reload();
 			await expect(page).toHaveURL(/page=2/);
 			await expect(page.getByTestId('authorization-result-count')).toContainText(
-				'Showing 3–4 of 4'
+				'Showing 3–4 of 5'
 			);
 
 			await page.locator('tbody a').first().click();
@@ -855,14 +854,25 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await page.goBack();
 			await expect(page).toHaveURL(/page=2/);
 			await expect(page.getByTestId('authorization-result-count')).toContainText(
-				'Showing 3–4 of 4'
+				'Showing 3–4 of 5'
 			);
 
-			// 3. Closed filter reveals closed predecessor -> open via list Correct link (?mode=correct)
+			// Page 3 of default view shows the older closed predecessor
+			await page.getByRole('button', { name: 'Next', exact: true }).click();
+			await expect(page).toHaveURL(/page=3/);
+			await expect(page.getByTestId('authorization-result-count')).toContainText(
+				'Showing 5–5 of 5'
+			);
+			await expect(page.getByText(`PRED-${suffix}`).first()).toBeVisible();
+
+			// 3. Closed filter isolates closed predecessor -> open via list Correct link (?mode=correct)
 			const advancedFilters = page.getByTestId('authorization-advanced-filters-panel');
 			await expect(advancedFilters).toBeVisible();
 			await advancedFilters.locator('select[name="closed"]').selectOption('closed');
 			await expect(page).toHaveURL(/closed=closed/);
+			await expect(page.getByTestId('authorization-result-count')).toContainText(
+				'Showing 1–1 of 1'
+			);
 			await expect(page.getByText(`PRED-${suffix}`).first()).toBeVisible();
 
 			// 4. Open Correct via row kebab menu: opens correction form, strips ?mode=correct, verifies rules, and returns to read view after save
@@ -958,7 +968,8 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			if (ins.error) throw ins.error;
 			tracker.insuranceIds.push(ins.data.id);
 
-			// Create 3 open authorizations so pageSize=2 puts 1 row on page 2
+			// Create 3 open authorizations with distinct descending start dates so pageSize=2 puts i=3 on page 2
+			const startDates = ['2026-12-03', '2026-12-02', '2026-12-01'] as const;
 			const authIds: number[] = [];
 			for (let i = 1; i <= 3; i++) {
 				const p = await dbAdmin
@@ -983,7 +994,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 							auth_number: `LIFE-${suffix}-${i}`,
 							member_id: `LMEM-${suffix}-${i}`,
 							qty: 20 + i,
-							start_date: '2026-12-01',
+							start_date: startDates[i - 1],
 							end_date: '2027-03-31',
 							renew_on: `2027-03-0${i}`,
 							request_method: 'Online',
@@ -1000,8 +1011,8 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await page.setViewportSize({ width: 1440, height: 900 });
 			await signInCustom(page, editor.email, editor.password);
 
-			// 1. Navigate to page 2 (1 row: Showing 3–3 of 3) and close that last row -> clamps back to page 1
-			const baseListUrl = `/authorizations?search=${encodeURIComponent(`Clamp_${suffix}`)}&facilityId=${fac.data.id}&pageSize=2`;
+			// 1. Navigate to page 2 (1 row: Showing 3–3 of 3) with closed=open and close that last row -> clamps back to page 1
+			const baseListUrl = `/authorizations?search=${encodeURIComponent(`Clamp_${suffix}`)}&facilityId=${fac.data.id}&closed=open&pageSize=2`;
 			await page.goto(`${baseListUrl}&page=2`);
 			await expect(page.getByTestId('authorization-result-count')).toContainText(
 				'Showing 3–3 of 3'
@@ -1012,9 +1023,10 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await page.getByRole('menuitem', { name: 'Close', exact: true }).click();
 			await page.getByRole('dialog').getByRole('button', { name: 'Close authorization' }).click();
 
-			// Automatically clamps back to page 1 preserving search/facilityId/pageSize, with accurate count & rows
+			// Automatically clamps back to page 1 preserving search/facilityId/closed=open/pageSize, with accurate count & rows
 			await expect(page).not.toHaveURL(/page=2/);
 			await expect(page).toHaveURL(new RegExp(`facilityId=${fac.data.id}`));
+			await expect(page).toHaveURL(/closed=open/);
 			await expect(page).toHaveURL(/pageSize=2/);
 			await expect(page.getByTestId('authorization-result-count')).toContainText(
 				'Showing 1–2 of 2'
@@ -1085,7 +1097,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 						auth_number: `LIFE-${suffix}-1-EDITED`,
 						member_id: `LMEM-${suffix}-1`,
 						qty: 48,
-						start_date: '2026-12-01',
+						start_date: startDates[0],
 						end_date: '2027-03-31',
 						renew_on: '2027-03-01',
 						request_method: 'Online',
@@ -1352,7 +1364,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				'Insurance',
 				'Auth #',
 				'Qty',
-				'Validity',
+				'Start date',
 				'Renew on',
 				'Status',
 				'Actions'
@@ -1517,6 +1529,212 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await expect(page.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible();
 			await expect(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible();
 		} finally {
+			await cleanupTracker(dbAdmin, tracker);
+		}
+	});
+
+	test('saves, reopens, edits, clears, preserves return navigation, isolates across users, and removes personal default views', async ({
+		page,
+		dbAdmin
+	}) => {
+		const tracker = createTracker();
+		const overrideUserIds: string[] = [];
+		try {
+			const suffix = randomUUID().slice(0, 8);
+			const userA = await createUserWithPermissions(dbAdmin, tracker, [
+				'patient.read',
+				'insurance.read',
+				'authorization.read',
+				'authorization.create',
+				'authorization.update'
+			]);
+			const userB = await createUserWithPermissions(dbAdmin, tracker, [
+				'patient.read',
+				'insurance.read',
+				'authorization.read'
+			]);
+			overrideUserIds.push(userA.userId, userB.userId);
+
+			const fac = await dbAdmin
+				.from('facilities')
+				.insert({ name: `DefView Fac ${suffix}` })
+				.select()
+				.single();
+			if (fac.error) throw fac.error;
+			tracker.facilityIds.push(fac.data.id);
+
+			const ins = await dbAdmin
+				.from('insurances')
+				.insert({ name: `DefView Ins ${suffix}` })
+				.select()
+				.single();
+			if (ins.error) throw ins.error;
+			tracker.insuranceIds.push(ins.data.id);
+
+			const patient = await dbAdmin
+				.from('patients')
+				.insert({
+					first_name: 'DefaultFirst',
+					last_name: `DefView_${suffix}`,
+					date_of_birth: '1982-05-12'
+				})
+				.select()
+				.single();
+			if (patient.error) throw patient.error;
+			tracker.patientIds.push(patient.data.id);
+
+			const openRes = await createAuthorization(
+				userA.client,
+				{
+					patient: { mode: 'existing', patientId: patient.data.id },
+					fields: {
+						facility_id: fac.data.id,
+						insurance_id: ins.data.id,
+						auth_number: `OPEN-DEF-${suffix}`,
+						qty: 40,
+						start_date: '2026-12-01',
+						end_date: '2027-02-28',
+						renew_on: '2027-02-10',
+						request_method: 'Online'
+					}
+				},
+				AUDIT_CTX
+			);
+			if (openRes.error || !openRes.data) throw openRes.error ?? new Error('open create failed');
+			const openId = openRes.data;
+			tracker.authorizationIds.push(openId);
+
+			const closedRes = await createAuthorization(
+				userA.client,
+				{
+					patient: { mode: 'existing', patientId: patient.data.id },
+					fields: {
+						facility_id: fac.data.id,
+						insurance_id: ins.data.id,
+						auth_number: `CLOSED-DEF-${suffix}`,
+						qty: 12,
+						start_date: '2026-09-01',
+						end_date: '2026-11-30',
+						renew_on: '2026-11-10',
+						request_method: 'Fax'
+					}
+				},
+				AUDIT_CTX
+			);
+			if (closedRes.error || !closedRes.data) {
+				throw closedRes.error ?? new Error('closed create failed');
+			}
+			const closedId = closedRes.data;
+			tracker.authorizationIds.push(closedId);
+
+			const closedSnap = await dbAdmin
+				.from('authorizations')
+				.select('updated_at')
+				.eq('id', closedId)
+				.single();
+			if (closedSnap.error) throw closedSnap.error;
+			const closeMark = await setAuthorizationClosed(
+				userA.client,
+				{ id: closedId, expectedUpdatedAt: closedSnap.data.updated_at, closed: true },
+				AUDIT_CTX
+			);
+			if (closeMark.error) throw closeMark.error;
+
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await signInCustom(page, userA.email, userA.password);
+
+			// 1. Apply facility + open-only + sort qty desc + pageSize 50, then save as default
+			const listBody = page.locator('tbody');
+			await page.goto(
+				`/authorizations?facilityId=${fac.data.id}&closed=open&sort=qty&dir=desc&pageSize=50`
+			);
+			await expect(listBody.getByText(`OPEN-DEF-${suffix}`)).toBeVisible();
+			await expect(listBody.getByText(`CLOSED-DEF-${suffix}`)).toHaveCount(0);
+
+			await page.getByRole('button', { name: 'Save as my default', exact: true }).click();
+			await expect(page.getByTestId('authorization-default-view-status')).toContainText(
+				'Using your saved default'
+			);
+			await expect(page).toHaveURL(
+				new RegExp(`facilityId=${fac.data.id}.*closed=open.*sort=qty&dir=desc&pageSize=50`)
+			);
+
+			// 2. Reopen bare /authorizations -> saved view applied
+			await page.goto('/authorizations');
+			await expect(listBody.getByText(`OPEN-DEF-${suffix}`)).toBeVisible();
+			await expect(listBody.getByText(`CLOSED-DEF-${suffix}`)).toHaveCount(0);
+			await expect(page.getByRole('combobox', { name: 'Results per page' })).toHaveValue('50');
+
+			// 3. List-origin returnTo from a saved-default landing preserves explicit URL for detail and New authorization
+			await page.locator(`tbody tr[data-authorization-id="${openId}"] a`).first().click();
+			await expect(page).toHaveURL(new RegExp(`/authorizations/${openId}\\?returnTo=`));
+			await page.getByRole('link', { name: 'Back to Authorizations' }).click();
+			await expect(page).toHaveURL(
+				new RegExp(`facilityId=${fac.data.id}.*closed=open.*sort=qty&dir=desc&pageSize=50`)
+			);
+
+			await page.goto('/authorizations');
+			await page.getByRole('link', { name: 'New authorization' }).first().click();
+			await expect(page).toHaveURL(/\/authorizations\/new\?returnTo=/);
+			await page.getByRole('link', { name: 'Back to Authorizations' }).click();
+			await expect(page).toHaveURL(
+				new RegExp(`facilityId=${fac.data.id}.*closed=open.*sort=qty&dir=desc&pageSize=50`)
+			);
+
+			// 4. Clear filters beats open-only personal default, keeps sort & pageSize, and leaves personal override intact
+			await page.getByRole('button', { name: 'Clear filters' }).first().click();
+			await expect(page).toHaveURL(/\/authorizations\?sort=qty&dir=desc&pageSize=50$/);
+			await expect(page.getByRole('combobox', { name: 'Results per page' })).toHaveValue('50');
+			await expect(page.getByRole('link', { name: 'Open my default' })).toBeVisible();
+
+			await page.getByRole('link', { name: 'Open my default' }).click();
+			await expect(page).toHaveURL(/\/authorizations$/);
+			await expect(listBody.getByText(`OPEN-DEF-${suffix}`)).toBeVisible();
+			await expect(listBody.getByText(`CLOSED-DEF-${suffix}`)).toHaveCount(0);
+
+			// 5. Edit personal default in Settings -> Manage Preferences
+			await page.goto('/setting/manage/preferences');
+			const card = page.getByTestId('authorizations-default-view-card');
+			await expect(card).toBeVisible();
+			await expect(card.locator('select[name="facilityId"]')).toHaveValue(String(fac.data.id));
+			await expect(card.locator('select[name="closed"]')).toHaveValue('open');
+			await expect(card.locator('select[name="pageSize"]')).toHaveValue('50');
+
+			await card.locator('select[name="closed"]').selectOption('closed');
+			await card.locator('select[name="sortKey"]').selectOption('');
+			await card.locator('select[name="pageSize"]').selectOption('25');
+			await card.getByRole('button', { name: 'Save', exact: true }).click();
+			await expect(card.locator('select[name="closed"]')).toHaveValue('closed');
+
+			await page.goto('/authorizations');
+			await expect(listBody.getByText(`CLOSED-DEF-${suffix}`)).toBeVisible();
+			await expect(listBody.getByText(`OPEN-DEF-${suffix}`)).toHaveCount(0);
+
+			// 6. Second user opening bare /authorizations is unaffected by User A's personal default
+			await page.getByRole('button', { name: 'Sign Out', exact: true }).click();
+			await expect(page).toHaveURL(/\/signin$/);
+			await signInCustom(page, userB.email, userB.password);
+			await page.goto('/authorizations');
+			await expect(page.getByTestId('authorization-default-view-status')).toContainText(
+				'Using built-in default'
+			);
+			await expect(page.getByRole('button', { name: 'Remove my default' })).toHaveCount(0);
+
+			// 7. User A removes personal default from the list -> returns to bare /authorizations showing built-in default
+			await page.getByRole('button', { name: 'Sign Out', exact: true }).click();
+			await expect(page).toHaveURL(/\/signin$/);
+			await signInCustom(page, userA.email, userA.password);
+			await page.goto('/authorizations');
+			await page.getByRole('button', { name: 'Remove my default', exact: true }).click();
+			await expect(page).toHaveURL(/\/authorizations$/);
+			await expect(page.getByTestId('authorization-default-view-status')).toContainText(
+				'Using built-in default'
+			);
+			await expect(page.getByRole('button', { name: 'Remove my default' })).toHaveCount(0);
+		} finally {
+			if (overrideUserIds.length > 0) {
+				await dbAdmin.from('preference_users').delete().in('user_id', overrideUserIds);
+			}
 			await cleanupTracker(dbAdmin, tracker);
 		}
 	});

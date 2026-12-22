@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import type { AuthorizationsDefaultView } from './defaultView';
 import {
+	BUILT_IN_TRACKER_DEFAULTS,
 	buildRenewalPrintUrl,
 	buildRenewalsUrl,
 	buildTrackerUrl,
+	countAdvancedTrackerFilters,
 	hasActiveRenewalFilters,
 	hasActiveTrackerFilters,
+	hasRecognizedTrackerQuery,
 	parseRenewalQuery,
 	parseTrackerQuery,
 	sanitizeReturnTo,
@@ -13,29 +17,25 @@ import {
 
 const TODAY = '2026-12-16';
 
+const PERSONAL_DEFAULT: AuthorizationsDefaultView = {
+	version: 1,
+	facilityId: 4,
+	insuranceId: null,
+	closed: 'open',
+	status: 'active',
+	progress: null,
+	renewalWindow: { kind: 'this_month' },
+	sort: { key: 'qty', dir: 'desc' },
+	pageSize: 50
+};
+
 describe('parseTrackerQuery', () => {
-	it('returns default open view at page 1 with pageSize 25', () => {
+	it('returns built-in all-records view at page 1 with pageSize 25 and explicit fallback URL', () => {
 		const res = parseTrackerQuery(new URLSearchParams(), TODAY);
 		expect(res.ok).toBe(true);
 		if (!res.ok) return;
 
-		expect(res.uiFilters).toEqual({
-			sort: null,
-			dir: 'asc',
-			search: '',
-			patientId: null,
-			facilityId: null,
-			insuranceId: null,
-			closed: 'open',
-			status: null,
-			progress: null,
-			overdue: false,
-			window: '',
-			renewFrom: '',
-			renewTo: '',
-			page: 1,
-			pageSize: 25
-		});
+		expect(res.uiFilters).toEqual(BUILT_IN_TRACKER_DEFAULTS);
 		expect(res.sqlFilters).toEqual({
 			sort: null,
 			dir: 'asc',
@@ -43,7 +43,7 @@ describe('parseTrackerQuery', () => {
 			patientId: null,
 			facilityId: null,
 			insuranceId: null,
-			closed: 'open',
+			closed: 'all',
 			status: null,
 			progress: null,
 			renewFrom: null,
@@ -52,7 +52,140 @@ describe('parseTrackerQuery', () => {
 			pageSize: 25
 		});
 		expect(hasActiveTrackerFilters(res.uiFilters)).toBe(false);
-		expect(buildTrackerUrl(res.uiFilters)).toBe('/authorizations');
+		expect(countAdvancedTrackerFilters(res.uiFilters)).toBe(0);
+		expect(buildTrackerUrl(res.uiFilters)).toBe('/authorizations?closed=all');
+	});
+
+	it('applies landing view only when zero recognized tracker keys are present', () => {
+		const bare = parseTrackerQuery(new URLSearchParams(), TODAY, PERSONAL_DEFAULT);
+		expect(bare.ok).toBe(true);
+		if (bare.ok) {
+			expect(bare.uiFilters).toMatchObject({
+				facilityId: 4,
+				closed: 'open',
+				status: 'active',
+				window: 'this_month',
+				sort: 'qty',
+				dir: 'desc',
+				page: 1,
+				pageSize: 50
+			});
+			expect(bare.sqlFilters).toMatchObject({
+				facilityId: 4,
+				closed: 'open',
+				status: 'active',
+				renewFrom: '2026-12-01',
+				renewBefore: '2027-01-01',
+				sort: 'qty',
+				dir: 'desc',
+				page: 1,
+				pageSize: 50
+			});
+		}
+
+		// Ignores unrelated and named-action keys
+		const actionAndUtm = parseTrackerQuery(
+			new URLSearchParams('/saveDefault=&utm_source=bookmark'),
+			TODAY,
+			PERSONAL_DEFAULT
+		);
+		expect(hasRecognizedTrackerQuery(new URLSearchParams('/saveDefault=&utm_source=bookmark'))).toBe(
+			false
+		);
+		expect(actionAndUtm.ok).toBe(true);
+		if (actionAndUtm.ok) {
+			expect(actionAndUtm.uiFilters.facilityId).toBe(4);
+			expect(actionAndUtm.uiFilters.pageSize).toBe(50);
+		}
+
+		// Explicit recognized keys ignore the landing view and use built-in defaults for omitted fields
+		const page2 = parseTrackerQuery(new URLSearchParams('page=2'), TODAY, PERSONAL_DEFAULT);
+		expect(page2.ok).toBe(true);
+		if (page2.ok) {
+			expect(page2.uiFilters).toMatchObject({
+				facilityId: null,
+				closed: 'all',
+				status: null,
+				window: '',
+				sort: null,
+				page: 2,
+				pageSize: 25
+			});
+		}
+
+		const facilityOnly = parseTrackerQuery(
+			new URLSearchParams('facilityId=1'),
+			TODAY,
+			PERSONAL_DEFAULT
+		);
+		expect(facilityOnly.ok).toBe(true);
+		if (facilityOnly.ok) {
+			expect(facilityOnly.uiFilters).toMatchObject({
+				facilityId: 1,
+				closed: 'all',
+				status: null,
+				window: '',
+				sort: null,
+				page: 1,
+				pageSize: 25
+			});
+		}
+
+		const explicitAll = parseTrackerQuery(
+			new URLSearchParams('closed=all'),
+			TODAY,
+			PERSONAL_DEFAULT
+		);
+		expect(explicitAll.ok).toBe(true);
+		if (explicitAll.ok) {
+			expect(explicitAll.uiFilters).toEqual(BUILT_IN_TRACKER_DEFAULTS);
+		}
+
+		// Empty recognized key still counts as an explicit URL
+		const emptySearch = parseTrackerQuery(new URLSearchParams('search='), TODAY, PERSONAL_DEFAULT);
+		expect(emptySearch.ok).toBe(true);
+		if (emptySearch.ok) {
+			expect(emptySearch.uiFilters).toEqual(BUILT_IN_TRACKER_DEFAULTS);
+		}
+	});
+
+	it('resolves relative and custom renewal windows on a landing view using clinic today', () => {
+		const next30 = parseTrackerQuery(new URLSearchParams(), '2027-01-10', {
+			...PERSONAL_DEFAULT,
+			closed: 'closed',
+			renewalWindow: { kind: 'next_30_days' }
+		});
+		expect(next30.ok).toBe(true);
+		if (next30.ok) {
+			expect(next30.sqlFilters.closed).toBe('closed');
+			expect(next30.sqlFilters.renewFrom).toBe('2027-01-10');
+			expect(next30.sqlFilters.renewBefore).toBe('2027-02-10');
+		}
+
+		const custom = parseTrackerQuery(new URLSearchParams(), TODAY, {
+			...PERSONAL_DEFAULT,
+			closed: 'all',
+			renewalWindow: { kind: 'custom', from: '2026-12-01', through: '2026-12-31' }
+		});
+		expect(custom.ok).toBe(true);
+		if (custom.ok) {
+			expect(custom.uiFilters.renewFrom).toBe('2026-12-01');
+			expect(custom.uiFilters.renewTo).toBe('2026-12-31');
+			expect(custom.sqlFilters.renewFrom).toBe('2026-12-01');
+			expect(custom.sqlFilters.renewBefore).toBe('2027-01-01');
+		}
+
+		const overdue = parseTrackerQuery(new URLSearchParams(), TODAY, {
+			...PERSONAL_DEFAULT,
+			closed: 'closed',
+			renewalWindow: { kind: 'overdue' }
+		});
+		expect(overdue.ok).toBe(true);
+		if (overdue.ok) {
+			expect(overdue.uiFilters.closed).toBe('open');
+			expect(overdue.sqlFilters.closed).toBe('open');
+			expect(overdue.sqlFilters.renewBefore).toBe(TODAY);
+		}
 	});
 
 	it.each([
@@ -67,7 +200,9 @@ describe('parseTrackerQuery', () => {
 	});
 
 	it.each(['sort=actions', 'sort=', 'sort=patient&dir=up', 'dir='])('rejects %s', (query) => {
-		expect(parseTrackerQuery(new URLSearchParams(query), TODAY)).toMatchObject({ ok: false });
+		expect(parseTrackerQuery(new URLSearchParams(query), TODAY, PERSONAL_DEFAULT)).toMatchObject({
+			ok: false
+		});
 	});
 
 	it('preserves filter and page-size state when changing the sort and resetting the page', () => {
@@ -81,6 +216,9 @@ describe('parseTrackerQuery', () => {
 		);
 		expect(buildTrackerUrl(parsed.uiFilters, { facilityId: 7, page: 1 })).toBe(
 			'/authorizations?facilityId=7&sort=patient&dir=asc&pageSize=50'
+		);
+		expect(buildTrackerUrl(parsed.uiFilters, { sort: null, dir: 'asc', page: 1 })).toBe(
+			'/authorizations?facilityId=4&pageSize=50'
 		);
 	});
 
@@ -99,7 +237,7 @@ describe('parseTrackerQuery', () => {
 		expect(res.sqlFilters.renewBefore).toBe('2027-01-01');
 	});
 
-	it('supports direct exclusive renewBefore parameter and derives inclusive renewTo', () => {
+	it('preserves legacy renewBefore and overdue constraints across URL round-trip', () => {
 		const res = parseTrackerQuery(
 			new URLSearchParams('renewFrom=2026-12-01&renewBefore=2027-01-01'),
 			TODAY
@@ -109,6 +247,62 @@ describe('parseTrackerQuery', () => {
 
 		expect(res.uiFilters.renewTo).toBe('2026-12-31');
 		expect(res.sqlFilters.renewBefore).toBe('2027-01-01');
+
+		const serializedCustom = buildTrackerUrl(res.uiFilters);
+		const reparsedCustom = parseTrackerQuery(
+			new URL(serializedCustom, 'http://localhost').searchParams,
+			TODAY,
+			PERSONAL_DEFAULT
+		);
+		expect(reparsedCustom.ok).toBe(true);
+		if (reparsedCustom.ok) {
+			expect(reparsedCustom.sqlFilters).toEqual(res.sqlFilters);
+		}
+
+		const overdueClosed = parseTrackerQuery(
+			new URLSearchParams('overdue=1&closed=closed'),
+			TODAY,
+			PERSONAL_DEFAULT
+		);
+		expect(overdueClosed.ok).toBe(true);
+		if (!overdueClosed.ok) return;
+
+		expect(overdueClosed.uiFilters.overdue).toBe(true);
+		expect(overdueClosed.uiFilters.closed).toBe('open');
+		expect(overdueClosed.sqlFilters.closed).toBe('open');
+		expect(overdueClosed.sqlFilters.renewBefore).toBe(TODAY);
+
+		const serializedOverdue = buildTrackerUrl(overdueClosed.uiFilters);
+		expect(serializedOverdue).toBe('/authorizations?overdue=1');
+		const reparsedOverdue = parseTrackerQuery(
+			new URL(serializedOverdue, 'http://localhost').searchParams,
+			TODAY,
+			PERSONAL_DEFAULT
+		);
+		expect(reparsedOverdue.ok).toBe(true);
+		if (reparsedOverdue.ok) {
+			expect(reparsedOverdue.sqlFilters).toEqual(overdueClosed.sqlFilters);
+		}
+	});
+
+	it('counts open-only and closed-only as active advanced filters and counts Overdue once', () => {
+		expect(countAdvancedTrackerFilters({ ...BUILT_IN_TRACKER_DEFAULTS, closed: 'open' })).toBe(1);
+		expect(countAdvancedTrackerFilters({ ...BUILT_IN_TRACKER_DEFAULTS, closed: 'closed' })).toBe(1);
+		expect(
+			countAdvancedTrackerFilters({
+				...BUILT_IN_TRACKER_DEFAULTS,
+				closed: 'open',
+				overdue: true,
+				window: 'overdue'
+			})
+		).toBe(1);
+		expect(
+			countAdvancedTrackerFilters({
+				...BUILT_IN_TRACKER_DEFAULTS,
+				closed: 'open',
+				window: 'this_month'
+			})
+		).toBe(2);
 	});
 
 	it('maps overdue, this_month, and next_30_days windows into SQL bounds', () => {
@@ -125,6 +319,7 @@ describe('parseTrackerQuery', () => {
 		const monthRes = parseTrackerQuery(new URLSearchParams('window=this_month'), TODAY);
 		expect(monthRes.ok).toBe(true);
 		if (monthRes.ok) {
+			expect(monthRes.sqlFilters.closed).toBe('all');
 			expect(monthRes.sqlFilters.renewFrom).toBe('2026-12-01');
 			expect(monthRes.sqlFilters.renewBefore).toBe('2027-01-01');
 		}
@@ -132,6 +327,7 @@ describe('parseTrackerQuery', () => {
 		const next30Res = parseTrackerQuery(new URLSearchParams('window=next_30_days'), TODAY);
 		expect(next30Res.ok).toBe(true);
 		if (next30Res.ok) {
+			expect(next30Res.sqlFilters.closed).toBe('all');
 			expect(next30Res.sqlFilters.renewFrom).toBe('2026-12-16');
 			expect(next30Res.sqlFilters.renewBefore).toBe('2027-01-16');
 		}
@@ -147,10 +343,10 @@ describe('parseTrackerQuery', () => {
 		expect(parseTrackerQuery(new URLSearchParams('window=invalid'), TODAY).ok).toBe(false);
 	});
 
-	it('builds canonical tracker URLs preserving filters and omitting defaults', () => {
+	it('builds canonical tracker URLs preserving filters and omitting built-in defaults', () => {
 		const parsed = parseTrackerQuery(
 			new URLSearchParams(
-				'search=Smith&patientId=9&facilityId=4&insuranceId=7&closed=all&status=pending_approval&progress=requested&page=2&pageSize=50'
+				'search=Smith&patientId=9&facilityId=4&insuranceId=7&closed=open&status=pending_approval&progress=requested&page=2&pageSize=50'
 			),
 			TODAY
 		);
@@ -160,20 +356,18 @@ describe('parseTrackerQuery', () => {
 		expect(parsed.uiFilters.patientId).toBe(9);
 		expect(
 			hasActiveTrackerFilters({
-				...parsed.uiFilters,
-				search: '',
-				facilityId: null,
-				insuranceId: null,
-				closed: 'open',
-				status: null,
-				progress: null
+				...BUILT_IN_TRACKER_DEFAULTS,
+				patientId: 9
 			})
 		).toBe(true);
 		expect(buildTrackerUrl(parsed.uiFilters)).toBe(
-			'/authorizations?search=Smith&patientId=9&facilityId=4&insuranceId=7&closed=all&status=pending_approval&progress=requested&pageSize=50&page=2'
+			'/authorizations?search=Smith&patientId=9&facilityId=4&insuranceId=7&closed=open&status=pending_approval&progress=requested&pageSize=50&page=2'
 		);
 		expect(buildTrackerUrl(parsed.uiFilters, { page: 1 })).not.toContain('page=');
 		expect(buildTrackerUrl(parsed.uiFilters, { page: 1 })).toContain('patientId=9');
+		expect(buildTrackerUrl(BUILT_IN_TRACKER_DEFAULTS, { sort: 'qty', dir: 'desc' })).toBe(
+			'/authorizations?sort=qty&dir=desc'
+		);
 	});
 });
 

@@ -132,7 +132,11 @@
 							<Tabs.Trigger value={item.href} class="text-sm whitespace-nowrap">
 								{#snippet element(attrs)}
 									<!-- eslint-disable-next-line @typescript-eslint/no-explicit-any -->
-									<a href={resolve(item.href)} {...attrs as any}>{item.label}</a>
+									<a
+										href={resolve(item.href)}
+										data-sveltekit-preload-data={item.href === '/report' ? 'off' : undefined}
+										{...attrs as any}>{item.label}</a
+									>
 								{/snippet}
 							</Tabs.Trigger>
 						{/each}
@@ -273,6 +277,7 @@
 					{#each navItems as item (item.href)}
 						<a
 							href={resolve(item.href)}
+							data-sveltekit-preload-data={item.href === '/report' ? 'off' : undefined}
 							onclick={() => (drawerOpen = false)}
 							aria-current={isActive(item.href) ? 'page' : undefined}
 							class="btn w-full justify-start {isActive(item.href)

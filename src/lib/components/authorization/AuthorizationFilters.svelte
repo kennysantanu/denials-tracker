@@ -123,6 +123,14 @@
 		<input type="hidden" name="sort" value={filters.sort} />
 		<input type="hidden" name="dir" value={filters.dir} />
 	{/if}
+	{#if filters.pageSize !== 25}
+		<input type="hidden" name="pageSize" value={filters.pageSize} />
+	{/if}
+	{#if windowMode === 'overdue'}
+		<input type="hidden" name="overdue" value="1" />
+	{:else if windowMode === 'this_month' || windowMode === 'next_30_days'}
+		<input type="hidden" name="window" value={windowMode} />
+	{/if}
 	<div class="flex flex-wrap items-center gap-2">
 		<div class="min-w-0 grow basis-full sm:basis-64">
 			<label class="label">
@@ -220,9 +228,9 @@
 						onchange={handleSelectChange}
 						class="select text-sm"
 					>
+						<option value="all">All records</option>
 						<option value="open">Open only</option>
 						<option value="closed">Closed only</option>
-						<option value="all">All records</option>
 					</select>
 				</label>
 			</div>

@@ -47,9 +47,16 @@
 			<thead>
 				<tr class="border-b border-surface-200 bg-surface-50 text-xs text-surface-600 uppercase">
 					{#each AUTHORIZATION_SORT_COLUMNS as { key, label } (key)}
+						{@const isBuiltInStartDate = sort === null && key === 'validity'}
 						<th
 							scope="col"
-							aria-sort={sort === key ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}
+							aria-sort={sort === key
+								? dir === 'asc'
+									? 'ascending'
+									: 'descending'
+								: isBuiltInStartDate
+									? 'descending'
+									: undefined}
 							class="px-3 py-2 font-semibold"
 						>
 							<button
@@ -58,12 +65,16 @@
 								class="inline-flex items-center gap-1 rounded whitespace-nowrap uppercase hover:text-primary-700"
 							>
 								{label}
-								{#if sort !== key}
-									<ChevronsUpDown class="h-3 w-3 text-surface-500" aria-hidden="true" />
-								{:else if dir === 'asc'}
-									<ArrowUp class="h-3 w-3" aria-hidden="true" />
+								{#if sort === key}
+									{#if dir === 'asc'}
+										<ArrowUp class="h-3 w-3" aria-hidden="true" />
+									{:else}
+										<ArrowDown class="h-3 w-3" aria-hidden="true" />
+									{/if}
+								{:else if isBuiltInStartDate}
+									<ArrowDown class="h-3 w-3 text-surface-500" aria-hidden="true" />
 								{:else}
-									<ArrowDown class="h-3 w-3" aria-hidden="true" />
+									<ChevronsUpDown class="h-3 w-3 text-surface-500" aria-hidden="true" />
 								{/if}
 							</button>
 						</th>
