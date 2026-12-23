@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient, type PostgrestError } from '@supabas
 import { env } from '$env/dynamic/private';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import type { Database } from '$lib/supabase';
+import { isTaggedAuditWriteFailure, recordAuditFailure } from '$lib/server/auditHealth';
 
 type DenialsRow = Database['public']['Tables']['denials']['Row'];
 type DenialsInsert = Database['public']['Tables']['denials']['Insert'];
@@ -191,6 +192,9 @@ export async function closeDenialAsPaid(
 	});
 
 	if (error) {
+		if (isTaggedAuditWriteFailure(error)) {
+			recordAuditFailure(error, { fromDbResponse: true });
+		}
 		return { data: null, error };
 	}
 

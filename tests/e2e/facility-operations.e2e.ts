@@ -590,9 +590,10 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 			const rbCreate = await createFacility(adminDb, { name: rollbackName }, AUDIT_CTX);
 			expect(rbCreate.error).not.toBeNull();
 			expect(rbCreate.error?.code).toBe('22023');
+			expect(rbCreate.error?.hint).toBe('audit_write_failed');
 			expect(mapFacilityRpcError(rbCreate.error!)).toMatchObject({
 				status: 500,
-				code: 'database_error'
+				code: 'audit_write_failed'
 			});
 
 			const rbCreateCheck = await dbAdmin.from('facilities').select('id').eq('name', rollbackName);
@@ -609,9 +610,10 @@ test('facility RPCs enforce validation, duplicate checks, optimistic concurrency
 			);
 			expect(rbRename.error).not.toBeNull();
 			expect(rbRename.error?.code).toBe('22023');
+			expect(rbRename.error?.hint).toBe('audit_write_failed');
 			expect(mapFacilityRpcError(rbRename.error!)).toMatchObject({
 				status: 500,
-				code: 'database_error'
+				code: 'audit_write_failed'
 			});
 
 			const rbRenameCheck = await dbAdmin

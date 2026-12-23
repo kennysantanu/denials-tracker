@@ -3,7 +3,10 @@ import { env } from '$env/dynamic/private';
 import { getServerSupabaseUrl } from '$lib/server/supabaseUrl';
 import type { Database } from '$lib/supabase';
 import type { EventContext } from './auditContext';
+import { recordAuditFailure } from './auditHealth';
 import { writeAuditEvent } from './eventWriter';
+
+export { recordAuditFailure };
 
 let auditClient: SupabaseClient<Database> | null = null;
 
@@ -26,7 +29,7 @@ export function getAuditSupabaseClient(
 }
 
 /**
- * Non-blocking audit log writer. Failures are logged to console but never break user flows.
+ * Non-blocking audit log writer. Failures are counted and reported without breaking user flows.
  */
 export function logAudit(
 	context: EventContext,
@@ -41,6 +44,6 @@ export function logAudit(
 		resourceId,
 		details
 	}).catch((err) => {
-		console.error('[audit] Failed to write audit log entry:', err);
+		recordAuditFailure(err);
 	});
 }

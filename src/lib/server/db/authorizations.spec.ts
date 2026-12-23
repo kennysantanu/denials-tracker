@@ -1,17 +1,26 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PostgrestError } from '@supabase/supabase-js';
+import { getHealthCounters } from '$lib/server/auditHealth';
 import {
 	correctAuthorization,
 	createAuthorization,
+	deleteAuthorization,
 	getAuthorization,
 	listAuthorizations,
 	listRenewals,
 	mapAuthorizationRpcError,
 	printRenewals,
 	receiveAuthorizationRenewal,
+	requestAuthorizationRenewal,
 	resetAuthorizationRenewalToRequested,
+	setAuthorizationClosed,
+	undoAuthorizationRequest,
 	updateAuthorization
 } from './authorizations';
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
 
 const AUDIT_CTX = {
 	ipAddress: '203.0.113.5',
@@ -309,5 +318,97 @@ describe('mapAuthorizationRpcError', () => {
 		expect(internalInvalidParam.status).toBe(500);
 		expect(internalInvalidParam.code).toBe('database_error');
 		expect(internalInvalidParam.message).not.toContain('payload');
+	});
+
+	it('maps tagged audit write failures before code-only branches and stays pure', () => {
+		const before = getHealthCounters();
+
+		for (const code of ['42501', 'P0002', '23505', '22023', 'P0001']) {
+			const mapped = mapAuthorizationRpcError(
+				pgError(code, 'sensitive database message for audit_log', 'details', 'audit_write_failed')
+			);
+			expect(mapped).toEqual({
+				status: 500,
+				code: 'audit_write_failed',
+				message: 'Unable to record the audit entry for this action. No changes were saved.'
+			});
+			expect(mapped.message).not.toContain('sensitive database');
+		}
+
+		expect(getHealthCounters().auditWriteFailures - before.auditWriteFailures).toBe(0);
+	});
+
+	it('increments auditWriteFailures only in mutation wrappers for tagged errors and leaves ordinary errors uncounted', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const taggedError = pgError('22023', 'schema rejection', '', 'audit_write_failed');
+		const ordinaryErrors = [
+			pgError('42501', 'Denied', '', 'forbidden'),
+			pgError('22023', 'Invalid field', 'auth_number', 'validation_error'),
+			pgError('P0002', 'Missing', 'id', 'not_found'),
+			pgError('23505', 'duplicate key', '', ''),
+			pgError('P0001', 'Stale', 'stale_record', 'conflict'),
+			pgError('', 'TypeError: fetch failed', '', '')
+		];
+
+		const token = '2026-12-16T21:40:12.123456+00:00';
+		const calls: Array<
+			(db: any) => Promise<{ data: number | null; error: PostgrestError | null }>
+		> = [
+			(db) =>
+				createAuthorization(
+					db,
+					{
+						patient: { mode: 'existing', patientId: 1 },
+						fields: { facility_id: 1, insurance_id: 1 }
+					},
+					AUDIT_CTX
+				),
+			(db) =>
+				updateAuthorization(
+					db,
+					{ id: 1, expectedUpdatedAt: token, fields: { facility_id: 1, insurance_id: 1 } },
+					AUDIT_CTX
+				),
+			(db) =>
+				correctAuthorization(
+					db,
+					{ id: 1, expectedUpdatedAt: token, fields: { notes: 'x' } },
+					AUDIT_CTX
+				),
+			(db) =>
+				setAuthorizationClosed(db, { id: 1, expectedUpdatedAt: token, closed: true }, AUDIT_CTX),
+			(db) => deleteAuthorization(db, { id: 1, expectedUpdatedAt: token }, AUDIT_CTX),
+			(db) => requestAuthorizationRenewal(db, { id: 1, expectedUpdatedAt: token }, AUDIT_CTX),
+			(db) => undoAuthorizationRequest(db, { id: 1, expectedUpdatedAt: token }, AUDIT_CTX),
+			(db) =>
+				receiveAuthorizationRenewal(
+					db,
+					{ id: 1, expectedUpdatedAt: token, fields: { facility_id: 1, insurance_id: 1 } },
+					AUDIT_CTX
+				),
+			(db) =>
+				resetAuthorizationRenewalToRequested(db, { id: 1, expectedUpdatedAt: token }, AUDIT_CTX)
+		];
+
+		for (const call of calls) {
+			const before = getHealthCounters();
+			const res = await call(makeDb({ data: null, error: taggedError }));
+			expect(res).toEqual({ data: null, error: taggedError });
+			expect(getHealthCounters().auditWriteFailures - before.auditWriteFailures).toBe(1);
+		}
+
+		const beforeOrdinary = getHealthCounters();
+		for (const err of ordinaryErrors) {
+			const res = await createAuthorization(
+				makeDb({ data: null, error: err }),
+				{
+					patient: { mode: 'existing', patientId: 1 },
+					fields: { facility_id: 1, insurance_id: 1 }
+				},
+				AUDIT_CTX
+			);
+			expect(res).toEqual({ data: null, error: err });
+		}
+		expect(getHealthCounters().auditWriteFailures - beforeOrdinary.auditWriteFailures).toBe(0);
 	});
 });

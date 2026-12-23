@@ -1,9 +1,10 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthorizationAuditContext } from '$lib/authorization/types';
-import type { Database } from '$lib/supabase';
+import type { Database, Json } from '$lib/supabase';
 import { logAudit } from './audit';
 import { buildEventContext, normalizeClientIp } from './auditContext';
+import { recordAuditFailure } from './auditHealth';
 import { getEventWriterClient } from './eventWriter';
 
 export type { AuthorizationAuditContext };
@@ -51,25 +52,21 @@ export async function resolveAuthorizationAuditContext(
 	};
 }
 
-/**
- * Non-blocking read audit for dialysis authorization views.
- * Uses the standard `logAudit` writer when a validated client IP is available,
- * falls back to the trusted `write_event` RPC with a validated User-Agent when
- * IP is unavailable, and logs a sanitized diagnostic without writing when both
- * context fields are missing.
- */
-export async function logAuthorizationReadAudit(
+async function writeReadAuditWithFallback(
 	event: Pick<RequestEvent, 'locals' | 'request'>,
 	actorId: string | null,
-	details: AuthorizationReadAuditDetails,
-	resourceId?: string | null,
+	resourceType: string,
+	resourceId: string | null,
+	sanitizedDetails: Record<string, Json>,
 	writerClient?: SupabaseClient<Database>
 ): Promise<void> {
-	const context = await resolveAuthorizationAuditContext(event, actorId);
-	const sanitizedDetails = {
-		endpoint: details.endpoint,
-		resultCount: details.resultCount
-	};
+	let context: AuthorizationAuditContext;
+	try {
+		context = await resolveAuthorizationAuditContext(event, actorId);
+	} catch (err) {
+		recordAuditFailure(err, { reason: 'unexpected_error' });
+		return;
+	}
 
 	if (context.ipAddress) {
 		logAudit(
@@ -79,22 +76,27 @@ export async function logAuthorizationReadAudit(
 				ipAddress: context.ipAddress
 			},
 			'view',
-			'dialysis_authorization',
-			resourceId ?? null,
+			resourceType,
+			resourceId,
 			sanitizedDetails
 		);
 		return;
 	}
 
 	if (!context.userAgent) {
-		console.error('[authorization-audit] Skipping read audit due to missing request context', {
-			endpoint: details.endpoint
-		});
+		recordAuditFailure(undefined, { reason: 'missing_audit_context' });
+		return;
+	}
+
+	let client: SupabaseClient<Database>;
+	try {
+		client = writerClient ?? getEventWriterClient();
+	} catch (err) {
+		recordAuditFailure(err, { reason: 'writer_configuration' });
 		return;
 	}
 
 	try {
-		const client = writerClient ?? getEventWriterClient();
 		const { error } = await client.rpc('write_event', {
 			p_stream: 'audit',
 			p_actor_ref: context.actorId,
@@ -103,24 +105,44 @@ export async function logAuthorizationReadAudit(
 			p_user_agent: context.userAgent,
 			p_payload: {
 				action: 'view',
-				resource_type: 'dialysis_authorization',
-				resource_id: resourceId ?? null,
+				resource_type: resourceType,
+				resource_id: resourceId,
 				details: sanitizedDetails
 			}
 		});
 
 		if (error) {
-			console.error('[authorization-audit] Failed to write fallback read audit', {
-				endpoint: details.endpoint,
-				code: error.code
-			});
+			recordAuditFailure(error, { fromDbResponse: true });
 		}
 	} catch (err) {
-		console.error('[authorization-audit] Failed to write fallback read audit', {
-			endpoint: details.endpoint,
-			message: err instanceof Error ? err.message : 'unknown error'
-		});
+		recordAuditFailure(err);
 	}
+}
+
+/**
+ * Non-blocking read audit for dialysis authorization views.
+ * Uses the standard `logAudit` writer when a validated client IP is available,
+ * falls back to the trusted `write_event` RPC with a validated User-Agent when
+ * IP is unavailable, and records an audit failure when both context fields are missing.
+ */
+export async function logAuthorizationReadAudit(
+	event: Pick<RequestEvent, 'locals' | 'request'>,
+	actorId: string | null,
+	details: AuthorizationReadAuditDetails,
+	resourceId?: string | null,
+	writerClient?: SupabaseClient<Database>
+): Promise<void> {
+	await writeReadAuditWithFallback(
+		event,
+		actorId,
+		'dialysis_authorization',
+		resourceId ?? null,
+		{
+			endpoint: details.endpoint,
+			resultCount: details.resultCount
+		},
+		writerClient
+	);
 }
 
 /**
@@ -134,55 +156,7 @@ export async function logFacilityReadAudit(
 	resultCount: number,
 	writerClient?: SupabaseClient<Database>
 ): Promise<void> {
-	const context = await resolveAuthorizationAuditContext(event, actorId);
-	const sanitizedDetails = { resultCount };
-
-	if (context.ipAddress) {
-		logAudit(
-			{
-				actorRef: context.actorId,
-				requestId: context.requestId,
-				ipAddress: context.ipAddress
-			},
-			'view',
-			'facility',
-			null,
-			sanitizedDetails
-		);
-		return;
-	}
-
-	if (!context.userAgent) {
-		console.error('[facility-audit] Skipping read audit due to missing request context');
-		return;
-	}
-
-	try {
-		const client = writerClient ?? getEventWriterClient();
-		const { error } = await client.rpc('write_event', {
-			p_stream: 'audit',
-			p_actor_ref: context.actorId,
-			p_request_id: context.requestId,
-			p_ip: null,
-			p_user_agent: context.userAgent,
-			p_payload: {
-				action: 'view',
-				resource_type: 'facility',
-				resource_id: null,
-				details: sanitizedDetails
-			}
-		});
-
-		if (error) {
-			console.error('[facility-audit] Failed to write fallback read audit', {
-				code: error.code
-			});
-		}
-	} catch (err) {
-		console.error('[facility-audit] Failed to write fallback read audit', {
-			message: err instanceof Error ? err.message : 'unknown error'
-		});
-	}
+	await writeReadAuditWithFallback(event, actorId, 'facility', null, { resultCount }, writerClient);
 }
 
 /**
@@ -195,60 +169,15 @@ export async function logPatientLookupAudit(
 	details: AuthorizationReadAuditDetails,
 	writerClient?: SupabaseClient<Database>
 ): Promise<void> {
-	const context = await resolveAuthorizationAuditContext(event, actorId);
-	const sanitizedDetails = {
-		endpoint: details.endpoint,
-		resultCount: details.resultCount
-	};
-
-	if (context.ipAddress) {
-		logAudit(
-			{
-				actorRef: context.actorId,
-				requestId: context.requestId,
-				ipAddress: context.ipAddress
-			},
-			'view',
-			'patients',
-			null,
-			sanitizedDetails
-		);
-		return;
-	}
-
-	if (!context.userAgent) {
-		console.error('[authorization-audit] Skipping patient lookup audit due to missing context', {
-			endpoint: details.endpoint
-		});
-		return;
-	}
-
-	try {
-		const client = writerClient ?? getEventWriterClient();
-		const { error } = await client.rpc('write_event', {
-			p_stream: 'audit',
-			p_actor_ref: context.actorId,
-			p_request_id: context.requestId,
-			p_ip: null,
-			p_user_agent: context.userAgent,
-			p_payload: {
-				action: 'view',
-				resource_type: 'patients',
-				resource_id: null,
-				details: sanitizedDetails
-			}
-		});
-
-		if (error) {
-			console.error('[authorization-audit] Failed to write fallback patient lookup audit', {
-				endpoint: details.endpoint,
-				code: error.code
-			});
-		}
-	} catch (err) {
-		console.error('[authorization-audit] Failed to write fallback patient lookup audit', {
+	await writeReadAuditWithFallback(
+		event,
+		actorId,
+		'patients',
+		null,
+		{
 			endpoint: details.endpoint,
-			message: err instanceof Error ? err.message : 'unknown error'
-		});
-	}
+			resultCount: details.resultCount
+		},
+		writerClient
+	);
 }

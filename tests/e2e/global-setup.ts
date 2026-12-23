@@ -1,9 +1,12 @@
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { serviceClient, type Persona, type SeedManifest } from './fixtures';
+import { sweepAuditFaultArtifacts } from './dbSql';
 import teardown from './global-teardown';
 
 export default async function setup() {
+	// Sweep fault-test triggers/functions and restore schema rows before seeding.
+	sweepAuditFaultArtifacts();
 	// Clean the previous run's recorded identities after an interrupted test run.
 	if (existsSync('.test-data/fixtures.json')) await teardown();
 	const db = serviceClient();

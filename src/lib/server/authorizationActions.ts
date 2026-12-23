@@ -24,6 +24,7 @@ import {
 	requireAuthorizationAccess,
 	requireInlinePatientCreateAccess
 } from '$lib/server/authorizationAccess';
+import { recordAuditFailure } from '$lib/server/auditHealth';
 import {
 	logPatientLookupAudit,
 	resolveAuthorizationAuditContext
@@ -253,9 +254,7 @@ export async function handleFindPatientAction(event: RequestEvent) {
 		endpoint: '/authorizations/new?/findPatient',
 		resultCount: data.patients.length
 	}).catch((err) => {
-		console.error('[authorization-audit] Unexpected patient lookup audit failure', {
-			message: err instanceof Error ? err.message : 'unknown error'
-		});
+		recordAuditFailure(err, { reason: 'unexpected_error' });
 	});
 
 	return {

@@ -12,6 +12,7 @@ import {
 	handleUpdateAuthorizationAction
 } from '$lib/server/authorizationActions';
 import { requireAuthorizationAccess } from '$lib/server/authorizationAccess';
+import { recordAuditFailure } from '$lib/server/auditHealth';
 import { logAuthorizationReadAudit } from '$lib/server/authorizationAudit';
 import { clinicToday } from '$lib/server/clinicDate';
 import { getAuthorization, mapAuthorizationRpcError } from '$lib/server/db/authorizations';
@@ -64,9 +65,7 @@ export const load: PageServerLoad = async (event) => {
 		},
 		String(authorizationId)
 	).catch((err) => {
-		console.error('[authorization-audit] Unexpected detail read audit failure', {
-			message: err instanceof Error ? err.message : 'unknown error'
-		});
+		recordAuditFailure(err, { reason: 'unexpected_error' });
 	});
 
 	if (facilitiesRes.error) {

@@ -66,8 +66,8 @@ Designed and built from the ground up with a security-first architecture: PHI is
 - **Defense in depth** — Permissions checked at the route handler level AND enforced at the database via PostgreSQL RLS policies
 - **Type-safe DB layer** — Centralized database functions in `src/lib/server/db/` with generated Supabase types; no raw SQL in route files
 - **Form safety** — All forms validated with Zod schemas via sveltekit-superforms; server always re-validates regardless of client state
-- **Audit by default** — `logAudit()` is fire-and-forget and never blocks user flows; every `load()` and form action on PHI routes logs an event
-- **Health endpoint** — `/api/health` used by Docker health checks for zero-downtime readiness probing
+- **Audit by default** — `logAudit()` is fire-and-forget and never blocks user flows; every `load()` and form action on PHI routes logs an event, and write failures are counted in memory for `/api/health`
+- **Health endpoint** — `GET /api/health` stays unauthenticated on the on-prem LAN over plain HTTP, returns HTTP `200` with `Cache-Control: no-store`, and reports `{ status: "ok", auditWriteFailures, appEventWriteFailures, loginThrottleReadFailures }` from process memory without querying the database
 - **Security headers** — HIPAA-relevant HTTP headers (`Cache-Control`, `X-Frame-Options`, etc.) applied globally via `hooks.server.ts`
 
 ---
@@ -233,6 +233,24 @@ on Workers (not globally enforced). For strict global rate limiting on CF,
 migrate to Cloudflare KV or Durable Objects.
 
 ---
+
+### Health endpoint (`/api/health`)
+
+`GET /api/health` is unauthenticated on the on-prem LAN over plain HTTP and makes no database query. It returns HTTP `200`, `Cache-Control: no-store`, and these exact JSON fields:
+
+| Field                       | Meaning                                                                 |
+| --------------------------- | ----------------------------------------------------------------------- |
+| `status`                    | `"ok"` for liveness checks                                              |
+| `auditWriteFailures`        | Failed or skipped audit writes since process start                      |
+| `appEventWriteFailures`     | Failed application-event writes since process start                     |
+| `loginThrottleReadFailures` | Failed or unusable attempted sign-in throttle reads since process start |
+
+**Operating limits:**
+
+- Counters live in process memory and saturate at `Number.MAX_SAFE_INTEGER`.
+- Node deployments (`adapter-node`) report per-process counts; Cloudflare Pages (`adapter-cloudflare`) reports per-worker counts.
+- A process or worker restart resets all counters to `0`, so a monitor can miss failures that happen right before a restart.
+- Each failure category emits one sanitized structured warning (`category`, `reason`, and validated PostgreSQL SQLSTATE when available) on its first failure per process. Subsequent failures in that process are visible only through the `/api/health` counters.
 
 ### Reverse proxy / TLS
 

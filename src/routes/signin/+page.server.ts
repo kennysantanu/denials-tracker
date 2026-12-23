@@ -4,6 +4,7 @@ import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { z } from 'zod';
 import { getAuditSupabaseClient, logAudit } from '$lib/server/audit';
 import { buildEventContext } from '$lib/server/auditContext';
+import { recordLoginThrottleReadFailure } from '$lib/server/auditHealth';
 import { env } from '$env/dynamic/private';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -69,23 +70,36 @@ export const actions: Actions = {
 		const windowStart = new Date(Date.now() - RATE_LIMIT_WINDOW_MS).toISOString();
 
 		let count: number | null = null;
-		let rateLimitError: Error | null = null;
+		let throttleLookupFailed = false;
 
 		if (ipAddress) {
-			const rateLimitResult = await getAuditSupabaseClient(supabase)
-				.from('audit_log')
-				.select('*', { count: 'exact', head: true })
-				.eq('action', 'login_failed')
-				.eq('ip_address', ipAddress)
-				.gte('created_at', windowStart);
+			try {
+				const rateLimitResult = await getAuditSupabaseClient(supabase)
+					.from('audit_log')
+					.select('*', { count: 'exact', head: true })
+					.eq('action', 'login_failed')
+					.eq('ip_address', ipAddress)
+					.gte('created_at', windowStart);
 
-			count = rateLimitResult.count;
-			rateLimitError = rateLimitResult.error;
+				if (rateLimitResult.error) {
+					throttleLookupFailed = true;
+					recordLoginThrottleReadFailure(rateLimitResult.error, { fromDbResponse: true });
+				} else if (
+					typeof rateLimitResult.count !== 'number' ||
+					!Number.isFinite(rateLimitResult.count)
+				) {
+					throttleLookupFailed = true;
+					recordLoginThrottleReadFailure(null, { reason: 'unusable_response' });
+				} else {
+					count = rateLimitResult.count;
+				}
+			} catch (err) {
+				throttleLookupFailed = true;
+				recordLoginThrottleReadFailure(err);
+			}
 		}
 
-		if (rateLimitError) {
-			console.error('[auth] Failed to read login attempt count:', rateLimitError);
-		} else if (ipAddress && count !== null && count >= maxAttempts) {
+		if (!throttleLookupFailed && ipAddress && count !== null && count >= maxAttempts) {
 			form.data.password = '';
 			return fail(429, {
 				form,
