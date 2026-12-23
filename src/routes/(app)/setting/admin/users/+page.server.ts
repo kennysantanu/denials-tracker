@@ -10,6 +10,12 @@ import { logAudit } from '$lib/server/audit';
 import { logAppEvent } from '$lib/server/appEvents';
 import { buildEventContext } from '$lib/server/auditContext';
 import { requirePermission } from '$lib/server/authz';
+import {
+	UUID_PATTERN,
+	logPasswordResetOutcome,
+	parseTargetUserId,
+	resolvePasswordResetPermissionSource
+} from '$lib/server/passwordEvents';
 import { getUsers, createUser, updateUser, deleteUser } from '$lib/server/db/users';
 import { getRoles } from '$lib/server/db/roles';
 import { setUserActiveRole } from '$lib/server/db/userRoleAssignments';
@@ -27,7 +33,7 @@ const updateUserSchema = z.object({
 });
 
 const resetPasswordSchema = z.object({
-	id: z.string().min(1, 'User ID is required'),
+	id: z.string().trim().regex(UUID_PATTERN, 'Valid user ID is required'),
 	password: passwordSchema
 });
 
@@ -264,27 +270,52 @@ export const actions: Actions = {
 		const user = await locals.getUser();
 		if (!user) redirect(303, '/signin');
 
-		await requirePermission(event, 'user.update', { resourceType: 'user' });
+		const authzResult = await requirePermission(event, 'user.update', { resourceType: 'user' });
+		const permissionSource = resolvePasswordResetPermissionSource(authzResult.permissionSource);
+		const eventContext = buildEventContext(locals, user.id);
 
-		const form = await superValidate(request, zod(resetPasswordSchema));
-		if (!form.valid) return fail(400, { form });
+		const formData = await request.formData();
+		const targetUserId = parseTargetUserId(formData.get('id'));
+		const form = await superValidate(formData, zod(resetPasswordSchema));
+		if (!form.valid) {
+			logPasswordResetOutcome(eventContext, {
+				targetUserId,
+				result: 'validation_failed',
+				permissionSource,
+				actorRoleIds: authzResult.roleIds
+			});
+			return fail(400, { form });
+		}
 
 		const { id, password } = form.data;
 
-		const adminClient = createClient(getServerSupabaseUrl(), env.SUPABASE_SERVICE_ROLE_KEY);
-		const { error: authError } = await adminClient.auth.admin.updateUserById(id, { password });
-		if (authError) return fail(500, { form, error: authError.message });
+		try {
+			const adminClient = createClient(getServerSupabaseUrl(), env.SUPABASE_SERVICE_ROLE_KEY);
+			const { error: authError } = await adminClient.auth.admin.updateUserById(id, { password });
+			if (authError) {
+				logPasswordResetOutcome(eventContext, {
+					targetUserId,
+					result: 'password_provider_error',
+					permissionSource,
+					actorRoleIds: authzResult.roleIds
+				});
+				return fail(500, { form, error: 'Failed to reset password' });
+			}
+		} catch {
+			logPasswordResetOutcome(eventContext, {
+				targetUserId,
+				result: 'password_provider_error',
+				permissionSource,
+				actorRoleIds: authzResult.roleIds
+			});
+			return fail(500, { form, error: 'Failed to reset password' });
+		}
 
-		const eventContext = buildEventContext(locals, user.id);
-		logAudit(eventContext, 'update', 'user', id, { password_reset: true });
-		logAppEvent(eventContext, {
-			eventName: 'user.password_reset',
-			featureArea: 'admin.users',
-			outcome: 'success',
-			permissionKey: 'user.update',
-			permissionSource: 'new',
-			resourceType: 'user',
-			resourceId: id
+		logPasswordResetOutcome(eventContext, {
+			targetUserId,
+			result: 'success',
+			permissionSource,
+			actorRoleIds: authzResult.roleIds
 		});
 
 		return message(form, 'Password reset successfully');
