@@ -4,9 +4,11 @@ import {
 	BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW,
 	encodeAuthorizationsDefaultView,
 	parseAuthorizationsDefaultViewJson,
+	resolveSavedDefaultView,
 	validateAuthorizationsDefaultView,
 	type AuthorizationsDefaultView,
-	type DefaultViewSource
+	type DefaultViewParseResult,
+	type ResolvedSavedDefaultView
 } from '$lib/authorization/defaultView';
 import {
 	BUILT_IN_REPORT_DEFAULT_VIEW,
@@ -36,7 +38,7 @@ export const MANAGED_PREFERENCE_NAMES: ReadonlySet<string> = new Set([
 	'wiki_enabled'
 ]);
 
-export type ParsePageDefaultViewResult<T> = { ok: true; value: T } | { ok: false; error: string };
+export type ParsePageDefaultViewResult<T> = DefaultViewParseResult<T>;
 
 export interface PageDefaultViewDefinition<T> {
 	readonly name: string;
@@ -46,15 +48,7 @@ export interface PageDefaultViewDefinition<T> {
 	readonly encode: (view: T) => string;
 }
 
-export interface ResolvedPageDefaultView<T> {
-	effectiveView: T;
-	effectiveSource: DefaultViewSource;
-	hasPersonalOverride: boolean;
-	personalView: T | null;
-	personalInvalid: boolean;
-	systemView: T | null;
-	systemInvalid: boolean;
-}
+export type ResolvedPageDefaultView<T> = ResolvedSavedDefaultView<T>;
 
 export interface LoadedPageDefaultView<T> extends ResolvedPageDefaultView<T> {
 	available: boolean;
@@ -254,64 +248,7 @@ export function resolvePageDefaultView<T>(
 		systemRaw: string | null;
 	}
 ): ResolvedPageDefaultView<T> {
-	const hasPersonalOverride = input.personalRow !== null;
-	let personalView: T | null = null;
-	let personalInvalid = false;
-
-	if (hasPersonalOverride) {
-		const parsedPersonal = definition.parseJson(input.personalRow!.user_value);
-		if (parsedPersonal.ok) {
-			personalView = parsedPersonal.value;
-		} else {
-			personalInvalid = true;
-		}
-	}
-
-	let systemView: T | null = null;
-	let systemInvalid = false;
-
-	if (input.systemRaw !== null && input.systemRaw.trim() !== '') {
-		const parsedSystem = definition.parseJson(input.systemRaw);
-		if (parsedSystem.ok) {
-			systemView = parsedSystem.value;
-		} else {
-			systemInvalid = true;
-		}
-	}
-
-	if (personalView !== null) {
-		return {
-			effectiveView: personalView,
-			effectiveSource: 'personal',
-			hasPersonalOverride,
-			personalView,
-			personalInvalid: false,
-			systemView,
-			systemInvalid
-		};
-	}
-
-	if (systemView !== null) {
-		return {
-			effectiveView: systemView,
-			effectiveSource: 'system',
-			hasPersonalOverride,
-			personalView: null,
-			personalInvalid,
-			systemView,
-			systemInvalid: false
-		};
-	}
-
-	return {
-		effectiveView: definition.builtIn,
-		effectiveSource: 'builtin',
-		hasPersonalOverride,
-		personalView: null,
-		personalInvalid,
-		systemView: null,
-		systemInvalid
-	};
+	return resolveSavedDefaultView(definition, input);
 }
 
 function unavailablePageDefaultView<T>(

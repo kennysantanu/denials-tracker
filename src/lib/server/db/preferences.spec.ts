@@ -281,6 +281,38 @@ describe('loadPageDefaultViewPreference', () => {
 		});
 	});
 
+	it('preserves the legacy personal reason and valid system metadata when loading Authorizations', async () => {
+		const { supabase } = makeSupabaseMock({
+			systemResult: {
+				data: {
+					id: 12,
+					name: AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME,
+					data_type: 'json',
+					value: encodeAuthorizationsDefaultView(SYSTEM_VIEW)
+				},
+				error: null
+			},
+			userResult: {
+				data: {
+					preference_id: 12,
+					user_id: 'user-1',
+					user_value: JSON.stringify({ ...PERSONAL_VIEW, status: 'renewal_due' })
+				},
+				error: null
+			}
+		});
+
+		expect(await loadAuthorizationsDefaultViewPreference(supabase, 'user-1')).toMatchObject({
+			effectiveView: BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW,
+			effectiveSource: 'builtin',
+			hasPersonalOverride: true,
+			personalView: null,
+			personalInvalid: true,
+			personalInvalidReason: 'legacy_status',
+			systemView: SYSTEM_VIEW
+		});
+	});
+
 	it('falls back to built-in and marks unavailable on missing seed or read error without logging payload', async () => {
 		const missingSeed = makeSupabaseMock({
 			systemResult: { data: null, error: null }

@@ -8,20 +8,29 @@
 	import {
 		canManageFacilities,
 		canReceiveRenewal,
-		canUndoReceipt,
+		canRecordRenewalApproval,
 		canUpdateAuthorization
 	} from '$lib/authorization/permissions';
 	import AuthorizationActions from '$lib/components/authorization/AuthorizationActions.svelte';
 	import AuthorizationForm, {
-		type AuthorizationFormErrors
+		type AuthorizationFormErrors,
+		type AuthorizationFormValues
 	} from '$lib/components/authorization/AuthorizationForm.svelte';
 	import AuthorizationHistory from '$lib/components/authorization/AuthorizationHistory.svelte';
 	import AuthorizationStatusBadge from '$lib/components/authorization/AuthorizationStatusBadge.svelte';
 	import ReceiveRenewalForm, {
-		type ReceiveRenewalErrors
+		type ReceiveRenewalErrors,
+		type ReceiveRenewalValues
 	} from '$lib/components/authorization/ReceiveRenewalForm.svelte';
 	import { toastError, toastSuccess } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
+
+	type CorrectionErrors = {
+		auth_number?: string[];
+		member_id?: string[];
+		notes?: string[];
+		confirm_correction?: string[];
+	};
 
 	let { data, form } = $props();
 
@@ -29,28 +38,54 @@
 		(page.data as { effectivePermissions?: Record<string, boolean> }).effectivePermissions ?? {}
 	);
 	let canUpdate = $derived(canUpdateAuthorization(effectivePermissions));
-	let canReceive = $derived(canReceiveRenewal(effectivePermissions));
-	let hasUndoReceiptPerm = $derived(canUndoReceipt(effectivePermissions));
+	let canReceive = $derived(
+		canReceiveRenewal(effectivePermissions) && canRecordRenewalApproval(data.authorization)
+	);
 	let canManageFacs = $derived(canManageFacilities(effectivePermissions));
 
-	let isEditing = $state(false);
-	let isReceiving = $state(false);
-	let initializedForRecord = $state<string | null>(null);
-	let consumedInitialModeForId = $state<number | null>(null);
+	let isEditing = $state(
+		untrack(() => data.initialMode === 'edit' || data.initialMode === 'correct')
+	);
+	let isReceiving = $state(untrack(() => data.initialMode === 'receive'));
+	let approvalMessage = $state<string | null>(null);
+	let serverReceipt = $derived(
+		form && 'success' in form && form.success && form.action === 'receive' ? form.message : null
+	);
+
+	let correctionForm = $derived(
+		(
+			form as {
+				correctForm?: {
+					data?: {
+						auth_number?: string | null;
+						member_id?: string | null;
+						notes?: string | null;
+						confirm_correction?: boolean;
+					};
+					errors?: CorrectionErrors;
+				};
+			} | null
+		)?.correctForm
+	);
+	function correctionValues() {
+		const submitted = correctionForm?.data;
+		return submitted ?? data.authorization;
+	}
+	let initializedForRecord = $state(
+		untrack(() => `${data.authorization.id}:${data.authorization.updated_at}`)
+	);
+	let consumedInitialModeForId = $state(untrack(() => data.authorization.id));
 
 	// Restricted historical correction form state
-	let corrAuthNumber = $state('');
-	let corrMemberId = $state('');
-	let corrNotes = $state('');
-	let corrConfirm = $state(false);
+	let corrAuthNumber = $state(untrack(() => correctionValues().auth_number ?? ''));
+	let corrMemberId = $state(untrack(() => correctionValues().member_id ?? ''));
+	let corrNotes = $state(untrack(() => correctionValues().notes ?? ''));
+	let corrConfirm = $state(untrack(() => correctionForm?.data?.confirm_correction ?? false));
 	let corrSubmitting = $state(false);
-	let corrErrors = $state<{
-		auth_number?: string[];
-		member_id?: string[];
-		notes?: string[];
-		confirm_correction?: string[];
-	}>({});
-	let corrFormError = $state<string | null>(null);
+	let corrErrors = $state<CorrectionErrors>(untrack(() => correctionForm?.errors ?? {}));
+	let corrFormError = $state<string | null>(
+		untrack(() => (correctionForm ? ((form as { error?: string })?.error ?? null) : null))
+	);
 
 	let actionError = $state<string | null>(null);
 	let actionConflict = $state(false);
@@ -92,39 +127,57 @@
 					(data.initialMode === 'correct' && auth.is_closed))
 			) {
 				isEditing = true;
-			} else if (
-				canReceive &&
-				data.initialMode === 'receive' &&
-				!auth.is_closed &&
-				auth.renewal_received_at === null &&
-				auth.patient_is_active &&
-				auth.auth_number !== null &&
-				auth.qty !== null &&
-				auth.start_date !== null &&
-				auth.end_date !== null &&
-				auth.renew_on !== null
-			) {
+			} else if (canReceive && data.initialMode === 'receive') {
 				isReceiving = true;
 			}
 		}
 	});
 
-	let editInitialValues = $derived({
-		facility_id: String(data.authorization.facility_id),
-		insurance_id: String(data.authorization.insurance_id),
-		auth_number: data.authorization.auth_number ?? '',
-		member_id: data.authorization.member_id ?? '',
-		qty: data.authorization.qty !== null ? String(data.authorization.qty) : '',
-		start_date: data.authorization.start_date ?? '',
-		end_date: data.authorization.end_date ?? '',
-		renew_on: data.authorization.renew_on ?? '',
-		request_method: data.authorization.request_method ?? ('' as const),
-		notes: data.authorization.notes ?? ''
-	});
-
-	let serverEditErrors = $derived(
-		((form as { editForm?: { errors?: AuthorizationFormErrors } } | null)?.editForm?.errors ??
-			{}) as AuthorizationFormErrors
+	let serverEditForm = $derived(
+		(
+			form as {
+				editForm?: {
+					data?: ReceiveRenewalValues;
+					errors?: AuthorizationFormErrors;
+				};
+			} | null
+		)?.editForm
+	);
+	let serverReceiveValues = $derived(
+		(form as { receiveForm?: { data?: ReceiveRenewalValues } } | null)?.receiveForm?.data
+	);
+	let serverEditError = $derived(
+		serverEditForm && typeof (form as { error?: string } | null)?.error === 'string'
+			? (form as { error: string }).error
+			: null
+	);
+	let editInitialValues = $derived<AuthorizationFormValues>(
+		serverEditForm?.data
+			? {
+					facility_id: String(serverEditForm.data.facility_id ?? ''),
+					insurance_id: String(serverEditForm.data.insurance_id ?? ''),
+					auth_number: String(serverEditForm.data.auth_number ?? ''),
+					member_id: String(serverEditForm.data.member_id ?? ''),
+					qty: String(serverEditForm.data.qty ?? ''),
+					start_date: String(serverEditForm.data.start_date ?? ''),
+					end_date: String(serverEditForm.data.end_date ?? ''),
+					renew_on: String(serverEditForm.data.renew_on ?? ''),
+					request_method: (serverEditForm.data.request_method ??
+						'') as AuthorizationFormValues['request_method'],
+					notes: String(serverEditForm.data.notes ?? '')
+				}
+			: {
+					facility_id: String(data.authorization.facility_id),
+					insurance_id: String(data.authorization.insurance_id),
+					auth_number: data.authorization.auth_number ?? '',
+					member_id: data.authorization.member_id ?? '',
+					qty: data.authorization.qty !== null ? String(data.authorization.qty) : '',
+					start_date: data.authorization.start_date ?? '',
+					end_date: data.authorization.end_date ?? '',
+					renew_on: data.authorization.renew_on ?? '',
+					request_method: data.authorization.request_method ?? ('' as const),
+					notes: data.authorization.notes ?? ''
+				}
 	);
 
 	let serverReceiveErrors = $derived(
@@ -150,44 +203,17 @@
 			: 'Back to Authorizations'
 	);
 
-	let successorItem = $derived(
-		data.authorization.successor_id !== null
-			? (data.history.find((item) => item.id === data.authorization.successor_id) ?? null)
-			: null
-	);
-
-	let successorHref = $derived(
-		data.authorization.successor_id !== null
-			? `/authorizations/${data.authorization.successor_id}${data.returnTo && data.returnTo !== '/authorizations' ? `?returnTo=${encodeURIComponent(data.returnTo)}` : ''}`
-			: null
-	);
-
-	let undoReceiptBlockedReason = $derived.by(() => {
-		const auth = data.authorization;
-		if (
-			!hasUndoReceiptPerm ||
-			!auth.is_closed ||
-			auth.renewal_received_at === null ||
-			auth.successor_id === null
-		) {
-			return null;
-		}
-		if (!auth.successor_has_activity && !auth.successor_is_closed) {
-			return null;
-		}
-		if (successorItem?.renewal_received_at) {
-			return 'Undo receipt is unavailable because the successor approval already has a later renewal receipt. Reverse the later renewal receipt on the successor first.';
-		}
-		if (successorItem?.renewal_requested_at) {
-			return 'Undo receipt is unavailable because a renewal request has been recorded on the successor approval. Undo the successor renewal request first.';
-		}
-		if (auth.successor_is_closed) {
-			return 'Undo receipt is unavailable because the successor approval is closed. Reopen the closed successor first.';
-		}
-		return 'Undo receipt is unavailable because the successor approval has later renewal activity. Reverse the later renewal activity on the successor first.';
-	});
+	function formAction(
+		action: 'receive' | 'update' | 'correct',
+		mode: 'receive' | 'edit' | 'correct'
+	) {
+		const params = new URLSearchParams({ mode });
+		if (data.returnTo !== '/authorizations') params.set('returnTo', data.returnTo);
+		return `?/${action}&${params.toString()}`;
+	}
 
 	function openEditOrCorrect() {
+		approvalMessage = null;
 		actionError = null;
 		actionConflict = false;
 		isReceiving = false;
@@ -201,6 +227,7 @@
 	}
 
 	function openReceiveRenewal() {
+		approvalMessage = null;
 		actionError = null;
 		actionConflict = false;
 		isEditing = false;
@@ -225,6 +252,12 @@
 		await invalidateAll();
 	}
 
+	async function handleReceiveSuccess(message: string) {
+		cancelReceive();
+		approvalMessage = message;
+		await invalidateAll();
+	}
+
 	function handleActionSuccess() {
 		actionError = null;
 		actionConflict = false;
@@ -234,7 +267,7 @@
 
 	function handleActionError(msg: string, code?: string) {
 		actionError = msg;
-		actionConflict = code === 'stale_record' || code === 'stale_successor';
+		actionConflict = code === 'stale_record' || code === 'already_received';
 	}
 
 	async function refreshRecord() {
@@ -286,10 +319,7 @@
 				<div>
 					<p class="font-semibold">Archived patient</p>
 					<p class="mt-0.5 text-xs text-amber-900">
-						This patient is archived. Historical authorizations remain visible and permitted
-						corrections, closure, or reversing mistaken transitions remain available, but reopening,
-						requesting, and receiving a replacement renewal are disabled until the patient is
-						restored in Settings.
+						Restore this patient in Settings to reopen closed authorizations or record approval.
 					</p>
 				</div>
 			</div>
@@ -302,7 +332,6 @@
 				</h1>
 				<AuthorizationStatusBadge
 					status={data.authorization.status}
-					progress={data.authorization.progress}
 					startsInFuture={data.authorization.starts_in_future}
 					startDate={data.authorization.start_date}
 				/>
@@ -321,19 +350,13 @@
 		</header>
 	</div>
 
-	{#if undoReceiptBlockedReason}
-		<div
-			class="flex flex-wrap items-center justify-between gap-3 rounded-base border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+	{#if approvalMessage || serverReceipt}
+		<p
+			class="rounded-base border border-emerald-300 bg-emerald-50 p-4 text-sm text-emerald-950"
 			role="status"
-			data-testid="undo-receipt-blocked-notice"
 		>
-			<span>{undoReceiptBlockedReason}</span>
-			{#if successorHref}
-				<a href={successorHref} class="btn preset-tonal btn-sm whitespace-nowrap">
-					Open successor approval
-				</a>
-			{/if}
-		</div>
+			{approvalMessage ?? serverReceipt}
+		</p>
 	{/if}
 
 	{#if data.optionsLoadError}
@@ -360,26 +383,27 @@
 		</div>
 	{/if}
 
-	{#if isReceiving && canReceive && !data.authorization.is_closed && data.authorization.patient_is_active}
+	{#if isReceiving && canReceive}
 		<ReceiveRenewalForm
-			predecessor={data.authorization}
+			authorization={data.authorization}
 			facilities={data.facilities}
 			insurances={data.insurances}
 			facilitiesLoadFailed={data.facilitiesLoadFailed}
 			insurancesLoadFailed={data.insurancesLoadFailed}
-			action="?/receive"
-			returnTo={data.returnTo}
+			action={formAction('receive', 'receive')}
+			initialValues={serverReceiveValues}
 			errors={serverReceiveErrors}
 			formError={serverReceiveFormError}
 			formErrorCode={serverReceiveFormCode}
 			onCancel={cancelReceive}
+			onSuccess={handleReceiveSuccess}
 		/>
 	{:else if isEditing && canUpdate && !data.authorization.is_closed}
 		<div class="space-y-3" data-testid="open-edit-section">
 			<h2 class="text-lg font-semibold text-surface-900">Edit authorization</h2>
 			<AuthorizationForm
 				mode="edit"
-				action="?/update"
+				action={formAction('update', 'edit')}
 				facilities={data.facilities}
 				insurances={data.insurances}
 				facilitiesLoadFailed={data.facilitiesLoadFailed}
@@ -402,7 +426,8 @@
 					is_active: data.authorization.patient_is_active
 				}}
 				initialValues={editInitialValues}
-				errors={serverEditErrors}
+				errors={serverEditForm?.errors}
+				formError={serverEditError}
 				onCancel={cancelEdit}
 				onSuccess={handleEditSuccess}
 			/>
@@ -415,8 +440,8 @@
 			<div>
 				<h2 class="text-lg font-semibold text-surface-900">Correct historical details</h2>
 				<p class="mt-1 text-sm text-surface-600">
-					Closed and received authorizations lock facility, insurance, dates, quantity, and
-					lifecycle state. Only authorization number, member ID, and notes can be corrected.
+					You can correct the authorization number, member ID, and notes for this closed
+					authorization.
 				</p>
 			</div>
 
@@ -431,7 +456,7 @@
 
 			<form
 				method="POST"
-				action="?/correct"
+				action={formAction('correct', 'correct')}
 				novalidate
 				use:enhance={({ cancel }) => {
 					if (corrSubmitting) {
@@ -450,16 +475,7 @@
 							await invalidateAll();
 						} else if (result.type === 'failure') {
 							const dataObj = result.data as Record<string, unknown> | undefined;
-							const sf = dataObj?.correctForm as
-								| {
-										errors?: {
-											auth_number?: string[];
-											member_id?: string[];
-											notes?: string[];
-											confirm_correction?: string[];
-										};
-								  }
-								| undefined;
+							const sf = dataObj?.correctForm as { errors?: CorrectionErrors } | undefined;
 							corrErrors = sf?.errors ?? {};
 							const msg =
 								typeof dataObj?.error === 'string'
@@ -490,11 +506,6 @@
 							class="input text-sm"
 							aria-invalid={corrErrors.auth_number?.[0] ? 'true' : undefined}
 						/>
-						{#if data.authorization.renewal_received_at}
-							<span class="text-xs text-surface-500">
-								Cannot be cleared on a received authorization.
-							</span>
-						{/if}
 						{#if corrErrors.auth_number?.[0]}
 							<span class="text-xs text-error-600" role="alert">{corrErrors.auth_number[0]}</span>
 						{/if}
@@ -582,7 +593,7 @@
 					Authorization number
 				</dt>
 				<dd class="mt-1 font-mono text-sm font-semibold break-all text-surface-900">
-					{data.authorization.auth_number ?? 'Pending approval (not set)'}
+					{data.authorization.auth_number ?? 'Authorization number not set'}
 				</dd>
 			</div>
 

@@ -70,10 +70,11 @@ async function createSyntheticFacility(dbAdmin: SupabaseClient<Database>, tracke
 }
 
 async function cleanupTracked(dbAdmin: SupabaseClient<Database>, tracker: CleanupTracker) {
-	// Delete authorizations in reverse creation order so successors are removed before predecessors
-	// under authorizations_previous_same_patient (ON DELETE RESTRICT).
-	for (const id of [...tracker.authorizationIds].reverse()) {
-		const { error } = await dbAdmin.from('authorizations').delete().eq('id', id);
+	if (tracker.authorizationIds.length > 0) {
+		const { error } = await dbAdmin
+			.from('authorizations')
+			.delete()
+			.in('id', tracker.authorizationIds);
 		if (error) throw error;
 	}
 
@@ -298,14 +299,13 @@ test('RLS hides authorization rows from readerDb while a service-created row exi
 	}
 });
 
-test('authorizations database constraints enforce pending minimums, ranges, receipts, and renewal lineage', async ({
+test('authorization constraints permit blank fields and require paired dates, positive quantities, and ordered receipt timestamps', async ({
 	dbAdmin
 }) => {
 	const tracker = createCleanupTracker();
 
 	try {
 		const patientA = await createSyntheticPatient(dbAdmin, tracker, 'A');
-		const patientB = await createSyntheticPatient(dbAdmin, tracker, 'B');
 		const insurance = await createSyntheticInsurance(dbAdmin, tracker);
 		const facility = await createSyntheticFacility(dbAdmin, tracker);
 
@@ -320,9 +320,9 @@ test('authorizations database constraints enforce pending minimums, ranges, rece
 			.select('id, is_closed, deleted_at, qty, start_date, end_date, renew_on')
 			.single();
 		expect(pending.error).toBeNull();
-		const predecessor = pending.data!;
-		tracker.authorizationIds.push(predecessor.id);
-		expect(predecessor).toMatchObject({
+		const incomplete = pending.data!;
+		tracker.authorizationIds.push(incomplete.id);
+		expect(incomplete).toMatchObject({
 			is_closed: false,
 			deleted_at: null,
 			qty: null,
@@ -373,98 +373,39 @@ test('authorizations database constraints enforce pending minimums, ranges, rece
 		expect(reversedDates.error?.code).toBe('23514');
 		expect(reversedDates.error?.message).toContain('authorizations_dates_valid');
 
-		// 5. Receipt without renewal_requested_at or without is_closed fails
+		const receiptAt = '2026-03-22T12:00:00Z';
 		const receiptBase = {
 			patient_id: patientA.id,
 			facility_id: facility.id,
 			insurance_id: insurance.id,
-			auth_number: 'AUTH-1001',
-			qty: 12,
-			start_date: '2026-03-01',
-			end_date: '2026-03-31',
-			renew_on: '2026-03-20',
-			renewal_received_at: '2026-03-22T12:00:00Z'
+			renewal_received_at: receiptAt
 		};
-
-		const receiptWithoutRequestedAt = await dbAdmin.from('authorizations').insert({
-			...receiptBase,
-			renewal_requested_at: null,
-			is_closed: true
-		});
-		expect(receiptWithoutRequestedAt.error?.code).toBe('23514');
-		expect(receiptWithoutRequestedAt.error?.message).toContain('authorizations_receipt_valid');
-
-		const receiptWithoutClosed = await dbAdmin.from('authorizations').insert({
-			...receiptBase,
-			renewal_requested_at: '2026-03-20T12:00:00Z',
-			is_closed: false
-		});
-		expect(receiptWithoutClosed.error?.code).toBe('23514');
-		expect(receiptWithoutClosed.error?.message).toContain('authorizations_receipt_valid');
-
-		const validReceipt = await dbAdmin
-			.from('authorizations')
-			.insert({
+		for (const requestAt of [null, '2026-03-23T12:00:00Z']) {
+			const invalidReceipt = await dbAdmin.from('authorizations').insert({
 				...receiptBase,
-				renewal_requested_at: '2026-03-20T12:00:00Z',
-				is_closed: true
-			})
-			.select('id')
-			.single();
-		expect(validReceipt.error).toBeNull();
-		tracker.authorizationIds.push(validReceipt.data!.id);
+				renewal_requested_at: requestAt
+			});
+			expect(invalidReceipt.error?.code).toBe('23514');
+			expect(invalidReceipt.error?.message).toContain('authorizations_receipt_valid');
+		}
 
-		// 6. Cross-patient renewed_from_id fails
-		const crossPatientRenewal = await dbAdmin.from('authorizations').insert({
-			patient_id: patientB.id,
-			facility_id: facility.id,
-			insurance_id: insurance.id,
-			renewed_from_id: predecessor.id
-		});
-		expect(crossPatientRenewal.error?.code).toBe('23503');
-		expect(crossPatientRenewal.error?.message).toContain('authorizations_previous_same_patient');
-
-		// 7. Second live successor for same predecessor fails, succeeds after soft-deleting the first
-		const firstSuccessor = await dbAdmin
-			.from('authorizations')
-			.insert({
-				patient_id: patientA.id,
-				facility_id: facility.id,
-				insurance_id: insurance.id,
-				renewed_from_id: predecessor.id
-			})
-			.select('id')
-			.single();
-		expect(firstSuccessor.error).toBeNull();
-		tracker.authorizationIds.push(firstSuccessor.data!.id);
-
-		const duplicateLiveSuccessor = await dbAdmin.from('authorizations').insert({
-			patient_id: patientA.id,
-			facility_id: facility.id,
-			insurance_id: insurance.id,
-			renewed_from_id: predecessor.id
-		});
-		expect(duplicateLiveSuccessor.error?.code).toBe('23505');
-		expect(duplicateLiveSuccessor.error?.message).toContain('authorizations_one_successor');
-
-		const softDeleteFirst = await dbAdmin
-			.from('authorizations')
-			.update({ deleted_at: new Date().toISOString() })
-			.eq('id', firstSuccessor.data!.id);
-		expect(softDeleteFirst.error).toBeNull();
-
-		const secondSuccessor = await dbAdmin
-			.from('authorizations')
-			.insert({
-				patient_id: patientA.id,
-				facility_id: facility.id,
-				insurance_id: insurance.id,
-				renewed_from_id: predecessor.id
-			})
-			.select('id')
-			.single();
-		expect(secondSuccessor.error).toBeNull();
-		tracker.authorizationIds.push(secondSuccessor.data!.id);
+		for (const isClosed of [false, true]) {
+			const receipt = await dbAdmin
+				.from('authorizations')
+				.insert({ ...receiptBase, renewal_requested_at: receiptAt, is_closed: isClosed })
+				.select('id, is_closed, auth_number, qty, start_date, end_date, renew_on')
+				.single();
+			expect(receipt.error).toBeNull();
+			tracker.authorizationIds.push(receipt.data!.id);
+			expect(receipt.data).toMatchObject({
+				is_closed: isClosed,
+				auth_number: null,
+				qty: null,
+				start_date: null,
+				end_date: null,
+				renew_on: null
+			});
+		}
 	} finally {
 		await cleanupTracked(dbAdmin, tracker);
 	}

@@ -35,16 +35,16 @@ const cardAuth: AuthorizationListItem = {
 	is_closed: false,
 	renewal_requested_at: '2026-12-11T10:00:00Z',
 	renewal_received_at: null,
-	renewed_from_id: null,
+
 	updated_at: '2026-12-16T10:00:00.123456+00:00',
-	status: 'renewal_due',
+	status: 'active',
 	progress: 'requested',
 	starts_in_future: false,
 	is_overdue: true
 };
 
 describe('AuthorizationCard.svelte', () => {
-	it('omits Member ID, displays single prioritized badge, red overdue renew date, and Skeleton kebab menu', async () => {
+	it('omits Member ID, displays single authorization badge, red overdue renew date, and Skeleton kebab menu', async () => {
 		const { container } = render(AuthorizationCard, {
 			authorization: cardAuth,
 			effectivePermissions: {
@@ -69,8 +69,8 @@ describe('AuthorizationCard.svelte', () => {
 		await expect.element(page.getByText('UHC-7712')).not.toBeInTheDocument();
 
 		const badge = page.getByTestId('authorization-status-badge');
-		await expect.element(badge).toHaveTextContent('Requested');
-		await expect.element(page.getByText('Renewal due', { exact: true })).not.toBeInTheDocument();
+		await expect.element(badge).toHaveTextContent('Active');
+		await expect.element(page.getByText('Requested', { exact: true })).not.toBeInTheDocument();
 		await expect.element(page.getByText('Overdue', { exact: true })).not.toBeInTheDocument();
 		await expect.element(page.getByTestId('renewal-progress-badge')).not.toBeInTheDocument();
 		expect(container.querySelector('dd.text-red-700')?.textContent?.trim()).toBe('12/10/2026');
@@ -90,6 +90,23 @@ describe('AuthorizationCard.svelte', () => {
 		await expect
 			.element(page.getByRole('button', { name: /^Copy auth number/ }))
 			.not.toBeInTheDocument();
+	});
+
+	it('keeps a renewed authorization active without overdue emphasis', async () => {
+		const { container } = render(AuthorizationCard, {
+			authorization: {
+				...cardAuth,
+				progress: 'received',
+				renewal_received_at: '2026-12-12T10:00:00Z',
+				is_overdue: false
+			}
+		});
+
+		await expect
+			.element(page.getByTestId('authorization-status-badge'))
+			.toHaveTextContent('Active');
+		await expect.element(page.getByText('12/10/2026')).not.toHaveClass('text-red-700');
+		expect(container.querySelector('dd.text-red-700')).toBeNull();
 	});
 
 	it('renders future-start secondary text beneath the single badge', async () => {

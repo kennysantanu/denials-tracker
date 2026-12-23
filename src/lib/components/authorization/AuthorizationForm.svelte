@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { untrack } from 'svelte';
 	import { REQUEST_METHODS, type FacilityRow, type RequestMethod } from '$lib/authorization/types';
 	import type { PatientOption } from '$lib/server/db/patients';
 	import { toastError, toastSuccess } from '$lib/toast';
@@ -107,16 +108,18 @@
 		date_of_birth: ''
 	});
 
-	let facilityId = $state('');
-	let insuranceId = $state('');
-	let authNumber = $state('');
-	let memberId = $state('');
-	let qty = $state('');
-	let startDate = $state('');
-	let endDate = $state('');
-	let renewOn = $state('');
-	let requestMethod = $state<RequestMethod | ''>('');
-	let notes = $state('');
+	let facilityId = $state(untrack(() => initialValues?.facility_id ?? ''));
+	let insuranceId = $state(untrack(() => initialValues?.insurance_id ?? ''));
+	let authNumber = $state(untrack(() => initialValues?.auth_number ?? ''));
+	let memberId = $state(untrack(() => initialValues?.member_id ?? ''));
+	let qty = $state(untrack(() => initialValues?.qty ?? ''));
+	let startDate = $state(untrack(() => initialValues?.start_date ?? ''));
+	let endDate = $state(untrack(() => initialValues?.end_date ?? ''));
+	let renewOn = $state(untrack(() => initialValues?.renew_on ?? ''));
+	let requestMethod = $state<RequestMethod | ''>(
+		untrack(() => initialValues?.request_method ?? '')
+	);
+	let notes = $state(untrack(() => initialValues?.notes ?? ''));
 
 	let submitting = $state(false);
 	let localErrors = $state<AuthorizationFormErrors>({});
@@ -263,9 +266,8 @@
 	<div
 		class="rounded-base border border-surface-200 bg-surface-50 px-4 py-3 text-xs text-surface-600"
 	>
-		Only <strong>Patient</strong>, <strong>Facility</strong>, and <strong>Insurance</strong> are
-		required to save. Records without an authorization number or start/end dates are tracked as
-		<strong>Pending approval</strong>.
+		Only <strong>Patient</strong>, <strong>Facility</strong>, and <strong>Insurance</strong> are required
+		to save. Enter both validity dates together, or leave both blank.
 	</div>
 
 	{#if activeFormError}
@@ -420,13 +422,11 @@
 					name="auth_number"
 					type="text"
 					bind:value={authNumber}
-					placeholder="Leave blank if pending approval"
+					placeholder="Leave blank if unavailable"
 					class="input text-sm"
 					aria-invalid={mergedErrors.auth_number?.[0] ? 'true' : undefined}
 				/>
-				<span class="text-xs text-surface-500">
-					Preserves leading zeros and punctuation. Leave blank while pending payer approval.
-				</span>
+				<span class="text-xs text-surface-500"> Preserves leading zeros and punctuation. </span>
 				{#if mergedErrors.auth_number?.[0]}
 					<span class="text-xs text-error-600">{mergedErrors.auth_number[0]}</span>
 				{/if}

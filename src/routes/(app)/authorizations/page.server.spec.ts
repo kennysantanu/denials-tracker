@@ -187,6 +187,14 @@ describe('/authorizations load', () => {
 		expect(mockListAuthorizations).not.toHaveBeenCalled();
 	});
 
+	it.each(['pending_approval', 'renewal_due', 'expiring_soon'])(
+		'returns 400 for the removed status filter %s',
+		async (status) => {
+			await expect(load(makeEvent(`status=${status}`))).rejects.toMatchObject({ status: 400 });
+			expect(mockListAuthorizations).not.toHaveBeenCalled();
+		}
+	);
+
 	it('applies saved landing view only on bare URLs and ignores it for explicit URLs', async () => {
 		const personalView: AuthorizationsDefaultView = {
 			version: 1,

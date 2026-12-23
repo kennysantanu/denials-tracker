@@ -5,7 +5,7 @@ import '../../../routes/layout.css';
 import DialysisAuthBlock from './DialysisAuthBlock.svelte';
 
 describe('DialysisAuthBlock.svelte', () => {
-	it('renders Name, Facility, Insurance, and Start/End/Units/Auth# columns preserving leading zeros and multiple rows', async () => {
+	it('renders Name, Facility, Insurance, and Start/End/Units/Auth#/Renewal status columns preserving leading zeros and multiple rows', async () => {
 		render(DialysisAuthBlock, {
 			block: {
 				key: 'overdue:10:1:2',
@@ -21,14 +21,16 @@ describe('DialysisAuthBlock.svelte', () => {
 						startDate: '2026-10-01',
 						endDate: '2026-11-30',
 						units: 36,
-						authNumber: '000012345'
+						authNumber: '000012345',
+						renewalStatus: 'renewed'
 					},
 					{
 						id: 102,
-						startDate: '2026-11-01',
-						endDate: '2026-12-31',
+						startDate: null,
+						endDate: null,
 						units: null,
-						authNumber: '00-AUTH-99'
+						authNumber: null,
+						renewalStatus: 'not_requested'
 					}
 				]
 			}
@@ -50,7 +52,16 @@ describe('DialysisAuthBlock.svelte', () => {
 		await expect.element(page.getByText('10/01/2026')).toBeVisible();
 		await expect.element(page.getByText('11/30/2026')).toBeVisible();
 		await expect.element(page.getByText('000012345')).toBeVisible();
-		await expect.element(page.getByText('00-AUTH-99')).toBeVisible();
+		await expect.element(page.getByRole('columnheader', { name: 'Renewal status' })).toBeVisible();
+		await expect.element(page.getByText('Renewed', { exact: true })).toBeVisible();
+		const incompleteRow = page.getByRole('row', { name: /Not requested/ });
+		await expect.element(incompleteRow).toHaveTextContent('Not requested');
+		await expect.element(incompleteRow).toBeVisible();
+		expect(
+			Array.from(incompleteRow.element().querySelectorAll('td')).map((cell) =>
+				cell.textContent?.trim()
+			)
+		).toEqual(['—', '—', '—', '—', 'Not requested']);
 
 		// Excluded fields must not appear
 		await expect.element(page.getByText(/Member ID/i)).not.toBeInTheDocument();

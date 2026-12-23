@@ -9,7 +9,7 @@ import {
 	mapAuthorizationRpcError,
 	printRenewals,
 	receiveAuthorizationRenewal,
-	undoAuthorizationReceipt,
+	resetAuthorizationRenewalToRequested,
 	updateAuthorization
 } from './authorizations';
 
@@ -31,7 +31,7 @@ describe('authorization DB wrappers', () => {
 			db,
 			{
 				search: 'Doe, Jane',
-				status: 'pending_approval',
+				status: 'expired',
 				sort: 'patient',
 				dir: 'desc',
 				page: 2,
@@ -47,7 +47,7 @@ describe('authorization DB wrappers', () => {
 			p_facility_id: null,
 			p_insurance_id: null,
 			p_closed: 'all',
-			p_status: 'pending_approval',
+			p_status: 'expired',
 			p_progress: null,
 			p_renew_from: null,
 			p_renew_before: null,
@@ -79,23 +79,37 @@ describe('authorization DB wrappers', () => {
 			p_today: '2026-12-16'
 		});
 
-		const renewalsDb = makeDb({ data: { rows: [], total: 0 }, error: null });
-		await listRenewals(
+		const renewalPage = {
+			datedRows: [{ id: 1 }],
+			datedTotal: 75,
+			noRenewalDateRows: [{ id: 2, renew_on: null }],
+			noRenewalDateTotal: 100
+		};
+		const renewalsDb = makeDb({ data: renewalPage, error: null });
+		const renewalRes = await listRenewals(
 			renewalsDb,
-			{ monthStart: '2026-12-01', nextMonthStart: '2027-01-01', includeEarlier: false },
+			{
+				monthStart: '2026-12-01',
+				nextMonthStart: '2027-01-01',
+				includeEarlier: false,
+				renewalStatus: 'renewed',
+				page: 2,
+				noDatePage: 3
+			},
 			'2026-12-16'
 		);
+		expect(renewalRes).toEqual({ data: renewalPage, error: null });
 		expect(renewalsDb.rpc).toHaveBeenCalledWith('list_authorization_renewals', {
 			p_month_start: '2026-12-01',
 			p_next_month_start: '2027-01-01',
 			p_facility_id: null,
 			p_insurance_id: null,
-			p_progress: null,
-			p_status: null,
+			p_renewal_status: 'renewed',
 			p_today: '2026-12-16',
 			p_include_earlier: false,
 			p_limit: 25,
-			p_offset: 0
+			p_offset: 25,
+			p_no_date_offset: 50
 		});
 
 		const printDb = makeDb({ data: { rows: [], count: 0 }, error: null });
@@ -115,8 +129,7 @@ describe('authorization DB wrappers', () => {
 			p_next_month_start: '2027-01-01',
 			p_facility_id: 5,
 			p_insurance_id: null,
-			p_progress: null,
-			p_status: null,
+			p_renewal_status: null,
 			p_today: '2026-12-16',
 			p_include_earlier: true
 		});
@@ -186,29 +199,29 @@ describe('authorization DB wrappers', () => {
 
 		await updateAuthorization(
 			db,
-			{ id: 101, expectedUpdatedAt: token, fields: { facility_id: 1, insurance_id: 2 } },
+			{ id: 101, expectedUpdatedAt: token, fields: { auth_number: null, renew_on: null } },
 			AUDIT_CTX
 		);
+		expect(db.rpc).toHaveBeenLastCalledWith('update_authorization', {
+			p_id: 101,
+			p_expected_updated_at: token,
+			p_fields: { auth_number: null, renew_on: null },
+			p_ip_address: '203.0.113.5',
+			p_user_agent: 'ClinicBrowser/1.0'
+		});
 		await receiveAuthorizationRenewal(
 			db,
 			{ id: 101, expectedUpdatedAt: token, fields: { facility_id: 1, insurance_id: 2 } },
 			AUDIT_CTX
 		);
-		await undoAuthorizationReceipt(
+		await resetAuthorizationRenewalToRequested(
 			db,
-			{
-				id: 101,
-				expectedUpdatedAt: token,
-				successorId: 102,
-				successorExpectedUpdatedAt: '2026-12-16T21:42:00.654321+00:00'
-			},
+			{ id: 101, expectedUpdatedAt: token },
 			AUDIT_CTX
 		);
-		expect(db.rpc).toHaveBeenLastCalledWith('undo_authorization_receipt', {
+		expect(db.rpc).toHaveBeenLastCalledWith('reset_authorization_renewal_to_requested', {
 			p_id: 101,
 			p_expected_updated_at: token,
-			p_successor_id: 102,
-			p_successor_expected_updated_at: '2026-12-16T21:42:00.654321+00:00',
 			p_ip_address: '203.0.113.5',
 			p_user_agent: 'ClinicBrowser/1.0'
 		});
@@ -235,7 +248,7 @@ describe('mapAuthorizationRpcError', () => {
 			mapAuthorizationRpcError(
 				pgError(
 					'22023',
-					'Authorization number cannot be cleared on a received authorization',
+					'Authorization number must be 150 characters or fewer',
 					'auth_number',
 					'validation_error'
 				)
@@ -244,7 +257,7 @@ describe('mapAuthorizationRpcError', () => {
 			status: 400,
 			code: 'validation_error',
 			field: 'auth_number',
-			message: 'Authorization number cannot be cleared on a received authorization'
+			message: 'Authorization number must be 150 characters or fewer'
 		});
 		expect(mapAuthorizationRpcError(pgError('P0002', 'Missing', 'id', 'not_found'))).toMatchObject({
 			status: 404,
@@ -256,9 +269,17 @@ describe('mapAuthorizationRpcError', () => {
 			status: 409,
 			code: 'stale_record'
 		});
-		expect(mapAuthorizationRpcError(pgError('23505', 'duplicate key', '', ''))).toMatchObject({
+		expect(
+			mapAuthorizationRpcError(pgError('P0001', '', 'renewal_receipt_exists', 'conflict'))
+		).toMatchObject({
 			status: 409,
-			code: 'duplicate_successor'
+			code: 'renewal_receipt_exists',
+			message: 'Use Reset to Requested before deleting this authorization.'
+		});
+
+		expect(mapAuthorizationRpcError(pgError('23505', 'duplicate key', '', ''))).toMatchObject({
+			status: 500,
+			code: 'database_error'
 		});
 		expect(
 			mapAuthorizationRpcError(

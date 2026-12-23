@@ -2,7 +2,12 @@ import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { message, setError, superValidate } from 'sveltekit-superforms';
 import { zod4 as zod } from 'sveltekit-superforms/adapters';
 import { sanitizeReturnTo } from '$lib/authorization/filters';
-import type { AuthorizationMutationFields, PatientSelection } from '$lib/authorization/types';
+import { canMarkRenewalRequested, canRecordRenewalApproval } from '$lib/authorization/permissions';
+import type {
+	AuthorizationDetailItem,
+	AuthorizationMutationFields,
+	PatientSelection
+} from '$lib/authorization/types';
 import {
 	correctAuthorizationSchema,
 	createAuthorizationSchema,
@@ -11,7 +16,7 @@ import {
 	receiveRenewalSchema,
 	requestRenewalSchema,
 	setAuthorizationClosedSchema,
-	undoReceiptSchema,
+	resetToRequestedSchema,
 	undoRequestSchema,
 	updateAuthorizationSchema
 } from '$lib/schemas/authorization';
@@ -29,13 +34,15 @@ import {
 	createAuthorization,
 	deleteAuthorization,
 	getAuthorization,
+	mapAuthorizationConflict,
 	mapAuthorizationRpcError,
 	receiveAuthorizationRenewal,
 	requestAuthorizationRenewal,
 	setAuthorizationClosed,
-	undoAuthorizationReceipt,
+	resetAuthorizationRenewalToRequested,
 	undoAuthorizationRequest,
-	updateAuthorization
+	updateAuthorization,
+	type AuthorizationMappedError
 } from '$lib/server/db/authorizations';
 import { searchPatientOptions } from '$lib/server/db/patients';
 
@@ -174,7 +181,32 @@ const UPDATE_FIELDS = new Set([
 	'notes'
 ]);
 
+const AUTHORIZATION_FORM_OPTIONS = {
+	strict: true,
+	preprocessed: [
+		'facility_id',
+		'insurance_id',
+		'qty',
+		'request_method'
+	] satisfies (keyof AuthorizationMutationFields)[]
+};
+
 const CORRECTION_FIELDS = new Set(['auth_number', 'member_id', 'notes']);
+
+async function checkAuthorizationTransition(
+	event: RequestEvent,
+	input: { id: number; expected_updated_at: string },
+	check: (row: AuthorizationDetailItem) => string | null
+): Promise<AuthorizationMappedError | null> {
+	const { data, error } = await getAuthorization(event.locals.supabase, input.id, clinicToday());
+	if (error) return mapAuthorizationRpcError(error);
+	if (!data) return { status: 404, code: 'not_found', message: 'Authorization not found.' };
+	if (data.authorization.updated_at !== input.expected_updated_at) return null;
+
+	const code = check(data.authorization);
+	if (!code) return null;
+	return mapAuthorizationConflict(code);
+}
 
 export async function handleFindPatientAction(event: RequestEvent) {
 	const user = await requireAuthorizationAccess(event, 'create');
@@ -332,8 +364,8 @@ export async function handleUpdateAuthorizationAction(event: RequestEvent, route
 	}
 
 	const form = formData.has('__superform_json')
-		? await superValidate(formData, zod(updateAuthorizationSchema))
-		: await superValidate(raw, zod(updateAuthorizationSchema));
+		? await superValidate(formData, zod(updateAuthorizationSchema), AUTHORIZATION_FORM_OPTIONS)
+		: await superValidate(raw, zod(updateAuthorizationSchema), AUTHORIZATION_FORM_OPTIONS);
 
 	if (!form.valid) {
 		return fail(400, {
@@ -351,13 +383,25 @@ export async function handleUpdateAuthorizationAction(event: RequestEvent, route
 		});
 	}
 
+	const transitionError = await checkAuthorizationTransition(event, form.data, (row) =>
+		row.is_closed ? 'invalid_transition' : null
+	);
+	if (transitionError) {
+		return fail(transitionError.status, {
+			editForm: form,
+			error: transitionError.message,
+			code: transitionError.code
+		});
+	}
+
+	const { id, expected_updated_at, ...fields } = form.data;
 	const auditContext = await resolveAuthorizationAuditContext(event, user.id);
 	const { error } = await updateAuthorization(
 		event.locals.supabase,
 		{
-			id: form.data.id,
-			expectedUpdatedAt: form.data.expected_updated_at,
-			fields: toMutationFields(form.data)
+			id,
+			expectedUpdatedAt: expected_updated_at,
+			fields
 		},
 		auditContext
 	);
@@ -394,10 +438,11 @@ export async function handleCorrectAuthorizationAction(event: RequestEvent, rout
 	};
 
 	const form = formData.has('__superform_json')
-		? await superValidate(formData, zod(correctAuthorizationSchema))
+		? await superValidate(formData, zod(correctAuthorizationSchema), { strict: true })
 		: await superValidate(
 				payload as unknown as Record<string, never>,
-				zod(correctAuthorizationSchema)
+				zod(correctAuthorizationSchema),
+				{ strict: true }
 			);
 
 	if (!form.valid) {
@@ -416,45 +461,28 @@ export async function handleCorrectAuthorizationAction(event: RequestEvent, rout
 		});
 	}
 
-	const { data: detail, error: detailError } = await getAuthorization(
-		event.locals.supabase,
-		form.data.id,
-		clinicToday()
+	const transitionError = await checkAuthorizationTransition(event, form.data, (row) =>
+		row.is_closed ? null : 'invalid_transition'
 	);
-	if (detailError) {
-		const mapped = mapAuthorizationRpcError(detailError);
-		return fail(mapped.status, {
+	if (transitionError) {
+		return fail(transitionError.status, {
 			correctForm: form,
-			error: mapped.message,
-			code: mapped.code
-		});
-	}
-	if (!detail) {
-		return fail(404, {
-			correctForm: form,
-			error: 'Authorization not found.',
-			code: 'not_found'
-		});
-	}
-	if (!detail.authorization.is_closed) {
-		return fail(409, {
-			correctForm: form,
-			error: 'Historical correction is only allowed for closed authorizations.',
-			code: 'invalid_transition'
+			error:
+				transitionError.code === 'invalid_transition'
+					? 'Historical correction is only allowed for closed authorizations.'
+					: transitionError.message,
+			code: transitionError.code
 		});
 	}
 
+	const { id, expected_updated_at, confirm_correction, ...fields } = form.data;
 	const auditContext = await resolveAuthorizationAuditContext(event, user.id);
 	const { error } = await correctAuthorization(
 		event.locals.supabase,
 		{
-			id: form.data.id,
-			expectedUpdatedAt: form.data.expected_updated_at,
-			fields: {
-				auth_number: form.data.auth_number,
-				member_id: form.data.member_id,
-				notes: form.data.notes
-			}
+			id,
+			expectedUpdatedAt: expected_updated_at,
+			fields
 		},
 		auditContext
 	);
@@ -598,6 +626,16 @@ export async function handleRequestRenewalAction(event: RequestEvent, routeAuthI
 		});
 	}
 
+	const transitionError = await checkAuthorizationTransition(event, parsed.data, (row) =>
+		canMarkRenewalRequested(row) ? null : 'invalid_transition'
+	);
+	if (transitionError) {
+		return fail(transitionError.status, {
+			error: transitionError.message,
+			code: transitionError.code
+		});
+	}
+
 	const auditContext = await resolveAuthorizationAuditContext(event, user.id);
 	const { error } = await requestAuthorizationRenewal(
 		event.locals.supabase,
@@ -670,25 +708,19 @@ export async function handleUndoRequestAction(event: RequestEvent, routeAuthId?:
 	};
 }
 
-export async function handleReceiveRenewalAction(
-	event: RequestEvent,
-	options: { routeAuthId?: number; redirectOnSuccess?: boolean } = {}
-) {
+export async function handleReceiveRenewalAction(event: RequestEvent, routeAuthId?: number) {
 	const formData = await event.request.formData();
 	const raw = formDataToRecord(formData);
-	const rawReturnTo = typeof raw.return_to === 'string' ? raw.return_to : undefined;
-	delete raw.return_to;
-
-	const resolvedId = options.routeAuthId ?? parsePositiveId(raw.id);
+	const resolvedId = routeAuthId ?? parsePositiveId(raw.id);
 	const user = await requireAuthorizationAccess(event, 'receive', resolvedId);
 
-	if (options.routeAuthId !== undefined && !('id' in raw)) {
-		raw.id = String(options.routeAuthId);
+	if (routeAuthId !== undefined && !('id' in raw)) {
+		raw.id = String(routeAuthId);
 	}
 
 	const form = formData.has('__superform_json')
-		? await superValidate(formData, zod(receiveRenewalSchema))
-		: await superValidate(raw, zod(receiveRenewalSchema));
+		? await superValidate(formData, zod(receiveRenewalSchema), AUTHORIZATION_FORM_OPTIONS)
+		: await superValidate(raw, zod(receiveRenewalSchema), AUTHORIZATION_FORM_OPTIONS);
 
 	if (!form.valid) {
 		return fail(400, {
@@ -698,7 +730,7 @@ export async function handleReceiveRenewalAction(
 		});
 	}
 
-	if (options.routeAuthId !== undefined && form.data.id !== options.routeAuthId) {
+	if (routeAuthId !== undefined && form.data.id !== routeAuthId) {
 		return fail(400, {
 			receiveForm: form,
 			error: 'Authorization ID mismatch.',
@@ -706,8 +738,22 @@ export async function handleReceiveRenewalAction(
 		});
 	}
 
+	const transitionError = await checkAuthorizationTransition(event, form.data, (row) => {
+		if (canRecordRenewalApproval(row)) return null;
+		if (row.renewal_received_at !== null) return 'already_received';
+		if (row.is_closed) return 'invalid_transition';
+		return 'archived_patient';
+	});
+	if (transitionError) {
+		return fail(transitionError.status, {
+			receiveForm: form,
+			error: transitionError.message,
+			code: transitionError.code
+		});
+	}
+
 	const auditContext = await resolveAuthorizationAuditContext(event, user.id);
-	const { data: successorId, error } = await receiveAuthorizationRenewal(
+	const { data: newAuthorizationId, error } = await receiveAuthorizationRenewal(
 		event.locals.supabase,
 		{
 			id: form.data.id,
@@ -717,7 +763,7 @@ export async function handleReceiveRenewalAction(
 		auditContext
 	);
 
-	if (error || !successorId) {
+	if (error || !newAuthorizationId) {
 		const mapped = error
 			? mapAuthorizationRpcError(error)
 			: {
@@ -737,55 +783,42 @@ export async function handleReceiveRenewalAction(
 		});
 	}
 
-	if (options.redirectOnSuccess) {
-		const safeReturnTo = sanitizeReturnTo(rawReturnTo);
-		const target =
-			safeReturnTo !== '/authorizations'
-				? `/authorizations/${successorId}?returnTo=${encodeURIComponent(safeReturnTo)}`
-				: `/authorizations/${successorId}`;
-		redirect(303, target);
-	}
-
 	return {
 		receiveForm: form,
 		success: true,
 		action: 'receive' as const,
-		predecessorId: form.data.id,
-		successorId,
-		successorAuthNumber: form.data.auth_number,
-		message: 'Renewal received and new authorization created.'
+		authorizationId: form.data.id,
+		newAuthorizationId,
+		message: 'Approval recorded and new authorization created.'
 	};
 }
 
-export async function handleUndoReceiptAction(event: RequestEvent, routeAuthId?: number) {
+export async function handleResetToRequestedAction(event: RequestEvent, routeAuthId?: number) {
 	const formData = await event.request.formData();
 	const raw = formDataToRecord(formData);
 	const resolvedId = routeAuthId ?? parsePositiveId(raw.id);
 
-	const user = await requireAuthorizationAccess(event, 'undoReceipt', resolvedId);
+	const user = await requireAuthorizationAccess(event, 'resetToRequested', resolvedId);
 
-	const parsed = undoReceiptSchema.safeParse({
+	const parsed = resetToRequestedSchema.safeParse({
 		...raw,
-		id: routeAuthId ?? raw.id,
-		confirm_undo: parseCheckboxBoolean(raw.confirm_undo)
+		id: routeAuthId ?? raw.id
 	});
 
 	if (!parsed.success) {
 		const issue = parsed.error.issues[0];
 		return fail(400, {
-			error: issue?.message ?? 'Invalid undo receipt request.',
+			error: issue?.message ?? 'Invalid renewal reset request.',
 			code: 'validation_error'
 		});
 	}
 
 	const auditContext = await resolveAuthorizationAuditContext(event, user.id);
-	const { error } = await undoAuthorizationReceipt(
+	const { error } = await resetAuthorizationRenewalToRequested(
 		event.locals.supabase,
 		{
 			id: parsed.data.id,
-			expectedUpdatedAt: parsed.data.expected_updated_at,
-			successorId: parsed.data.successor_id,
-			successorExpectedUpdatedAt: parsed.data.successor_expected_updated_at
+			expectedUpdatedAt: parsed.data.expected_updated_at
 		},
 		auditContext
 	);
@@ -800,9 +833,8 @@ export async function handleUndoReceiptAction(event: RequestEvent, routeAuthId?:
 
 	return {
 		success: true,
-		action: 'undoReceipt' as const,
+		action: 'resetToRequested' as const,
 		authorizationId: parsed.data.id,
-		removedSuccessorId: parsed.data.successor_id,
-		message: 'Renewal receipt undone. Predecessor reopened.'
+		message: 'Renewal reset to Requested.'
 	};
 }

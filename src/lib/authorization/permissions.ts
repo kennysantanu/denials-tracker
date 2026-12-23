@@ -1,4 +1,5 @@
 import type { Permission } from '$lib/types';
+import type { AuthorizationListItem, AuthorizationRenewalItem } from './types';
 
 export const TRACKER_READ_PERMISSIONS: readonly Permission[] = [
 	'authorization.read',
@@ -56,8 +57,26 @@ export function canReceiveRenewal(
 	return canUpdateAuthorization(permissions) && canCreateAuthorization(permissions);
 }
 
-export function canUndoReceipt(permissions: Record<string, boolean> | null | undefined): boolean {
-	return canUpdateAuthorization(permissions) && canDeleteAuthorization(permissions);
+export function canMarkRenewalRequested(
+	row:
+		| Pick<AuthorizationListItem, 'is_closed' | 'renewal_requested_at' | 'renewal_received_at'>
+		| Pick<AuthorizationRenewalItem, 'is_closed' | 'renewal_status'>
+): boolean {
+	if (row.is_closed) return false;
+	return 'renewal_status' in row
+		? row.renewal_status === 'not_requested'
+		: row.renewal_requested_at === null && row.renewal_received_at === null;
+}
+
+export function canRecordRenewalApproval(
+	row:
+		| Pick<AuthorizationListItem, 'is_closed' | 'renewal_received_at' | 'patient_is_active'>
+		| Pick<AuthorizationRenewalItem, 'is_closed' | 'renewal_status' | 'patient_is_active'>
+): boolean {
+	if (row.is_closed || !row.patient_is_active) return false;
+	return 'renewal_status' in row
+		? row.renewal_status !== 'renewed'
+		: row.renewal_received_at === null;
 }
 
 export function canCreatePatientInline(

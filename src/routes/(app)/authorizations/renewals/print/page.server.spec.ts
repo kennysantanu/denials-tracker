@@ -55,6 +55,7 @@ describe('/authorizations/renewals/print load', () => {
 		await expect(load(makePrintEvent())).rejects.toMatchObject({ status: 403 });
 
 		await expect(load(makePrintEvent('month=bad'))).rejects.toMatchObject({ status: 400 });
+		await expect(load(makePrintEvent('status=closed'))).rejects.toMatchObject({ status: 400 });
 	});
 
 	it('loads complete print projection, preserves back link filters, and audits static endpoint with count only', async () => {
@@ -70,14 +71,13 @@ describe('/authorizations/renewals/print load', () => {
 						facility_name: 'Alpha Dialysis',
 						insurance_id: 3,
 						insurance_name: 'Blue Cross',
-						start_date: '2026-10-01',
-						end_date: '2026-11-30',
-						qty: 36,
-						auth_number: '000123',
-						renew_on: '2026-11-15',
-						status: 'expired',
-						progress: 'requested',
-						is_overdue: true
+						start_date: null,
+						end_date: null,
+						qty: null,
+						auth_number: null,
+						renew_on: null,
+						renewal_status: 'renewed',
+						is_overdue: false
 					}
 				],
 				count: 1
@@ -85,7 +85,9 @@ describe('/authorizations/renewals/print load', () => {
 			error: null
 		});
 
-		const event = makePrintEvent('month=2027-01&facilityId=2&includeEarlier=false');
+		const event = makePrintEvent(
+			'month=2027-01&facilityId=2&includeEarlier=false&progress=received&page=2&noDatePage=3'
+		);
 		const data = (await load(event)) as any;
 
 		expect(mockPrintRenewals).toHaveBeenCalledWith(
@@ -95,16 +97,21 @@ describe('/authorizations/renewals/print load', () => {
 				nextMonthStart: '2027-02-01',
 				facilityId: 2,
 				insuranceId: null,
-				progress: null,
-				status: null,
+				renewalStatus: 'renewed',
 				includeEarlier: false
 			},
 			'2026-12-16'
 		);
 		expect(data.count).toBe(1);
+		expect(data.hasFilters).toBe(true);
+		expect(data.rows[0]).toMatchObject({
+			renew_on: null,
+			auth_number: null,
+			renewal_status: 'renewed'
+		});
 		expect(data.monthLabel).toBe('January 2027');
 		expect(data.backToRenewalsHref).toBe(
-			'/authorizations/renewals?month=2027-01&facilityId=2&includeEarlier=false'
+			'/authorizations/renewals?month=2027-01&facilityId=2&renewalStatus=renewed&includeEarlier=false&page=2&noDatePage=3'
 		);
 		expect(mockLogAuthorizationReadAudit).toHaveBeenCalledWith(event, 'user-1', {
 			endpoint: '/authorizations/renewals/print',

@@ -14,7 +14,7 @@ export type AuthorizationOperation =
 	| 'request'
 	| 'undoRequest'
 	| 'receive'
-	| 'undoReceipt';
+	| 'resetToRequested';
 
 const OPERATION_PERMISSIONS: Record<AuthorizationOperation, readonly Permission[]> = {
 	read: TRACKER_READ_PERMISSIONS,
@@ -24,7 +24,7 @@ const OPERATION_PERMISSIONS: Record<AuthorizationOperation, readonly Permission[
 	request: [...TRACKER_READ_PERMISSIONS, 'authorization.update'],
 	undoRequest: [...TRACKER_READ_PERMISSIONS, 'authorization.update'],
 	receive: [...TRACKER_READ_PERMISSIONS, 'authorization.update', 'authorization.create'],
-	undoReceipt: [...TRACKER_READ_PERMISSIONS, 'authorization.update', 'authorization.delete']
+	resetToRequested: [...TRACKER_READ_PERMISSIONS, 'authorization.update']
 };
 
 export function getRequiredAuthorizationPermissions(

@@ -5,18 +5,17 @@ import '../../../routes/layout.css';
 import AuthorizationStatusBadge from './AuthorizationStatusBadge.svelte';
 
 describe('AuthorizationStatusBadge.svelte', () => {
-	it('renders a single prioritized badge and future-start secondary text instead of multiple pills', async () => {
+	it('renders a single Active badge and future-start secondary text instead of multiple pills', async () => {
 		const { container } = render(AuthorizationStatusBadge, {
 			status: 'active',
-			progress: 'requested',
 			startsInFuture: true,
 			startDate: '2027-01-15'
 		});
 
 		const badge = page.getByTestId('authorization-status-badge');
 		await expect.element(badge).toBeVisible();
-		await expect.element(badge).toHaveTextContent('Requested');
-		await expect.element(badge).toHaveAttribute('data-status', 'requested');
+		await expect.element(badge).toHaveTextContent('Active');
+		await expect.element(badge).toHaveAttribute('data-status', 'active');
 
 		const futureText = page.getByTestId('future-start-text');
 		await expect.element(futureText).toBeVisible();
@@ -28,52 +27,27 @@ describe('AuthorizationStatusBadge.svelte', () => {
 			'rounded-full'
 		);
 
-		await expect.element(page.getByText('Active', { exact: true })).not.toBeInTheDocument();
+		await expect.element(page.getByText('Requested', { exact: true })).not.toBeInTheDocument();
 		await expect.element(page.getByText('Starts in future')).not.toBeInTheDocument();
 		await expect.element(page.getByText('Overdue')).not.toBeInTheDocument();
 		await expect.element(page.getByTestId('renewal-progress-badge')).not.toBeInTheDocument();
 	});
 
-	it('renders Received ahead of Closed and keeps existing badge colors', async () => {
-		render(AuthorizationStatusBadge, {
-			status: 'closed',
-			progress: 'received',
-			startsInFuture: false,
-			compact: true
-		});
+	it.each([
+		['closed', 'Closed', 'bg-surface-200'],
+		['expired', 'Expired', 'bg-red-100'],
+		['active', 'Active', 'bg-emerald-50']
+	] as const)(
+		'renders %s without a workflow badge or future-start annotation',
+		async (status, label, color) => {
+			render(AuthorizationStatusBadge, { status, compact: true });
 
-		const badge = page.getByTestId('authorization-status-badge');
-		await expect.element(badge).toHaveTextContent('Received');
-		await expect.element(badge).toHaveAttribute('data-status', 'received');
-		expect(badge.element().className).toContain('bg-emerald-50');
-		await expect.element(page.getByText('Closed', { exact: true })).not.toBeInTheDocument();
-		await expect.element(page.getByTestId('future-start-text')).not.toBeInTheDocument();
-	});
-
-	it('renders Expired ahead of Requested', async () => {
-		render(AuthorizationStatusBadge, {
-			status: 'expired',
-			progress: 'requested'
-		});
-
-		const badge = page.getByTestId('authorization-status-badge');
-		await expect.element(badge).toHaveTextContent('Expired');
-		await expect.element(badge).toHaveAttribute('data-status', 'expired');
-		expect(badge.element().className).toContain('bg-red-100');
-		await expect.element(page.getByText('Requested', { exact: true })).not.toBeInTheDocument();
-	});
-
-	it('renders Pending approval without progress or future-start text when not applicable', async () => {
-		render(AuthorizationStatusBadge, {
-			status: 'pending_approval',
-			progress: 'not_requested',
-			startsInFuture: false
-		});
-
-		const badge = page.getByTestId('authorization-status-badge');
-		await expect.element(badge).toHaveTextContent('Pending approval');
-		await expect.element(badge).toHaveAttribute('data-status', 'pending_approval');
-		await expect.element(page.getByText('Not requested')).not.toBeInTheDocument();
-		await expect.element(page.getByTestId('future-start-text')).not.toBeInTheDocument();
-	});
+			const badge = page.getByTestId('authorization-status-badge');
+			await expect.element(badge).toHaveTextContent(label);
+			await expect.element(badge).toHaveAttribute('data-status', status);
+			expect(badge.element().className).toContain(color);
+			await expect.element(page.getByTestId('renewal-status-badge')).not.toBeInTheDocument();
+			await expect.element(page.getByTestId('future-start-text')).not.toBeInTheDocument();
+		}
+	);
 });

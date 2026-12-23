@@ -151,7 +151,6 @@
 						<td class="px-3 py-2 align-middle">
 							<AuthorizationStatusBadge
 								status={auth.status}
-								progress={auth.progress}
 								startsInFuture={auth.starts_in_future}
 								startDate={auth.start_date}
 								compact

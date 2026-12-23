@@ -7,7 +7,7 @@ import {
 	receiveRenewalSchema,
 	renewalMonthSchema,
 	requestRenewalSchema,
-	undoReceiptSchema,
+	resetToRequestedSchema,
 	undoRequestSchema,
 	updateAuthorizationSchema
 } from './authorization';
@@ -308,41 +308,57 @@ describe('versioned mutation schemas', () => {
 		).toBe(false);
 	});
 
-	it('validates receiveRenewalSchema (including pending successor) and undoReceiptSchema', () => {
+	it('normalizes optional edit fields and retains omitted keys for SQL validation', () => {
+		const version = { id: 7, expected_updated_at: TOKEN };
 		expect(
-			receiveRenewalSchema.safeParse({
-				id: 7,
-				expected_updated_at: TOKEN,
-				facility_id: 10,
-				insurance_id: 20
-			}).success
-		).toBe(true);
-
+			updateAuthorizationSchema.parse({
+				...version,
+				auth_number: '   ',
+				qty: '',
+				start_date: '',
+				end_date: '',
+				renew_on: ''
+			})
+		).toEqual({
+			...version,
+			auth_number: null,
+			qty: null,
+			start_date: null,
+			end_date: null,
+			renew_on: null
+		});
+		expect(updateAuthorizationSchema.parse({ ...version, start_date: '2026-12-01' })).toEqual({
+			...version,
+			start_date: '2026-12-01'
+		});
 		expect(
-			undoReceiptSchema.safeParse({
-				id: 7,
-				expected_updated_at: TOKEN,
-				successor_id: 8,
-				successor_expected_updated_at: '2026-12-16T21:41:00.654321+00:00',
-				confirm_undo: true
-			}).success
-		).toBe(true);
-
-		// Same ID for predecessor and successor rejected
-		expect(
-			undoReceiptSchema.safeParse({
-				id: 7,
-				expected_updated_at: TOKEN,
-				successor_id: 7,
-				successor_expected_updated_at: TOKEN,
-				confirm_undo: true
-			}).success
+			updateAuthorizationSchema.safeParse({ ...version, start_date: '2026-12-01', end_date: '' })
+				.success
 		).toBe(false);
+		expect(updateAuthorizationSchema.safeParse({ ...version, qty: '0' }).success).toBe(false);
+	});
+
+	it('enforces editable fields on receive and reset forms', () => {
+		const version = { id: 7, expected_updated_at: TOKEN };
+		const receive = { ...version, facility_id: 10, insurance_id: 20 };
+		expect(receiveRenewalSchema.parse(receive)).toMatchObject({
+			start_date: null,
+			end_date: null,
+			renew_on: null
+		});
+		for (const field of ['patient_id', 'is_closed', 'renewal_received_at', 'renewed_from_id']) {
+			expect(receiveRenewalSchema.safeParse({ ...receive, [field]: 8 }).success).toBe(false);
+		}
+		expect(resetToRequestedSchema.parse(version)).toEqual(version);
+		expect(resetToRequestedSchema.safeParse({ ...version, successor_id: 8 }).success).toBe(false);
+		expect(resetToRequestedSchema.safeParse({ ...version, expected_updated_at: '' }).success).toBe(
+			false
+		);
 	});
 });
 
 describe('authorizationFiltersSchema and renewalMonthSchema', () => {
-	it('applies defaults and supports pending_approval filter', () => {
+	it('applies defaults and supports expired status and the existing renewal progress filter', () => {
 		const defaults = authorizationFiltersSchema.parse({});
 		expect(defaults).toEqual({
 			sort: null,
@@ -360,14 +376,16 @@ describe('authorizationFiltersSchema and renewalMonthSchema', () => {
 			pageSize: 25
 		});
 
-		const pending = authorizationFiltersSchema.parse({
-			status: 'pending_approval',
+		const expired = authorizationFiltersSchema.parse({
+			status: 'expired',
+			progress: 'received',
 			page: '2',
 			pageSize: '50'
 		});
-		expect(pending.status).toBe('pending_approval');
-		expect(pending.page).toBe(2);
-		expect(pending.pageSize).toBe(50);
+		expect(expired.status).toBe('expired');
+		expect(expired.progress).toBe('received');
+		expect(expired.page).toBe(2);
+		expect(expired.pageSize).toBe(50);
 
 		expect(authorizationFiltersSchema.safeParse({ pageSize: 101 }).success).toBe(false);
 		expect(
@@ -388,13 +406,22 @@ describe('authorizationFiltersSchema and renewalMonthSchema', () => {
 			month: '2026-12',
 			facilityId: 3,
 			insuranceId: null,
-			progress: null,
-			status: null,
+			renewalStatus: null,
 			includeEarlier: false,
 			page: 1,
+			noDatePage: 1,
 			pageSize: 25
 		});
 
 		expect(renewalMonthSchema.safeParse({ month: '2026-13' }).success).toBe(false);
+		expect(renewalMonthSchema.safeParse({ month: '2026-12', status: 'active' }).success).toBe(
+			false
+		);
+		expect(renewalMonthSchema.safeParse({ month: '2026-12', progress: 'received' }).success).toBe(
+			false
+		);
+		expect(
+			renewalMonthSchema.safeParse({ month: '2026-12', renewalStatus: 'renewed' }).success
+		).toBe(true);
 	});
 });

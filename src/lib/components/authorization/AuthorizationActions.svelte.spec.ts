@@ -36,18 +36,13 @@ const baseAuth: AuthorizationDetailItem = {
 	is_closed: false,
 	renewal_requested_at: null,
 	renewal_received_at: null,
-	renewed_from_id: null,
+
 	created_at: '2026-12-01T00:00:00Z',
 	updated_at: '2026-12-16T10:00:00.123456+00:00',
 	status: 'active',
 	progress: 'not_requested',
 	starts_in_future: false,
-	is_overdue: false,
-	successor_id: null,
-	successor_updated_at: null,
-	successor_auth_number: null,
-	successor_is_closed: null,
-	successor_has_activity: null
+	is_overdue: false
 };
 
 const fullPerms = {
@@ -94,17 +89,20 @@ describe('AuthorizationActions.svelte', () => {
 		await expect.element(page.getByRole('button', { name: 'Reopen' })).not.toBeInTheDocument();
 	});
 
-	it('hides Delete on linked successors', async () => {
+	it('guards Delete for an authorization with a receipt', async () => {
 		render(AuthorizationActions, {
 			authorization: {
 				...baseAuth,
-				renewed_from_id: 4
+				renewal_requested_at: '2026-12-10T10:00:00Z',
+				renewal_received_at: '2026-12-12T10:00:00Z',
+				progress: 'received'
 			},
 			effectivePermissions: fullPerms,
 			variant: 'detail'
 		});
 
 		await expect.element(page.getByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
 	});
 
 	it('puts all row actions in a Skeleton kebab menu with z-50, outline-none, left-aligned items, icons, and red Delete', async () => {
@@ -168,18 +166,25 @@ describe('AuthorizationActions.svelte', () => {
 			.toBe('Actions for Doe, Jane');
 	});
 
-	it('exposes Mark requested, Undo requested, and Receive renewal on eligible detail records and hides Receive for archived patients', async () => {
+	it('exposes Mark requested, Undo requested, and Received approval on eligible detail records and hides approval for archived patients', async () => {
 		const onReceive = vi.fn();
 		const { unmount } = render(AuthorizationActions, {
-			authorization: baseAuth,
+			authorization: {
+				...baseAuth,
+				auth_number: null,
+				qty: null,
+				start_date: null,
+				end_date: null,
+				renew_on: null
+			},
 			effectivePermissions: { ...fullPerms, 'authorization.create': true },
 			variant: 'detail',
 			onReceive
 		});
 
 		await expect.element(page.getByRole('button', { name: 'Mark requested' })).toBeVisible();
-		await expect.element(page.getByRole('button', { name: 'Receive renewal' })).toBeVisible();
-		await page.getByRole('button', { name: 'Receive renewal' }).click();
+		await expect.element(page.getByRole('button', { name: 'Received approval' })).toBeVisible();
+		await page.getByRole('button', { name: 'Received approval' }).click();
 		expect(onReceive).toHaveBeenCalledTimes(1);
 		unmount();
 
@@ -199,65 +204,66 @@ describe('AuthorizationActions.svelte', () => {
 			.element(page.getByRole('button', { name: 'Mark requested' }))
 			.not.toBeInTheDocument();
 		await expect
-			.element(page.getByRole('button', { name: 'Receive renewal' }))
+			.element(page.getByRole('button', { name: 'Received approval' }))
 			.not.toBeInTheDocument();
 	});
 
-	it('shows Undo receipt confirmation dialog with both opaque tokens and hides Undo receipt when successor progressed or delete grant is missing', async () => {
-		const receivedPred: AuthorizationDetailItem = {
+	it('allows Reopen and Reset to Requested on a closed renewed authorization with update access', async () => {
+		const renewed: AuthorizationDetailItem = {
 			...baseAuth,
 			is_closed: true,
 			status: 'closed',
 			progress: 'received',
 			renewal_requested_at: '2026-12-10T10:00:00Z',
 			renewal_received_at: '2026-12-12T10:00:00Z',
-			successor_id: 99,
-			successor_updated_at: '2026-12-12T10:00:00.654321+00:00',
-			successor_auth_number: 'AUTH-99',
-			successor_is_closed: false,
-			successor_has_activity: false
+			renew_on: null
 		};
-
 		const { container, unmount } = render(AuthorizationActions, {
-			authorization: receivedPred,
-			effectivePermissions: fullPerms,
+			authorization: renewed,
+			effectivePermissions: { ...fullPerms, 'authorization.delete': false },
 			variant: 'detail'
 		});
 
-		await expect.element(page.getByRole('button', { name: 'Undo receipt' })).toBeVisible();
-		expect(
-			(container.querySelector('input[name="successor_expected_updated_at"]') as HTMLInputElement)
-				.value
-		).toBe('2026-12-12T10:00:00.654321+00:00');
-		await page.getByRole('button', { name: 'Undo receipt' }).click();
-		await expect.element(page.getByRole('dialog')).toHaveTextContent('Auth #AUTH-99');
-		await expect.element(page.getByRole('dialog')).toHaveTextContent('Auth #AUTH-5');
+		await expect.element(page.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible();
+		const reset = page.getByRole('button', { name: 'Reset to Requested', exact: true });
+		await reset.click();
+		const dialog = page.getByRole('dialog', { name: 'Reset to Requested' });
+		await expect
+			.element(dialog)
+			.toHaveTextContent(
+				'The new authorization stays in Authorizations. Delete it there if it was created by mistake.'
+			);
+		await expect.element(dialog.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+		await userEvent.keyboard('{Escape}');
+		await expect.element(dialog).not.toBeInTheDocument();
+		const resetForm = container.querySelector<HTMLFormElement>(
+			'form[action="?/resetToRequested"]'
+		)!;
+		expect(Object.fromEntries(new FormData(resetForm))).toEqual({
+			id: '5',
+			expected_updated_at: renewed.updated_at
+		});
 		unmount();
 
-		// Hidden when successor has activity (multi-generation safeguard)
-		const r2 = render(AuthorizationActions, {
-			authorization: { ...receivedPred, successor_has_activity: true },
+		const archived = render(AuthorizationActions, {
+			authorization: { ...renewed, patient_is_active: false },
 			effectivePermissions: fullPerms,
 			variant: 'detail'
 		});
+		await expect.element(reset).toBeVisible();
 		await expect
-			.element(page.getByRole('button', { name: 'Undo receipt' }))
+			.element(page.getByRole('button', { name: 'Reopen', exact: true }))
 			.not.toBeInTheDocument();
-		r2.unmount();
+		archived.unmount();
 
-		// Hidden when user lacks authorization.delete
 		render(AuthorizationActions, {
-			authorization: receivedPred,
-			effectivePermissions: {
-				'authorization.read': true,
-				'patient.read': true,
-				'insurance.read': true,
-				'authorization.update': true
-			},
+			authorization: renewed,
+			effectivePermissions: { ...fullPerms, 'authorization.update': false },
 			variant: 'detail'
 		});
+		await expect.element(reset).not.toBeInTheDocument();
 		await expect
-			.element(page.getByRole('button', { name: 'Undo receipt' }))
+			.element(page.getByRole('button', { name: 'Reopen', exact: true }))
 			.not.toBeInTheDocument();
 	});
 

@@ -6,23 +6,13 @@ export type FacilityRow = Database['public']['Tables']['facilities']['Row'];
 export const REQUEST_METHODS = ['Online', 'Fax', 'Paper'] as const;
 export type RequestMethod = (typeof REQUEST_METHODS)[number];
 
-export const AUTHORIZATION_STATUSES = [
-	'pending_approval',
-	'active',
-	'expiring_soon',
-	'renewal_due',
-	'expired',
-	'closed'
-] as const;
+export const AUTHORIZATION_STATUSES = ['closed', 'expired', 'active'] as const;
 export type AuthorizationStatus = (typeof AUTHORIZATION_STATUSES)[number];
 
 export const AUTHORIZATION_STATUS_LABELS: Record<AuthorizationStatus, string> = {
-	pending_approval: 'Pending approval',
-	active: 'Active',
-	expiring_soon: 'Expiring soon',
-	renewal_due: 'Renewal due',
+	closed: 'Closed',
 	expired: 'Expired',
-	closed: 'Closed'
+	active: 'Active'
 };
 
 export const RENEWAL_PROGRESSES = ['not_requested', 'requested', 'received'] as const;
@@ -31,7 +21,16 @@ export type RenewalProgress = (typeof RENEWAL_PROGRESSES)[number];
 export const RENEWAL_PROGRESS_LABELS: Record<RenewalProgress, string> = {
 	not_requested: 'Not requested',
 	requested: 'Requested',
-	received: 'Received'
+	received: 'Renewed'
+};
+
+export const RENEWAL_STATUSES = ['not_requested', 'requested', 'renewed'] as const;
+export type RenewalStatus = (typeof RENEWAL_STATUSES)[number];
+
+export const RENEWAL_STATUS_LABELS: Record<RenewalStatus, string> = {
+	not_requested: 'Not requested',
+	requested: 'Requested',
+	renewed: 'Renewed'
 };
 
 export const CLOSED_FILTERS = ['open', 'closed', 'all'] as const;
@@ -88,7 +87,6 @@ export interface AuthorizationListItem {
 	is_closed: boolean;
 	renewal_requested_at: string | null;
 	renewal_received_at: string | null;
-	renewed_from_id: number | null;
 	updated_at: string;
 	status: AuthorizationStatus;
 	progress: RenewalProgress;
@@ -98,16 +96,23 @@ export interface AuthorizationListItem {
 
 export interface AuthorizationHistoryItem extends AuthorizationListItem {}
 
-export interface AuthorizationRenewalItem extends AuthorizationListItem {}
+export interface AuthorizationRenewalItem extends Omit<
+	AuthorizationListItem,
+	'status' | 'progress' | 'starts_in_future'
+> {
+	renewal_status: RenewalStatus;
+}
+
+export interface RenewalWorklistResult {
+	datedRows: AuthorizationRenewalItem[];
+	datedTotal: number;
+	noRenewalDateRows: AuthorizationRenewalItem[];
+	noRenewalDateTotal: number;
+}
 
 export interface AuthorizationDetailItem extends AuthorizationListItem {
 	notes: string | null;
 	created_at: string;
-	successor_id: number | null;
-	successor_updated_at: string | null;
-	successor_auth_number: string | null;
-	successor_is_closed: boolean | null;
-	successor_has_activity: boolean | null;
 }
 
 export interface AuthorizationDetailProjection {
@@ -125,13 +130,12 @@ export interface AuthorizationPrintItem {
 	facility_name: string;
 	insurance_id: number;
 	insurance_name: string;
-	start_date: string;
-	end_date: string;
+	start_date: string | null;
+	end_date: string | null;
 	qty: number | null;
-	auth_number: string;
-	renew_on: string;
-	status: AuthorizationStatus;
-	progress: RenewalProgress;
+	auth_number: string | null;
+	renew_on: string | null;
+	renewal_status: RenewalStatus;
 	is_overdue: boolean;
 }
 
@@ -145,8 +149,7 @@ export interface RenewalPrintFilters {
 	nextMonthStart: string;
 	facilityId?: number | null;
 	insuranceId?: number | null;
-	progress?: RenewalProgress | null;
-	status?: AuthorizationStatus | null;
+	renewalStatus?: RenewalStatus | null;
 	includeEarlier?: boolean;
 }
 
@@ -196,15 +199,9 @@ export interface AuthorizationSearchFilters {
 	pageSize?: number;
 }
 
-export interface RenewalWorklistFilters {
-	monthStart: string;
-	nextMonthStart: string;
-	facilityId?: number | null;
-	insuranceId?: number | null;
-	progress?: RenewalProgress | null;
-	status?: AuthorizationStatus | null;
-	includeEarlier?: boolean;
+export interface RenewalWorklistFilters extends RenewalPrintFilters {
 	page?: number;
+	noDatePage?: number;
 	pageSize?: number;
 }
 

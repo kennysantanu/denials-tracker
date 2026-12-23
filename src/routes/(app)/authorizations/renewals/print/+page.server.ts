@@ -1,6 +1,10 @@
 import { error } from '@sveltejs/kit';
 import { formatYearMonthLabel, yearMonthFromIsoDate } from '$lib/authorization/dates';
-import { buildRenewalsUrl, parseRenewalQuery } from '$lib/authorization/filters';
+import {
+	buildRenewalsUrl,
+	hasRenewalMembershipFilters,
+	parseRenewalQuery
+} from '$lib/authorization/filters';
 import { requireAuthorizationAccess } from '$lib/server/authorizationAccess';
 import { logAuthorizationReadAudit } from '$lib/server/authorizationAudit';
 import { clinicToday } from '$lib/server/clinicDate';
@@ -56,6 +60,7 @@ export const load: PageServerLoad = async (event) => {
 		monthStart: parsed.monthStart,
 		nextMonthStart: parsed.nextMonthStart,
 		includeEarlier: parsed.uiFilters.includeEarlier,
+		hasFilters: hasRenewalMembershipFilters(parsed.uiFilters),
 		today,
 		backToRenewalsHref: buildRenewalsUrl(parsed.uiFilters, {}, currentMonth)
 	};

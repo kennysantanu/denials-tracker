@@ -51,15 +51,25 @@ export interface AuthorizationsDefaultView {
 
 export type DefaultViewSource = 'personal' | 'system' | 'builtin';
 
-export interface ResolvedDefaultView {
-	effectiveView: AuthorizationsDefaultView;
+export type DefaultViewInvalidReason = 'legacy_status';
+
+export type DefaultViewParseResult<T> =
+	| { ok: true; value: T }
+	| { ok: false; reason?: DefaultViewInvalidReason; error: string };
+
+export interface ResolvedSavedDefaultView<T> {
+	effectiveView: T;
 	effectiveSource: DefaultViewSource;
 	hasPersonalOverride: boolean;
-	personalView: AuthorizationsDefaultView | null;
+	personalView: T | null;
 	personalInvalid: boolean;
-	systemView: AuthorizationsDefaultView | null;
+	systemView: T | null;
 	systemInvalid: boolean;
+	personalInvalidReason?: DefaultViewInvalidReason;
+	systemInvalidReason?: DefaultViewInvalidReason;
 }
+
+export type ResolvedDefaultView = ResolvedSavedDefaultView<AuthorizationsDefaultView>;
 
 export const BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW: AuthorizationsDefaultView = {
 	version: AUTHORIZATIONS_DEFAULT_VIEW_VERSION,
@@ -176,9 +186,7 @@ export function normalizeAuthorizationsDefaultView(
 	};
 }
 
-export type ParseDefaultViewResult =
-	| { ok: true; value: AuthorizationsDefaultView }
-	| { ok: false; error: string };
+export type ParseDefaultViewResult = DefaultViewParseResult<AuthorizationsDefaultView>;
 
 export function validateAuthorizationsDefaultView(candidate: unknown): ParseDefaultViewResult {
 	const parsed = authorizationsDefaultViewSchema.safeParse(candidate);
@@ -205,6 +213,21 @@ export function parseAuthorizationsDefaultViewJson(raw: string | null): ParseDef
 		return { ok: false, error: 'Default view must be valid JSON.' };
 	}
 
+	if (
+		decoded !== null &&
+		typeof decoded === 'object' &&
+		'status' in decoded &&
+		(decoded.status === 'pending_approval' ||
+			decoded.status === 'renewal_due' ||
+			decoded.status === 'expiring_soon')
+	) {
+		return {
+			ok: false,
+			reason: 'legacy_status',
+			error: 'This default view uses a removed authorization status.'
+		};
+	}
+
 	return validateAuthorizationsDefaultView(decoded);
 }
 
@@ -212,68 +235,46 @@ export function encodeAuthorizationsDefaultView(view: AuthorizationsDefaultView)
 	return JSON.stringify(normalizeAuthorizationsDefaultView(view));
 }
 
+export function resolveSavedDefaultView<T>(
+	{
+		builtIn,
+		parseJson
+	}: { builtIn: T; parseJson: (raw: string | null) => DefaultViewParseResult<T> },
+	input: { personalRow: { user_value: string | null } | null; systemRaw: string | null }
+): ResolvedSavedDefaultView<T> {
+	const personal = input.personalRow === null ? null : parseJson(input.personalRow.user_value);
+	const system = input.systemRaw?.trim() ? parseJson(input.systemRaw) : null;
+	const personalInvalidReason = personal?.ok === false ? personal.reason : undefined;
+	const systemInvalidReason = system?.ok === false ? system.reason : undefined;
+	const personalView = personal?.ok ? personal.value : null;
+	const systemView = system?.ok ? system.value : null;
+	const inheritedView = personalInvalidReason === 'legacy_status' ? null : systemView;
+
+	return {
+		effectiveView: personalView ?? inheritedView ?? builtIn,
+		effectiveSource:
+			personalView !== null ? 'personal' : inheritedView !== null ? 'system' : 'builtin',
+		hasPersonalOverride: input.personalRow !== null,
+		personalView,
+		personalInvalid: personal?.ok === false,
+		systemView,
+		systemInvalid: system?.ok === false,
+		...(personalInvalidReason && { personalInvalidReason }),
+		...(systemInvalidReason && { systemInvalidReason })
+	};
+}
+
 export function resolveAuthorizationsDefaultView(input: {
 	personalRow: { user_value: string | null } | null;
 	systemRaw: string | null;
 }): ResolvedDefaultView {
-	const hasPersonalOverride = input.personalRow !== null;
-	let personalView: AuthorizationsDefaultView | null = null;
-	let personalInvalid = false;
-
-	if (hasPersonalOverride) {
-		const parsedPersonal = parseAuthorizationsDefaultViewJson(input.personalRow!.user_value);
-		if (parsedPersonal.ok) {
-			personalView = parsedPersonal.value;
-		} else {
-			personalInvalid = true;
-		}
-	}
-
-	let systemView: AuthorizationsDefaultView | null = null;
-	let systemInvalid = false;
-
-	if (input.systemRaw !== null && input.systemRaw.trim() !== '') {
-		const parsedSystem = parseAuthorizationsDefaultViewJson(input.systemRaw);
-		if (parsedSystem.ok) {
-			systemView = parsedSystem.value;
-		} else {
-			systemInvalid = true;
-		}
-	}
-
-	if (personalView !== null) {
-		return {
-			effectiveView: personalView,
-			effectiveSource: 'personal',
-			hasPersonalOverride,
-			personalView,
-			personalInvalid: false,
-			systemView,
-			systemInvalid
-		};
-	}
-
-	if (systemView !== null) {
-		return {
-			effectiveView: systemView,
-			effectiveSource: 'system',
-			hasPersonalOverride,
-			personalView: null,
-			personalInvalid,
-			systemView,
-			systemInvalid: false
-		};
-	}
-
-	return {
-		effectiveView: BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW,
-		effectiveSource: 'builtin',
-		hasPersonalOverride,
-		personalView: null,
-		personalInvalid,
-		systemView: null,
-		systemInvalid
-	};
+	return resolveSavedDefaultView(
+		{
+			builtIn: BUILT_IN_AUTHORIZATIONS_DEFAULT_VIEW,
+			parseJson: parseAuthorizationsDefaultViewJson
+		},
+		input
+	);
 }
 
 export interface TrackerFilterProjectionSource {

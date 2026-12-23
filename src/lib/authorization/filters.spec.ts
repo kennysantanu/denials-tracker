@@ -89,9 +89,9 @@ describe('parseTrackerQuery', () => {
 			TODAY,
 			PERSONAL_DEFAULT
 		);
-		expect(hasRecognizedTrackerQuery(new URLSearchParams('/saveDefault=&utm_source=bookmark'))).toBe(
-			false
-		);
+		expect(
+			hasRecognizedTrackerQuery(new URLSearchParams('/saveDefault=&utm_source=bookmark'))
+		).toBe(false);
 		expect(actionAndUtm.ok).toBe(true);
 		if (actionAndUtm.ok) {
 			expect(actionAndUtm.uiFilters.facilityId).toBe(4);
@@ -343,10 +343,17 @@ describe('parseTrackerQuery', () => {
 		expect(parseTrackerQuery(new URLSearchParams('window=invalid'), TODAY).ok).toBe(false);
 	});
 
+	it.each(['pending_approval', 'renewal_due', 'expiring_soon'])(
+		'rejects the retired authorization status %s in explicit queries',
+		(status) => {
+			expect(parseTrackerQuery(new URLSearchParams({ status }), TODAY).ok).toBe(false);
+		}
+	);
+
 	it('builds canonical tracker URLs preserving filters and omitting built-in defaults', () => {
 		const parsed = parseTrackerQuery(
 			new URLSearchParams(
-				'search=Smith&patientId=9&facilityId=4&insuranceId=7&closed=open&status=pending_approval&progress=requested&page=2&pageSize=50'
+				'search=Smith&patientId=9&facilityId=4&insuranceId=7&closed=open&status=expired&progress=requested&page=2&pageSize=50'
 			),
 			TODAY
 		);
@@ -361,7 +368,7 @@ describe('parseTrackerQuery', () => {
 			})
 		).toBe(true);
 		expect(buildTrackerUrl(parsed.uiFilters)).toBe(
-			'/authorizations?search=Smith&patientId=9&facilityId=4&insuranceId=7&closed=open&status=pending_approval&progress=requested&pageSize=50&page=2'
+			'/authorizations?search=Smith&patientId=9&facilityId=4&insuranceId=7&closed=open&status=expired&progress=requested&pageSize=50&page=2'
 		);
 		expect(buildTrackerUrl(parsed.uiFilters, { page: 1 })).not.toContain('page=');
 		expect(buildTrackerUrl(parsed.uiFilters, { page: 1 })).toContain('patientId=9');
@@ -399,10 +406,10 @@ describe('parseRenewalQuery and renewal URL builders', () => {
 			month: '2026-12',
 			facilityId: null,
 			insuranceId: null,
-			progress: null,
-			status: null,
+			renewalStatus: null,
 			includeEarlier: true,
 			page: 1,
+			noDatePage: 1,
 			pageSize: 25
 		});
 		expect(res.monthStart).toBe('2026-12-01');
@@ -414,7 +421,7 @@ describe('parseRenewalQuery and renewal URL builders', () => {
 	it('parses explicit month, includeEarlier=false, and filter params and builds matching print URL', () => {
 		const res = parseRenewalQuery(
 			new URLSearchParams(
-				'month=2027-01&facilityId=12&insuranceId=7&progress=requested&status=renewal_due&includeEarlier=false&page=2&pageSize=50'
+				'month=2027-01&facilityId=12&insuranceId=7&renewalStatus=requested&includeEarlier=false&page=2&noDatePage=4&pageSize=50'
 			),
 			TODAY
 		);
@@ -426,11 +433,67 @@ describe('parseRenewalQuery and renewal URL builders', () => {
 		expect(res.uiFilters.includeEarlier).toBe(false);
 		expect(hasActiveRenewalFilters(res.uiFilters, '2026-12')).toBe(true);
 		expect(buildRenewalsUrl(res.uiFilters, {}, '2026-12')).toBe(
-			'/authorizations/renewals?month=2027-01&facilityId=12&insuranceId=7&progress=requested&status=renewal_due&includeEarlier=false&pageSize=50&page=2'
+			'/authorizations/renewals?month=2027-01&facilityId=12&insuranceId=7&renewalStatus=requested&includeEarlier=false&pageSize=50&page=2&noDatePage=4'
 		);
 		expect(buildRenewalPrintUrl(res.uiFilters)).toBe(
-			'/authorizations/renewals/print?month=2027-01&facilityId=12&insuranceId=7&includeEarlier=false&status=renewal_due&progress=requested'
+			'/authorizations/renewals/print?month=2027-01&facilityId=12&insuranceId=7&renewalStatus=requested&includeEarlier=false&pageSize=50&page=2&noDatePage=4'
 		);
+	});
+
+	it('maps legacy progress URLs to the canonical workflow filter and rejects mixed or invalid inputs', () => {
+		const parsed = parseRenewalQuery(new URLSearchParams('progress=received'), TODAY);
+		expect(parsed.ok).toBe(true);
+		if (!parsed.ok) return;
+
+		expect(parsed.sqlFilters.renewalStatus).toBe('renewed');
+		expect(parsed.printFilters.renewalStatus).toBe('renewed');
+		expect(buildRenewalsUrl(parsed.uiFilters, {}, '2026-12')).toBe(
+			'/authorizations/renewals?renewalStatus=renewed'
+		);
+		expect(buildRenewalPrintUrl(parsed.uiFilters)).toBe(
+			'/authorizations/renewals/print?month=2026-12&renewalStatus=renewed'
+		);
+
+		for (const invalid of [
+			'status=active',
+			'status=renewal_due',
+			'progress=renewed',
+			'renewalStatus=received',
+			'progress=requested&renewalStatus=requested',
+			'progress=requested&renewalStatus=',
+			'noDatePage=0'
+		]) {
+			expect(parseRenewalQuery(new URLSearchParams(invalid), TODAY).ok, invalid).toBe(false);
+		}
+	});
+
+	it('preserves the other page and resets only the pages affected by filter changes', () => {
+		const parsed = parseRenewalQuery(
+			new URLSearchParams('page=3&noDatePage=4&facilityId=8&renewalStatus=requested'),
+			TODAY
+		);
+		expect(parsed.ok).toBe(true);
+		if (!parsed.ok) return;
+
+		const filters = parsed.uiFilters;
+		const params = (overrides: Parameters<typeof buildRenewalsUrl>[1]) =>
+			new URL(buildRenewalsUrl(filters, overrides, '2026-12'), 'http://localhost').searchParams;
+		expect(params({ page: 2 }).get('noDatePage')).toBe('4');
+		expect(params({ noDatePage: 2 }).get('page')).toBe('3');
+		expect(params({ month: '2027-01' }).get('page')).toBeNull();
+		expect(params({ month: '2027-01' }).get('noDatePage')).toBe('4');
+		expect(params({ includeEarlier: false }).get('page')).toBeNull();
+		expect(params({ includeEarlier: false }).get('noDatePage')).toBe('4');
+		for (const overrides of [
+			{ facilityId: 9 },
+			{ insuranceId: 9 },
+			{ renewalStatus: 'renewed' as const },
+			{ pageSize: 50 }
+		]) {
+			const next = params(overrides);
+			expect(next.get('page')).toBeNull();
+			expect(next.get('noDatePage')).toBeNull();
+		}
 	});
 
 	it('handles no-JS checkbox + hidden includeEarlierDefault fallback parameters cleanly', () => {
@@ -459,13 +522,14 @@ describe('parseRenewalQuery and renewal URL builders', () => {
 		expect(parseRenewalQuery(new URLSearchParams('includeEarlier=maybe'), TODAY).ok).toBe(false);
 	});
 
-	it('splits rows cleanly into earlier outstanding and selected month without duplicates', () => {
+	it('splits rows cleanly into earlier outstanding, selected month, and no renewal date without duplicates', () => {
 		const groups = splitRenewalGroups(
 			[
 				{ id: 1, renew_on: '2026-11-30' },
 				{ id: 2, renew_on: '2026-12-01' },
 				{ id: 3, renew_on: '2026-12-31' },
-				{ id: 4, renew_on: '2027-01-01' }
+				{ id: 4, renew_on: '2027-01-01' },
+				{ id: 5, renew_on: null }
 			],
 			'2026-12-01',
 			'2027-01-01'
@@ -473,5 +537,6 @@ describe('parseRenewalQuery and renewal URL builders', () => {
 
 		expect(groups.earlier.map((r) => r.id)).toEqual([1]);
 		expect(groups.selectedMonth.map((r) => r.id)).toEqual([2, 3]);
+		expect(groups.noRenewalDate.map((r) => r.id)).toEqual([5]);
 	});
 });

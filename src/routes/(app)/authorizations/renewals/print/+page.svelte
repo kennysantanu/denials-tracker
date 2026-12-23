@@ -62,31 +62,36 @@
 			</p>
 		</div>
 
-		{#if sections.length === 0}
-			<div
-				class="rounded-container border border-dashed border-surface-300 bg-white p-8 text-center print:border-black"
-				data-testid="print-empty-state"
-			>
-				<p class="text-sm font-medium text-surface-700 print:text-black">
-					No matching authorizations for {data.monthLabel}.
-				</p>
-			</div>
-		{:else}
-			{#each sections as section (section.key)}
-				<div class="space-y-4" data-testid="print-section" data-section-key={section.key}>
+		{#each sections as section (section.key)}
+			<div class="space-y-4" data-testid="print-section" data-section-key={section.key}>
+				<div class="border-b border-surface-400 pb-1 text-center print:border-black">
 					<h2
-						class="dialysis-auth-section-title border-b border-surface-400 pb-1 text-center text-base font-bold tracking-wide text-surface-950 uppercase print:border-black print:text-black"
+						class="dialysis-auth-section-title text-base font-bold tracking-wide text-surface-950 uppercase print:text-black"
 					>
 						{section.title}
 					</h2>
+					{#if section.key === 'no_renewal_date'}
+						<p class="text-xs text-surface-600 print:text-black" data-testid="print-no-date-count">
+							{section.rowCount}
+							{section.rowCount === 1 ? 'authorization' : 'authorizations'}
+						</p>
+					{/if}
+				</div>
 
+				{#if section.rowCount === 0}
+					<p class="text-center text-sm text-surface-700 print:text-black">
+						{data.hasFilters
+							? 'No authorizations without a renewal date match your filters.'
+							: 'No open authorizations without a renewal date.'}
+					</p>
+				{:else}
 					<div class="space-y-5 print:space-y-0">
 						{#each section.blocks as block (block.key)}
 							<DialysisAuthBlock {block} />
 						{/each}
 					</div>
-				</div>
-			{/each}
-		{/if}
+				{/if}
+			</div>
+		{/each}
 	</div>
 </div>

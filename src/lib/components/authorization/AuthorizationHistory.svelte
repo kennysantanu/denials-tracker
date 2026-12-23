@@ -1,6 +1,4 @@
 <script lang="ts">
-	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
-	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import type { AuthorizationDetailItem, AuthorizationHistoryItem } from '$lib/authorization/types';
 	import { formatDate } from '$lib/utils';
 	import AuthorizationStatusBadge from './AuthorizationStatusBadge.svelte';
@@ -17,34 +15,13 @@
 		returnTo?: string;
 	} = $props();
 
-	let predecessor = $derived(
-		current.renewed_from_id !== null
-			? (history.find((item) => item.id === current.renewed_from_id) ?? null)
-			: null
-	);
-
-	let successor = $derived(
-		current.successor_id !== null
-			? (history.find((item) => item.id === current.successor_id) ?? null)
-			: null
-	);
-
-	let successorStatusHint = $derived.by(() => {
-		if (current.successor_id === null) return '';
-		if (successor?.renewal_received_at) {
-			return 'Later renewal received on this successor';
-		}
-		if (successor?.renewal_requested_at) {
-			return 'Renewal requested on this successor';
-		}
-		if (current.successor_has_activity) {
-			return 'Has later renewal activity';
-		}
-		if (current.successor_is_closed) {
-			return 'Closed successor';
-		}
-		return 'Active renewal period';
-	});
+	const timestampOptions: Intl.DateTimeFormatOptions = {
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit',
+		hour: '2-digit',
+		minute: '2-digit'
+	};
 
 	function itemHref(id: number): string {
 		if (returnTo && returnTo !== '/authorizations') {
@@ -73,64 +50,6 @@
 		</div>
 	</div>
 
-	{#if current.renewed_from_id !== null || current.successor_id !== null}
-		<div
-			class="grid gap-3 rounded-container border border-primary-200 bg-primary-50/50 p-4 sm:grid-cols-2"
-			data-testid="renewal-links"
-		>
-			{#if current.renewed_from_id !== null}
-				<div class="space-y-1">
-					<p class="text-xs font-semibold tracking-wide text-surface-500 uppercase">
-						Renewed from (predecessor)
-					</p>
-					<a
-						href={itemHref(current.renewed_from_id)}
-						class="inline-flex items-center gap-1.5 text-sm font-medium text-primary-700 hover:underline"
-					>
-						<ArrowLeft class="h-4 w-4 shrink-0" aria-hidden="true" />
-						<span>
-							{predecessor?.auth_number
-								? `Auth #${predecessor.auth_number}`
-								: `Authorization #${current.renewed_from_id}`}
-						</span>
-					</a>
-					{#if predecessor}
-						<p class="text-xs text-surface-600">
-							{formatValidity(predecessor.start_date, predecessor.end_date)}
-						</p>
-					{/if}
-				</div>
-			{/if}
-
-			{#if current.successor_id !== null}
-				<div class="space-y-1">
-					<p class="text-xs font-semibold tracking-wide text-surface-500 uppercase">
-						Renewed by (successor)
-					</p>
-					<a
-						href={itemHref(current.successor_id)}
-						class="inline-flex items-center gap-1.5 text-sm font-medium text-primary-700 hover:underline"
-					>
-						<span>
-							{current.successor_auth_number
-								? `Auth #${current.successor_auth_number}`
-								: `Authorization #${current.successor_id} (Pending approval)`}
-						</span>
-						<ArrowRight class="h-4 w-4 shrink-0" aria-hidden="true" />
-					</a>
-					<p class="text-xs text-surface-600">
-						{successorStatusHint}
-					</p>
-					{#if successor}
-						<p class="text-xs text-surface-500">
-							{formatValidity(successor.start_date, successor.end_date)}
-						</p>
-					{/if}
-				</div>
-			{/if}
-		</div>
-	{/if}
-
 	{#if history.length === 0}
 		<div class="rounded-container border border-dashed border-surface-300 bg-white p-6 text-center">
 			<p class="text-sm text-surface-500">No other approval periods recorded for this patient.</p>
@@ -146,21 +65,8 @@
 						<div class="min-w-0 space-y-1">
 							<div class="flex flex-wrap items-center gap-2">
 								<a href={itemHref(item.id)} class="font-semibold text-primary-700 hover:underline">
-									{item.auth_number ?? 'Pending approval (no auth #)'}
+									{item.auth_number ?? 'Authorization number not set'}
 								</a>
-								{#if item.id === current.renewed_from_id}
-									<span
-										class="rounded-full border border-surface-300 bg-surface-100 px-2 py-0.5 text-xs font-medium text-surface-700"
-									>
-										Predecessor
-									</span>
-								{:else if item.id === current.successor_id}
-									<span
-										class="rounded-full border border-primary-300 bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-800"
-									>
-										Successor
-									</span>
-								{/if}
 							</div>
 							<p class="text-sm break-words text-surface-700">
 								<span>{item.facility_name}</span>
@@ -171,7 +77,6 @@
 
 						<AuthorizationStatusBadge
 							status={item.status}
-							progress={item.progress}
 							startsInFuture={item.starts_in_future}
 							startDate={item.start_date}
 							compact
@@ -199,6 +104,22 @@
 							<dt class="text-surface-500">Member ID</dt>
 							<dd class="font-medium break-all text-surface-800">{item.member_id ?? '—'}</dd>
 						</div>
+						{#if item.renewal_requested_at}
+							<div>
+								<dt class="text-surface-500">Renewal requested</dt>
+								<dd class="font-medium text-surface-800">
+									{formatDate(item.renewal_requested_at, timestampOptions)}
+								</dd>
+							</div>
+						{/if}
+						{#if item.renewal_received_at}
+							<div>
+								<dt class="text-surface-500">Approval received</dt>
+								<dd class="font-medium text-surface-800">
+									{formatDate(item.renewal_received_at, timestampOptions)}
+								</dd>
+							</div>
+						{/if}
 					</dl>
 				</article>
 			{/each}

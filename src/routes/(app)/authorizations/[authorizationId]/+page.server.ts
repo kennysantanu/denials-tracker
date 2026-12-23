@@ -1,12 +1,13 @@
 import { error } from '@sveltejs/kit';
 import { sanitizeReturnTo } from '$lib/authorization/filters';
+import { canRecordRenewalApproval } from '$lib/authorization/permissions';
 import {
 	handleCorrectAuthorizationAction,
 	handleDeleteAuthorizationAction,
 	handleReceiveRenewalAction,
 	handleRequestRenewalAction,
 	handleSetAuthorizationClosedAction,
-	handleUndoReceiptAction,
+	handleResetToRequestedAction,
 	handleUndoRequestAction,
 	handleUpdateAuthorizationAction
 } from '$lib/server/authorizationActions';
@@ -87,8 +88,13 @@ export const load: PageServerLoad = async (event) => {
 			: null;
 
 	const initialModeParam = event.url.searchParams.get('mode');
+	if (initialModeParam === 'receive') {
+		await requireAuthorizationAccess(event, 'receive', authorizationId);
+	}
 	const initialMode =
-		initialModeParam === 'edit' || initialModeParam === 'correct' || initialModeParam === 'receive'
+		initialModeParam === 'edit' ||
+		initialModeParam === 'correct' ||
+		(initialModeParam === 'receive' && canRecordRenewalApproval(authorization))
 			? initialModeParam
 			: null;
 
@@ -137,10 +143,7 @@ export const actions: Actions = {
 	undoRequest: (event) =>
 		handleUndoRequestAction(event, parseAuthorizationIdParam(event.params.authorizationId)),
 	receive: (event) =>
-		handleReceiveRenewalAction(event, {
-			routeAuthId: parseAuthorizationIdParam(event.params.authorizationId),
-			redirectOnSuccess: true
-		}),
-	undoReceipt: (event) =>
-		handleUndoReceiptAction(event, parseAuthorizationIdParam(event.params.authorizationId))
+		handleReceiveRenewalAction(event, parseAuthorizationIdParam(event.params.authorizationId)),
+	resetToRequested: (event) =>
+		handleResetToRequestedAction(event, parseAuthorizationIdParam(event.params.authorizationId))
 };

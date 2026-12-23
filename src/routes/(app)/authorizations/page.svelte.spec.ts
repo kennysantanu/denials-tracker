@@ -79,7 +79,7 @@ const sampleAuth = {
 	is_closed: false,
 	renewal_requested_at: null,
 	renewal_received_at: null,
-	renewed_from_id: null,
+
 	updated_at: '2026-12-16T10:00:00.123456+00:00',
 	status: 'active',
 	progress: 'not_requested',
@@ -289,7 +289,9 @@ describe('/authorizations +page.svelte', () => {
 			} as any
 		});
 
-		await expect.element(page.getByRole('combobox', { name: 'Results per page' })).toHaveValue('15');
+		await expect
+			.element(page.getByRole('combobox', { name: 'Results per page' }))
+			.toHaveValue('15');
 		const sortSelect = page.getByRole('combobox', { name: 'Sort by' });
 		await expect.element(sortSelect).toHaveValue('');
 		expect(sortSelect.element().querySelector('option[value=""]')?.textContent?.trim()).toBe(

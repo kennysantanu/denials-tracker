@@ -3,6 +3,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../../src/lib/supabase';
 import {
 	createAuthorization,
+	getAuthorization,
 	receiveAuthorizationRenewal,
 	requestAuthorizationRenewal,
 	setAuthorizationClosed,
@@ -480,7 +481,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await expect(page.locator('input[name="qty"]')).toHaveValue('24');
 			await expect(page.getByTestId('selected-patient-summary')).toBeVisible();
 
-			// 3. Clear optional fields to save as Pending approval -> redirects to detail page
+			// 3. Clear optional fields and save -> redirects to detail page
 			await page.locator('input[name="auth_number"]').fill('');
 			await page.locator('input[name="start_date"]').fill('');
 			await page.locator('input[name="end_date"]').fill('');
@@ -490,7 +491,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			const createdId1 = Number(new URL(page.url()).pathname.split('/').pop());
 			tracker.authorizationIds.push(createdId1);
 
-			await expect(page.getByTestId('authorization-status-badge')).toHaveText('Pending approval');
+			await expect(page.getByTestId('authorization-status-badge')).toHaveText('Active');
 			const detailHeaders = await page.request.get(`/authorizations/${createdId1}`, {
 				maxRedirects: 0
 			});
@@ -757,7 +758,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				tracker.authorizationIds.push(created.data);
 			}
 
-			// Create a received (closed) predecessor + successor for historical correction test
+			// Record approval and manually close the historical authorization.
 			const predCreate = await createAuthorization(
 				admin.client,
 				{
@@ -825,6 +826,16 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			const succId = recRes.data;
 			tracker.authorizationIds.push(succId);
 
+			const received = await getAuthorization(admin.client, predId, clinicToday());
+			expect(received.error).toBeNull();
+			expect(received.data?.authorization.is_closed).toBe(false);
+			const closed = await setAuthorizationClosed(
+				admin.client,
+				{ id: predId, expectedUpdatedAt: received.data!.authorization.updated_at, closed: true },
+				AUDIT_CTX
+			);
+			expect(closed.error).toBeNull();
+
 			await page.setViewportSize({ width: 1440, height: 900 });
 			await signInCustom(page, admin.email, admin.password);
 
@@ -877,34 +888,20 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 
 			// 4. Open Correct via row kebab menu: opens correction form, strips ?mode=correct, verifies rules, and returns to read view after save
 			const predRow = page.locator('tbody tr', { hasText: `PRED-${suffix}` });
-			await expect(predRow.getByTestId('authorization-status-badge')).toHaveText('Received');
+			await expect(predRow.getByTestId('authorization-status-badge')).toHaveText('Closed');
 			await predRow.getByRole('button', { name: /Actions for/ }).click();
 			await page.getByRole('menuitem', { name: 'Correct', exact: true }).click();
 			await expect(page).toHaveURL(new RegExp(`/authorizations/${predId}`));
 			await expect(page).not.toHaveURL(/mode=correct/);
-			await expect(page.getByTestId('renewal-links')).toBeVisible();
-			await expect(page.getByRole('link', { name: `Auth #SUCC-${suffix}` })).toBeVisible();
+			await expect(page.getByTestId('renewal-links')).toHaveCount(0);
+			await expect(page.getByText('Renewed by', { exact: true })).toHaveCount(0);
 			await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
-			await expect(page.getByRole('button', { name: 'Reopen' })).toHaveCount(0);
+			await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible();
 			await expect(page.getByRole('button', { name: 'Delete' })).toHaveCount(0);
 
 			const corrSection = page.getByTestId('historical-correction-section');
 			await expect(corrSection).toBeVisible();
 
-			// Clearing auth_number on received authorization returns field validation error (no raw DB error)
-			await corrSection.locator('input[name="auth_number"]').fill('');
-			await corrSection.locator('input[name="confirm_correction"]').check();
-			await corrSection.getByRole('button', { name: 'Save correction' }).click();
-
-			await expect(
-				corrSection
-					.getByText('Authorization number cannot be cleared on a received authorization')
-					.first()
-			).toBeVisible();
-			await expect(corrSection).not.toContainText('22023');
-			await expect(corrSection).not.toContainText('P0001');
-
-			// Valid correction saves, closes the correction form (returns to read view), and preserves closed & received lifecycle timestamps
 			const beforeSnap = await dbAdmin
 				.from('authorizations')
 				.select('is_closed, renewal_requested_at, renewal_received_at')
@@ -912,12 +909,12 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 				.single();
 			if (beforeSnap.error) throw beforeSnap.error;
 
-			await corrSection.locator('input[name="auth_number"]').fill(`PRED-${suffix}-FIX`);
+			await corrSection.locator('input[name="auth_number"]').fill('');
+			await corrSection.locator('input[name="confirm_correction"]').check();
 			await corrSection.locator('textarea[name="notes"]').fill('Corrected historical note');
 			await corrSection.getByRole('button', { name: 'Save correction' }).click();
 
 			await expect(corrSection).toHaveCount(0);
-			await expect(page.getByText(`PRED-${suffix}-FIX`).first()).toBeVisible();
 			await expect(page.getByText('Corrected historical note')).toBeVisible();
 
 			const afterSnap = await dbAdmin
@@ -929,7 +926,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			expect(afterSnap.data.is_closed).toBe(true);
 			expect(afterSnap.data.renewal_requested_at).toBe(beforeSnap.data.renewal_requested_at);
 			expect(afterSnap.data.renewal_received_at).toBe(beforeSnap.data.renewal_received_at);
-			expect(afterSnap.data.auth_number).toBe(`PRED-${suffix}-FIX`);
+			expect(afterSnap.data.auth_number).toBeNull();
 			expect(afterSnap.data.notes).toBe('Corrected historical note');
 		} finally {
 			await cleanupTracker(dbAdmin, tracker);
@@ -1148,7 +1145,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 	test('renders compact Auths list without Member ID, keeps Facility and Insurance separate, enforces single badge priority and future-start text, and runs row actions through kebab menu', async ({
 		page,
 		dbAdmin
-	}) => {
+	}, testInfo) => {
 		const tracker = createTracker();
 		try {
 			const suffix = randomUUID().slice(0, 8);
@@ -1223,7 +1220,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			const futureId = futureRes.data;
 			tracker.authorizationIds.push(futureId);
 
-			// 2. Overdue renewal_due + requested => badge "Requested" (priority over renewal_due), red renew_on
+			// 2. A requested authorization remains Active and shows the overdue renewal date.
 			const reqPatientId = await makePatient('RequestedTwo');
 			const reqCreate = await createAuthorization(
 				editor.client,
@@ -1258,7 +1255,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			);
 			if (reqMark.error) throw reqMark.error;
 
-			// 3. Expired + requested => badge "Expired" (priority over requested)
+			// 3. An expired authorization stays Expired after a request.
 			const expPatientId = await makePatient('ExpiredThree');
 			const expCreate = await createAuthorization(
 				editor.client,
@@ -1293,7 +1290,7 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			);
 			if (expMark.error) throw expMark.error;
 
-			// 4. Pending approval (no auth_number/dates) — will also be deleted via kebab menu
+			// 4. An incomplete open authorization is Active.
 			const pendPatientId = await makePatient('PendingFour');
 			const pendCreate = await createAuthorization(
 				editor.client,
@@ -1456,16 +1453,14 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			await page.setViewportSize({ width: 1440, height: 900 });
 
 			const requestedRow = page.locator(`tbody tr[data-authorization-id="${reqCreate.data}"]`);
-			await expect(requestedRow.getByTestId('authorization-status-badge')).toHaveText('Requested');
+			await expect(requestedRow.getByTestId('authorization-status-badge')).toHaveText('Active');
 			await expect(requestedRow.locator('span.text-red-700')).toHaveText(formatDate(overdueRenew));
 
 			const expiredRow = page.locator(`tbody tr[data-authorization-id="${expCreate.data}"]`);
 			await expect(expiredRow.getByTestId('authorization-status-badge')).toHaveText('Expired');
 
 			const pendingRow = page.locator(`tbody tr[data-authorization-id="${pendCreate.data}"]`);
-			await expect(pendingRow.getByTestId('authorization-status-badge')).toHaveText(
-				'Pending approval'
-			);
+			await expect(pendingRow.getByTestId('authorization-status-badge')).toHaveText('Active');
 			const pendingAuthNumber = pendingRow.getByRole('cell').nth(3);
 			await expect(pendingAuthNumber).toHaveText('—');
 			await expect(pendingAuthNumber.getByRole('button')).toHaveCount(0);
@@ -1473,12 +1468,23 @@ test.describe('Authorizations UI, navigation, search, and CRUD', () => {
 			const closedTr = page.locator(`tbody tr[data-authorization-id="${closedCreate.data}"]`);
 			await expect(closedTr.getByTestId('authorization-status-badge')).toHaveText('Closed');
 
+			await page.screenshot({
+				path: testInfo.outputPath('authorization-statuses-desktop.png'),
+				fullPage: true
+			});
+			await page.setViewportSize({ width: 390, height: 844 });
+			await page.screenshot({
+				path: testInfo.outputPath('authorization-statuses-mobile.png'),
+				fullPage: true
+			});
+			await page.setViewportSize({ width: 1440, height: 900 });
+
 			await page.getByRole('button', { name: 'Status', exact: true }).click();
 			await expect(page.locator('tbody').getByTestId('authorization-status-badge')).toHaveText([
 				'Closed',
-				'Pending approval',
 				'Expired',
-				'Requested',
+				'Active',
+				'Active',
 				'Active'
 			]);
 

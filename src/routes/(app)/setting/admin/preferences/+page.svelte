@@ -426,6 +426,13 @@
 										and inherit built-in behavior.
 									</span>
 								</label>
+								{#if pref.name === AUTHORIZATIONS_DEFAULT_VIEW_PREFERENCE_NAME && data.legacyAuthorizationDefault}
+									<p role="alert" class="text-xs text-surface-800">
+										This default uses a removed authorization status. Authorizations uses the
+										built-in view for users who would inherit this default. Valid personal defaults
+										still apply.
+									</p>
+								{/if}
 								{#if exampleJson}
 									<details class="rounded-base border border-surface-200 bg-surface-50 p-3">
 										<summary class="cursor-pointer text-xs font-medium text-surface-700">

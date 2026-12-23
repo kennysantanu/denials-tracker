@@ -37,7 +37,7 @@ const sampleRows: AuthorizationListItem[] = [
 		is_closed: false,
 		renewal_requested_at: null,
 		renewal_received_at: null,
-		renewed_from_id: null,
+
 		updated_at: '2026-12-16T10:00:00.123456+00:00',
 		status: 'active',
 		progress: 'not_requested',
@@ -57,16 +57,16 @@ const sampleRows: AuthorizationListItem[] = [
 		auth_number: null,
 		member_id: 'MEM-ARCH',
 		qty: null,
-		start_date: null,
-		end_date: null,
+		start_date: '2026-10-01',
+		end_date: '2026-11-30',
 		renew_on: null,
 		request_method: null,
 		is_closed: false,
 		renewal_requested_at: null,
 		renewal_received_at: null,
-		renewed_from_id: null,
+
 		updated_at: '2026-12-16T11:00:00.123456+00:00',
-		status: 'pending_approval',
+		status: 'expired',
 		progress: 'not_requested',
 		starts_in_future: false,
 		is_overdue: false
@@ -91,9 +91,9 @@ const sampleRows: AuthorizationListItem[] = [
 		is_closed: false,
 		renewal_requested_at: '2026-12-02T10:00:00Z',
 		renewal_received_at: null,
-		renewed_from_id: null,
+
 		updated_at: '2026-12-16T12:00:00.123456+00:00',
-		status: 'renewal_due',
+		status: 'active',
 		progress: 'requested',
 		starts_in_future: false,
 		is_overdue: true
@@ -184,8 +184,16 @@ describe('AuthorizationTable.svelte', () => {
 	});
 
 	it('omits Member ID, keeps Facility and Insurance separate, uses compact row styling, single badge, and kebab actions', async () => {
+		const renewed = {
+			...sampleRows[2],
+			id: 4,
+			patient_last_name: 'Renewed',
+			is_overdue: false,
+			progress: 'received' as const,
+			renewal_received_at: '2026-12-04T10:00:00Z'
+		};
 		const { container } = render(AuthorizationTable, {
-			authorizations: sampleRows,
+			authorizations: [...sampleRows, renewed],
 			effectivePermissions: {
 				'authorization.read': true,
 				'patient.read': true,
@@ -232,7 +240,7 @@ describe('AuthorizationTable.svelte', () => {
 		const badges = Array.from(
 			container.querySelectorAll('[data-testid="authorization-status-badge"]')
 		).map((el) => el.textContent?.trim());
-		expect(badges).toEqual(['Active', 'Pending approval', 'Requested']);
+		expect(badges).toEqual(['Active', 'Expired', 'Active', 'Active']);
 		await expect.element(page.getByText('Starts 01/15/2027')).toBeVisible();
 		await expect.element(page.getByText('Overdue', { exact: true })).not.toBeInTheDocument();
 		await expect.element(page.getByTestId('renewal-progress-badge')).not.toBeInTheDocument();
@@ -240,6 +248,10 @@ describe('AuthorizationTable.svelte', () => {
 		const overdueRow = container.querySelector('tr[data-authorization-id="3"]') as HTMLElement;
 		const overdueDateSpan = overdueRow.querySelector('span.text-red-700');
 		expect(overdueDateSpan?.textContent?.trim()).toBe('12/01/2026');
+
+		const renewedRow = container.querySelector('tr[data-authorization-id="4"]') as HTMLElement;
+		expect(renewedRow.textContent).toContain('12/01/2026');
+		expect(renewedRow.querySelector('span.text-red-700')).toBeNull();
 
 		// No separate View/Edit buttons outside kebab menu
 		await expect

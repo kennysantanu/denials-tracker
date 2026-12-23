@@ -1,49 +1,32 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
+	import { untrack } from 'svelte';
 	import {
 		REQUEST_METHODS,
 		type AuthorizationDetailItem,
-		type AuthorizationRenewalItem,
 		type FacilityRow,
-		type RequestMethod
+		type RenewalStatus
 	} from '$lib/authorization/types';
+	import { authorizationFieldsSchema } from '$lib/schemas/authorization';
 	import { toastError, toastSuccess } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
-	import AuthorizationStatusBadge from './AuthorizationStatusBadge.svelte';
+	import type { AuthorizationFormErrors } from './AuthorizationForm.svelte';
+	import RenewalStatusBadge from './RenewalStatusBadge.svelte';
 
-	export type ReceivePredecessor =
-		| AuthorizationDetailItem
-		| (AuthorizationRenewalItem & { notes?: string | null });
-
-	export interface ReceiveRenewalErrors {
-		facility_id?: string[];
-		insurance_id?: string[];
-		auth_number?: string[];
-		member_id?: string[];
-		qty?: string[];
-		start_date?: string[];
-		end_date?: string[];
-		renew_on?: string[];
-		request_method?: string[];
-		notes?: string[];
-	}
-
-	export interface ReceiveRenewalSuccessPayload {
-		predecessorId: number;
-		successorId: number;
-		successorAuthNumber: string | null;
-		message: string;
-	}
+	export type ReceiveRenewalErrors = Omit<AuthorizationFormErrors, 'patient_id' | 'new_patient'>;
+	export type ReceiveRenewalValues = Partial<
+		Record<keyof ReceiveRenewalErrors, string | number | null>
+	>;
 
 	let {
-		predecessor,
+		authorization,
 		facilities,
 		insurances,
 		facilitiesLoadFailed = false,
 		insurancesLoadFailed = false,
 		action = '?/receive',
-		returnTo,
+		initialValues,
 		errors: externalErrors = {},
 		formError: externalFormError = null,
 		formErrorCode = null,
@@ -51,60 +34,68 @@
 		onSuccess,
 		onRefresh
 	}: {
-		predecessor: ReceivePredecessor;
+		authorization: AuthorizationDetailItem;
 		facilities: FacilityRow[];
 		insurances: { id: number; name: string }[];
 		facilitiesLoadFailed?: boolean;
 		insurancesLoadFailed?: boolean;
 		action?: string;
-		returnTo?: string;
+		initialValues?: ReceiveRenewalValues;
 		errors?: ReceiveRenewalErrors;
 		formError?: string | null;
 		formErrorCode?: string | null;
 		onCancel?: () => void;
-		onSuccess?: (payload: ReceiveRenewalSuccessPayload) => void | Promise<void>;
+		onSuccess?: (message: string) => void | Promise<void>;
 		onRefresh?: () => void | Promise<void>;
 	} = $props();
 
-	let facilityId = $state('');
-	let insuranceId = $state('');
-	let memberId = $state('');
-	let requestMethod = $state<RequestMethod | ''>('');
-	let notes = $state('');
+	function formValues(source: AuthorizationDetailItem, submitted?: ReceiveRenewalValues) {
+		if (submitted) {
+			return {
+				facility_id: String(submitted.facility_id ?? ''),
+				insurance_id: String(submitted.insurance_id ?? ''),
+				auth_number: String(submitted.auth_number ?? ''),
+				member_id: String(submitted.member_id ?? ''),
+				qty: String(submitted.qty ?? ''),
+				start_date: String(submitted.start_date ?? ''),
+				end_date: String(submitted.end_date ?? ''),
+				renew_on: String(submitted.renew_on ?? ''),
+				request_method: String(submitted.request_method ?? ''),
+				notes: String(submitted.notes ?? '')
+			};
+		}
 
-	let authNumber = $state('');
-	let qty = $state('');
-	let startDate = $state('');
-	let endDate = $state('');
-	let renewOn = $state('');
+		return {
+			facility_id: String(source.facility_id),
+			insurance_id: String(source.insurance_id),
+			auth_number: source.auth_number ?? '',
+			member_id: source.member_id ?? '',
+			qty: source.qty === null ? '' : String(source.qty),
+			start_date: '',
+			end_date: '',
+			renew_on: '',
+			request_method: source.request_method ?? '',
+			notes: source.notes ?? ''
+		};
+	}
 
+	let values = $state(untrack(() => formValues(authorization, initialValues)));
 	let submitting = $state(false);
 	let refreshing = $state(false);
 	let localErrors = $state<ReceiveRenewalErrors>({});
 	let localFormError = $state<string | null>(null);
 	let localFormConflict = $state(false);
-	let initializedKey = $state<string | null>(null);
+	let initializedKey = $state(untrack(() => `${authorization.id}:${authorization.updated_at}`));
 
 	function isConflictCode(code: string | null | undefined): boolean {
-		return code === 'stale_record' || code === 'stale_successor' || code === 'duplicate_successor';
+		return code === 'stale_record' || code === 'already_received';
 	}
 
 	$effect(() => {
-		const key = `${predecessor.id}:${predecessor.updated_at}`;
+		const key = `${authorization.id}:${authorization.updated_at}`;
 		if (initializedKey === key) return;
 		initializedKey = key;
-
-		facilityId = String(predecessor.facility_id);
-		insuranceId = String(predecessor.insurance_id);
-		memberId = predecessor.member_id ?? '';
-		requestMethod = predecessor.request_method ?? '';
-		notes = predecessor.notes ?? '';
-
-		authNumber = '';
-		qty = '';
-		startDate = '';
-		endDate = '';
-		renewOn = '';
+		values = formValues(authorization);
 		localErrors = {};
 		localFormError = null;
 		localFormConflict = false;
@@ -118,11 +109,11 @@
 	let activeFormConflict = $derived(localFormConflict || isConflictCode(formErrorCode));
 
 	let effectiveFacilities = $derived.by(() => {
-		if (!facilities.some((f) => f.id === predecessor.facility_id)) {
+		if (!facilities.some((f) => f.id === authorization.facility_id)) {
 			return [
 				{
-					id: predecessor.facility_id,
-					name: predecessor.facility_name,
+					id: authorization.facility_id,
+					name: authorization.facility_name,
 					created_at: '',
 					updated_at: ''
 				},
@@ -133,13 +124,22 @@
 	});
 
 	let effectiveInsurances = $derived.by(() => {
-		if (!insurances.some((ins) => ins.id === predecessor.insurance_id)) {
-			return [{ id: predecessor.insurance_id, name: predecessor.insurance_name }, ...insurances];
+		if (!insurances.some((ins) => ins.id === authorization.insurance_id)) {
+			return [
+				{ id: authorization.insurance_id, name: authorization.insurance_name },
+				...insurances
+			];
 		}
 		return insurances;
 	});
 
-	let missingPriorRequest = $derived(predecessor.renewal_requested_at === null);
+	let renewalStatus = $derived<RenewalStatus>(
+		authorization.renewal_received_at
+			? 'renewed'
+			: authorization.renewal_requested_at
+				? 'requested'
+				: 'not_requested'
+	);
 
 	function formatValidity(start: string | null, end: string | null): string {
 		if (!start && !end) return 'Not set';
@@ -172,10 +172,10 @@
 	<div class="flex flex-wrap items-start justify-between gap-3 border-b border-surface-200 pb-4">
 		<div>
 			<h2 id="receive-renewal-heading" class="text-lg font-semibold text-surface-900">
-				Receive renewal
+				Received approval
 			</h2>
 			<p class="mt-1 text-sm text-surface-600">
-				Saving creates the new successor authorization and closes the current approval in one step.
+				Saving creates a new authorization and marks the current authorization Renewed.
 			</p>
 		</div>
 		{#if onCancel}
@@ -189,17 +189,6 @@
 			</button>
 		{/if}
 	</div>
-
-	{#if missingPriorRequest}
-		<div
-			class="rounded-base border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-950"
-			role="status"
-			data-testid="receive-without-request-notice"
-		>
-			This approval was not marked requested yet. Saving records the receipt and fills the missing
-			request timestamp automatically.
-		</div>
-	{/if}
 
 	{#if activeFormError}
 		<div
@@ -244,64 +233,60 @@
 					Current approval
 				</p>
 				<p class="text-base font-semibold text-surface-900">
-					{predecessor.patient_last_name}, {predecessor.patient_first_name}
+					{authorization.patient_last_name}, {authorization.patient_first_name}
 				</p>
-				<AuthorizationStatusBadge
-					status={predecessor.status}
-					progress={predecessor.progress}
-					startsInFuture={predecessor.starts_in_future}
-					startDate={predecessor.start_date}
-					compact
-				/>
+				<RenewalStatusBadge status={renewalStatus} />
 			</div>
 
 			<dl class="space-y-2 border-t border-surface-200 pt-3 text-xs">
 				<div>
 					<dt class="text-surface-500">Authorization #</dt>
 					<dd class="font-mono font-semibold break-all text-surface-900">
-						{predecessor.auth_number ?? '—'}
+						{authorization.auth_number ?? '—'}
 					</dd>
 				</div>
 				<div>
 					<dt class="text-surface-500">Facility</dt>
-					<dd class="font-medium break-words text-surface-900">{predecessor.facility_name}</dd>
+					<dd class="font-medium break-words text-surface-900">{authorization.facility_name}</dd>
 				</div>
 				<div>
 					<dt class="text-surface-500">Insurance</dt>
-					<dd class="font-medium break-words text-surface-900">{predecessor.insurance_name}</dd>
+					<dd class="font-medium break-words text-surface-900">{authorization.insurance_name}</dd>
 				</div>
 				<div class="grid grid-cols-2 gap-2">
 					<div>
 						<dt class="text-surface-500">Member ID</dt>
-						<dd class="font-mono break-all text-surface-900">{predecessor.member_id ?? '—'}</dd>
+						<dd class="font-mono break-all text-surface-900">{authorization.member_id ?? '—'}</dd>
 					</div>
 					<div>
 						<dt class="text-surface-500">Approved qty</dt>
-						<dd class="font-medium text-surface-900 tabular-nums">{predecessor.qty ?? '—'}</dd>
+						<dd class="font-medium text-surface-900 tabular-nums">{authorization.qty ?? '—'}</dd>
 					</div>
 				</div>
 				<div>
 					<dt class="text-surface-500">Validity dates</dt>
 					<dd class="font-medium text-surface-900">
-						{formatValidity(predecessor.start_date, predecessor.end_date)}
+						{formatValidity(authorization.start_date, authorization.end_date)}
 					</dd>
 				</div>
 				<div class="grid grid-cols-2 gap-2">
 					<div>
 						<dt class="text-surface-500">Renew on</dt>
-						<dd class="font-medium {predecessor.is_overdue ? 'text-red-700' : 'text-surface-900'}">
-							{predecessor.renew_on ? formatDate(predecessor.renew_on) : '—'}
+						<dd
+							class="font-medium {authorization.is_overdue ? 'text-red-700' : 'text-surface-900'}"
+						>
+							{authorization.renew_on ? formatDate(authorization.renew_on) : '—'}
 						</dd>
 					</div>
 					<div>
 						<dt class="text-surface-500">Method</dt>
-						<dd class="font-medium text-surface-900">{predecessor.request_method ?? '—'}</dd>
+						<dd class="font-medium text-surface-900">{authorization.request_method ?? '—'}</dd>
 					</div>
 				</div>
 			</dl>
 		</aside>
 
-		<!-- New successor approval form -->
+		<!-- New authorization form -->
 		<form
 			method="POST"
 			{action}
@@ -311,38 +296,27 @@
 					cancel();
 					return;
 				}
-				submitting = true;
 				localErrors = {};
 				localFormError = null;
 				localFormConflict = false;
+				const validation = authorizationFieldsSchema.safeParse(values);
+				if (!validation.success) {
+					localErrors = validation.error.flatten().fieldErrors;
+					cancel();
+					return;
+				}
+				submitting = true;
 
 				return async ({ result, update }) => {
 					try {
-						if (result.type === 'redirect') {
-							toastSuccess('Renewal received and new authorization created.');
-							await update();
-						} else if (result.type === 'success') {
-							const dataObj = result.data as Record<string, unknown> | undefined;
+						if (result.type === 'success') {
 							const msg =
-								typeof dataObj?.message === 'string'
-									? dataObj.message
-									: 'Renewal received and new authorization created.';
-							const successorId =
-								typeof dataObj?.successorId === 'number' ? dataObj.successorId : 0;
-							const predecessorId =
-								typeof dataObj?.predecessorId === 'number' ? dataObj.predecessorId : predecessor.id;
-							const successorAuthNumber =
-								typeof dataObj?.successorAuthNumber === 'string'
-									? dataObj.successorAuthNumber
-									: null;
+								typeof result.data?.message === 'string'
+									? result.data.message
+									: 'Approval recorded and new authorization created.';
 							toastSuccess(msg);
 							if (onSuccess) {
-								await onSuccess({
-									predecessorId,
-									successorId,
-									successorAuthNumber,
-									message: msg
-								});
+								await onSuccess(msg);
 							} else {
 								await update({ reset: false });
 							}
@@ -372,21 +346,14 @@
 			}}
 			class="space-y-4 lg:col-span-8"
 		>
-			<input type="hidden" name="id" value={predecessor.id} />
-			<input type="hidden" name="expected_updated_at" value={predecessor.updated_at} />
-			{#if returnTo}
-				<input type="hidden" name="return_to" value={returnTo} />
-			{/if}
+			<input type="hidden" name="id" value={authorization.id} />
+			<input type="hidden" name="expected_updated_at" value={authorization.updated_at} />
 
 			<div class="rounded-base border border-surface-200 bg-surface-50 px-3.5 py-2.5 text-xs">
-				<span class="font-medium text-surface-600">Patient (locked):</span>
+				<span class="font-medium text-surface-600">Patient:</span>
 				<span class="ml-1.5 font-semibold text-surface-900">
-					{predecessor.patient_last_name}, {predecessor.patient_first_name}
+					{authorization.patient_last_name}, {authorization.patient_first_name}
 				</span>
-				<p class="mt-0.5 text-surface-500">
-					The successor may be saved as Pending approval if the authorization number or validity
-					dates are not finalized yet.
-				</p>
 			</div>
 
 			<div class="grid gap-4 sm:grid-cols-2">
@@ -396,7 +363,7 @@
 					</span>
 					<select
 						name="facility_id"
-						bind:value={facilityId}
+						bind:value={values.facility_id}
 						class="select text-sm"
 						aria-invalid={mergedErrors.facility_id?.[0] ? 'true' : undefined}
 						aria-describedby={mergedErrors.facility_id?.[0] ? 'receive-facility-error' : undefined}
@@ -419,7 +386,7 @@
 					</span>
 					<select
 						name="insurance_id"
-						bind:value={insuranceId}
+						bind:value={values.insurance_id}
 						class="select text-sm"
 						aria-invalid={mergedErrors.insurance_id?.[0] ? 'true' : undefined}
 						aria-describedby={mergedErrors.insurance_id?.[0]
@@ -445,8 +412,8 @@
 					<input
 						name="auth_number"
 						type="text"
-						bind:value={authNumber}
-						placeholder="Enter new auth # (or leave blank if pending)"
+						bind:value={values.auth_number}
+						placeholder="Leave blank if unavailable"
 						class="input text-sm"
 						aria-invalid={mergedErrors.auth_number?.[0] ? 'true' : undefined}
 						aria-describedby={mergedErrors.auth_number?.[0]
@@ -466,7 +433,7 @@
 						name="qty"
 						type="text"
 						inputmode="numeric"
-						bind:value={qty}
+						bind:value={values.qty}
 						placeholder="Whole number (e.g., 36)"
 						class="input text-sm"
 						aria-invalid={mergedErrors.qty?.[0] ? 'true' : undefined}
@@ -484,7 +451,7 @@
 					<input
 						name="start_date"
 						type="date"
-						bind:value={startDate}
+						bind:value={values.start_date}
 						class="input text-sm"
 						aria-invalid={mergedErrors.start_date?.[0] ? 'true' : undefined}
 						aria-describedby={mergedErrors.start_date?.[0] ? 'receive-start-date-error' : undefined}
@@ -501,7 +468,7 @@
 					<input
 						name="end_date"
 						type="date"
-						bind:value={endDate}
+						bind:value={values.end_date}
 						class="input text-sm"
 						aria-invalid={mergedErrors.end_date?.[0] ? 'true' : undefined}
 						aria-describedby={mergedErrors.end_date?.[0] ? 'receive-end-date-error' : undefined}
@@ -518,7 +485,7 @@
 					<input
 						name="renew_on"
 						type="date"
-						bind:value={renewOn}
+						bind:value={values.renew_on}
 						class="input text-sm"
 						aria-invalid={mergedErrors.renew_on?.[0] ? 'true' : undefined}
 						aria-describedby={mergedErrors.renew_on?.[0] ? 'receive-renew-on-error' : undefined}
@@ -537,7 +504,7 @@
 					<input
 						name="member_id"
 						type="text"
-						bind:value={memberId}
+						bind:value={values.member_id}
 						class="input text-sm"
 						aria-invalid={mergedErrors.member_id?.[0] ? 'true' : undefined}
 						aria-describedby={mergedErrors.member_id?.[0] ? 'receive-member-id-error' : undefined}
@@ -553,7 +520,7 @@
 					<span class="label-text text-xs font-medium">Request method</span>
 					<select
 						name="request_method"
-						bind:value={requestMethod}
+						bind:value={values.request_method}
 						class="select text-sm"
 						aria-invalid={mergedErrors.request_method?.[0] ? 'true' : undefined}
 						aria-describedby={mergedErrors.request_method?.[0]
@@ -578,7 +545,7 @@
 				<textarea
 					name="notes"
 					rows="3"
-					bind:value={notes}
+					bind:value={values.notes}
 					class="textarea text-sm"
 					aria-invalid={mergedErrors.notes?.[0] ? 'true' : undefined}
 					aria-describedby={mergedErrors.notes?.[0] ? 'receive-notes-error' : undefined}
@@ -597,7 +564,7 @@
 					</button>
 				{/if}
 				<button type="submit" disabled={submitting} class="btn preset-filled-primary-500">
-					{submitting ? 'Saving renewal...' : 'Save received renewal'}
+					{submitting ? 'Saving...' : 'Save approval'}
 				</button>
 			</div>
 		</form>
