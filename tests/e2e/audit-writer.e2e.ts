@@ -503,11 +503,14 @@ test('write_event enforces per-event payload schemas for audit and app streams',
 			p_ip: null,
 			p_user_agent: null,
 			p_payload: {
-				action: 'login',
+				action: 'login_failed',
 				resource_type: 'session'
 			}
 		});
 		expect(missingRequired.error?.code).toBe('22023');
+		expect(missingRequired.error?.message).toContain(
+			'Missing required payload key "email" for audit:login_failed|session'
+		);
 
 		const nullDetailsRequired = await dbAdmin.rpc('write_event', {
 			p_stream: 'audit',
@@ -516,14 +519,14 @@ test('write_event enforces per-event payload schemas for audit and app streams',
 			p_ip: null,
 			p_user_agent: null,
 			p_payload: {
-				action: 'login',
+				action: 'login_failed',
 				resource_type: 'session',
 				details: null
 			}
 		});
 		expect(nullDetailsRequired.error?.code).toBe('22023');
 		expect(nullDetailsRequired.error?.message).toContain(
-			'Missing required payload key "email" for audit:login|session'
+			'Missing required payload key "email" for audit:login_failed|session'
 		);
 
 		// 5. Nested object (and nested object in array) in a no-nested pair is rejected 22023
@@ -750,6 +753,182 @@ test('write_event accepts trigger|backup audit event and persists its row', asyn
 		});
 	} finally {
 		const cleanup = await dbAdmin.from('audit_log').delete().eq('request_id', requestId);
+		if (cleanup.error) throw cleanup.error;
+	}
+});
+
+test('write_event accepts minimized and legacy login|session payloads while requiring email on login_failed|session', async ({
+	dbAdmin
+}) => {
+	const editorId = credentials('editor').id;
+	const omittedRequestId = randomUUID();
+	const nullDetailsRequestId = randomUUID();
+	const legacyEmailRequestId = randomUUID();
+	const failedLoginRequestId = randomUUID();
+	const rejectedRequestId = randomUUID();
+
+	try {
+		// 1. Successful login without details (omitted) succeeds and stores NULL details with actor attribution
+		const omittedLogin = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: omittedRequestId,
+			p_ip: '203.0.113.20',
+			p_user_agent: null,
+			p_payload: {
+				action: 'login',
+				resource_type: 'session'
+			}
+		});
+		expect(omittedLogin.error).toBeNull();
+
+		const omittedRow = await dbAdmin
+			.from('audit_log')
+			.select('user_id, actor_ref, action, resource_type, details')
+			.eq('request_id', omittedRequestId)
+			.single();
+		expect(omittedRow.error).toBeNull();
+		expect(omittedRow.data).toEqual({
+			user_id: editorId,
+			actor_ref: editorId,
+			action: 'login',
+			resource_type: 'session',
+			details: null
+		});
+
+		// 2. Successful login with explicit details: null succeeds
+		const nullDetailsLogin = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: nullDetailsRequestId,
+			p_ip: '203.0.113.20',
+			p_user_agent: null,
+			p_payload: {
+				action: 'login',
+				resource_type: 'session',
+				details: null
+			}
+		});
+		expect(nullDetailsLogin.error).toBeNull();
+
+		const nullDetailsRow = await dbAdmin
+			.from('audit_log')
+			.select('user_id, actor_ref, action, resource_type, details')
+			.eq('request_id', nullDetailsRequestId)
+			.single();
+		expect(nullDetailsRow.error).toBeNull();
+		expect(nullDetailsRow.data).toEqual({
+			user_id: editorId,
+			actor_ref: editorId,
+			action: 'login',
+			resource_type: 'session',
+			details: null
+		});
+
+		// 3. Previous successful-login payload with email remains accepted for rollout/rollback compatibility
+		const legacyEmailLogin = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: legacyEmailRequestId,
+			p_ip: '203.0.113.20',
+			p_user_agent: null,
+			p_payload: {
+				action: 'login',
+				resource_type: 'session',
+				details: { email: 'legacy-login@example.com' }
+			}
+		});
+		expect(legacyEmailLogin.error).toBeNull();
+
+		const legacyRow = await dbAdmin
+			.from('audit_log')
+			.select('user_id, actor_ref, action, resource_type, details')
+			.eq('request_id', legacyEmailRequestId)
+			.single();
+		expect(legacyRow.error).toBeNull();
+		expect(legacyRow.data).toEqual({
+			user_id: editorId,
+			actor_ref: editorId,
+			action: 'login',
+			resource_type: 'session',
+			details: { email: 'legacy-login@example.com' }
+		});
+
+		// 4. Unexpected keys remain rejected on login|session
+		const extraKeyLogin = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: editorId,
+			p_request_id: rejectedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'login',
+				resource_type: 'session',
+				details: { unexpected_key: 'disallowed' }
+			}
+		});
+		expect(extraKeyLogin.error?.code).toBe('22023');
+		expect(extraKeyLogin.error?.message).toContain(
+			'Unexpected payload key "unexpected_key" for audit:login|session'
+		);
+
+		// 5. Failed login accepts email and rejects empty details object
+		const failedLogin = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: null,
+			p_request_id: failedLoginRequestId,
+			p_ip: '203.0.113.20',
+			p_user_agent: null,
+			p_payload: {
+				action: 'login_failed',
+				resource_type: 'session',
+				details: { email: 'failed-login@example.com' }
+			}
+		});
+		expect(failedLogin.error).toBeNull();
+
+		const failedRow = await dbAdmin
+			.from('audit_log')
+			.select('user_id, actor_ref, action, resource_type, ip_address, details')
+			.eq('request_id', failedLoginRequestId)
+			.single();
+		expect(failedRow.error).toBeNull();
+		expect(failedRow.data).toEqual({
+			user_id: null,
+			actor_ref: null,
+			action: 'login_failed',
+			resource_type: 'session',
+			ip_address: '203.0.113.20',
+			details: { email: 'failed-login@example.com' }
+		});
+
+		const failedEmptyDetails = await dbAdmin.rpc('write_event', {
+			p_stream: 'audit',
+			p_actor_ref: null,
+			p_request_id: rejectedRequestId,
+			p_ip: null,
+			p_user_agent: null,
+			p_payload: {
+				action: 'login_failed',
+				resource_type: 'session',
+				details: {}
+			}
+		});
+		expect(failedEmptyDetails.error?.code).toBe('22023');
+		expect(failedEmptyDetails.error?.message).toContain(
+			'Missing required payload key "email" for audit:login_failed|session'
+		);
+	} finally {
+		const cleanup = await dbAdmin
+			.from('audit_log')
+			.delete()
+			.in('request_id', [
+				omittedRequestId,
+				nullDetailsRequestId,
+				legacyEmailRequestId,
+				failedLoginRequestId,
+				rejectedRequestId
+			]);
 		if (cleanup.error) throw cleanup.error;
 	}
 });
