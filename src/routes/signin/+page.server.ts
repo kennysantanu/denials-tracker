@@ -121,9 +121,7 @@ export const actions: Actions = {
 		}
 
 		// Log successful login (signInWithPassword already returns the user).
-		logAudit(buildEventContext(locals, signInData.user?.id ?? null), 'login', 'session', null, {
-			email
-		});
+		logAudit(buildEventContext(locals, signInData.user?.id ?? null), 'login', 'session');
 
 		redirect(303, redirectTo);
 	}

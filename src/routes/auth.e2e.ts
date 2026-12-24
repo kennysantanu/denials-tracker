@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, signIn } from '../../tests/e2e/fixtures';
+import { credentials, expect, test, signIn } from '../../tests/e2e/fixtures';
 
 test.describe('Authentication', () => {
 	test('signed-out protected request preserves its deep link', async ({ request }) => {
@@ -123,6 +123,110 @@ test.describe('Authentication', () => {
 			await expect(page.getByText('Invalid email or password.', { exact: true })).not.toBeVisible();
 		} finally {
 			const cleanup = await dbAdmin.from('audit_log').delete().eq('action', 'login_failed');
+			if (cleanup.error) throw cleanup.error;
+		}
+	});
+
+	test('successful sign-in omits email from audit details while failed sign-in retains normalized email', async ({
+		page,
+		dbAdmin
+	}) => {
+		const reader = credentials('reader');
+		const failedEmailRaw = `Failed.Audit.${randomUUID()}@Example.COM`;
+		const failedEmailNormalized = failedEmailRaw.trim().toLowerCase();
+
+		const boundary = await dbAdmin
+			.from('audit_log')
+			.select('id')
+			.order('id', { ascending: false })
+			.limit(1);
+		expect(boundary.error).toBeNull();
+		const auditBoundary = boundary.data?.[0]?.id ?? 0;
+
+		try {
+			// Failed sign-in retains normalized email, IP, and timestamp without actor attribution.
+			await page.goto('/signin');
+			await page.getByRole('textbox', { name: 'Email' }).fill(failedEmailRaw);
+			await page.locator('input[name="password"]').fill('wrongpassword-audit');
+			await Promise.all([
+				page.waitForResponse(
+					(res) => res.url().includes('/signin') && res.request().method() === 'POST'
+				),
+				page.locator('button[type="submit"]').click()
+			]);
+			await expect(page.getByText('Invalid email or password.', { exact: true })).toBeVisible();
+
+			let failedRow: {
+				user_id: string | null;
+				actor_ref: string | null;
+				action: string;
+				resource_type: string;
+				ip_address: unknown;
+				created_at: string;
+				details: unknown;
+			} | null = null;
+			await expect
+				.poll(async () => {
+					const { data, error } = await dbAdmin
+						.from('audit_log')
+						.select('user_id, actor_ref, action, resource_type, ip_address, created_at, details')
+						.gt('id', auditBoundary)
+						.eq('action', 'login_failed')
+						.eq('resource_type', 'session')
+						.contains('details', { email: failedEmailNormalized });
+					if (error) throw error;
+					failedRow = data?.[0] ?? null;
+					return data?.length ?? 0;
+				})
+				.toBe(1);
+			expect(failedRow).toMatchObject({
+				user_id: null,
+				actor_ref: null,
+				action: 'login_failed',
+				resource_type: 'session',
+				details: { email: failedEmailNormalized }
+			});
+			expect(typeof failedRow!.ip_address).toBe('string');
+			expect(failedRow!.created_at).toBeTruthy();
+
+			// Successful sign-in records actor attribution and omits email from details.
+			await signIn(page, 'reader');
+
+			let successRow: {
+				user_id: string | null;
+				actor_ref: string | null;
+				action: string;
+				resource_type: string;
+				details: unknown;
+			} | null = null;
+			await expect
+				.poll(async () => {
+					const { data, error } = await dbAdmin
+						.from('audit_log')
+						.select('user_id, actor_ref, action, resource_type, details')
+						.gt('id', auditBoundary)
+						.eq('action', 'login')
+						.eq('resource_type', 'session')
+						.eq('user_id', reader.id);
+					if (error) throw error;
+					successRow = data?.[0] ?? null;
+					return data?.length ?? 0;
+				})
+				.toBe(1);
+			expect(successRow).toEqual({
+				user_id: reader.id,
+				actor_ref: reader.id,
+				action: 'login',
+				resource_type: 'session',
+				details: null
+			});
+		} finally {
+			const cleanup = await dbAdmin
+				.from('audit_log')
+				.delete()
+				.gt('id', auditBoundary)
+				.eq('action', 'login_failed')
+				.contains('details', { email: failedEmailNormalized });
 			if (cleanup.error) throw cleanup.error;
 		}
 	});

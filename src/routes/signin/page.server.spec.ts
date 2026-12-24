@@ -235,3 +235,82 @@ describe('/signin rate limit lookup', () => {
 		);
 	});
 });
+
+describe('/signin audit events', () => {
+	it('records actor attribution without email in details on successful login', async () => {
+		const { client } = makeRateLimitClient(0);
+		mockGetAuditSupabaseClient.mockReturnValueOnce(client);
+		const userId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+		const signInWithPassword = vi.fn().mockResolvedValue({
+			data: { user: { id: userId } },
+			error: null
+		});
+
+		await expect(
+			actions.default({
+				request: makeFormRequest('User@Example.COM', 'correctpass'),
+				locals: {
+					supabase: { auth: { signInWithPassword } } as any,
+					requestId: '11111111-2222-4333-8444-555555555555',
+					clientIp: '203.0.113.10'
+				},
+				url: new URL('http://localhost/signin')
+			} as any)
+		).rejects.toMatchObject({ status: 303, location: '/record' });
+
+		expect(signInWithPassword).toHaveBeenCalledWith({
+			email: 'user@example.com',
+			password: 'correctpass'
+		});
+		expect(mockLogAudit).toHaveBeenCalledTimes(1);
+		expect(mockLogAudit).toHaveBeenCalledWith(
+			{
+				actorRef: userId,
+				requestId: '11111111-2222-4333-8444-555555555555',
+				ipAddress: '203.0.113.10'
+			},
+			'login',
+			'session'
+		);
+		expect(mockLogAudit.mock.calls[0]?.[4]).toBeUndefined();
+		expect(JSON.stringify(mockLogAudit.mock.calls[0])).not.toContain('user@example.com');
+	});
+
+	it('retains normalized email and client IP on failed login audit events', async () => {
+		const { client } = makeRateLimitClient(1);
+		mockGetAuditSupabaseClient.mockReturnValueOnce(client);
+		const signInWithPassword = vi.fn().mockResolvedValue({
+			data: { user: null },
+			error: { message: 'Invalid login credentials' }
+		});
+
+		const result = await actions.default({
+			request: makeFormRequest('Target.User@Example.COM', 'wrongpass'),
+			locals: {
+				supabase: { auth: { signInWithPassword } } as any,
+				requestId: '11111111-2222-4333-8444-555555555555',
+				clientIp: '203.0.113.10'
+			},
+			url: new URL('http://localhost/signin')
+		} as any);
+
+		expect(result).toMatchObject({
+			status: 400,
+			data: {
+				error: 'Invalid email or password.'
+			}
+		});
+		expect(mockLogAudit).toHaveBeenCalledTimes(1);
+		expect(mockLogAudit).toHaveBeenCalledWith(
+			{
+				actorRef: null,
+				requestId: '11111111-2222-4333-8444-555555555555',
+				ipAddress: '203.0.113.10'
+			},
+			'login_failed',
+			'session',
+			null,
+			{ email: 'target.user@example.com' }
+		);
+	});
+});
