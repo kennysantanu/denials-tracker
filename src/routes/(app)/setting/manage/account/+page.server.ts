@@ -5,8 +5,16 @@ import { z } from 'zod';
 import { passwordSchema } from '$lib/schemas/auth';
 import { logAudit } from '$lib/server/audit';
 import { buildEventContext } from '$lib/server/auditContext';
+import {
+	classifyCurrentPasswordVerificationError,
+	logPasswordChangeOutcome
+} from '$lib/server/passwordEvents';
 import { updateUser } from '$lib/server/db/users';
 import type { PageServerLoad, Actions } from './$types';
+
+const VERIFICATION_PROVIDER_ERROR_MESSAGE = 'Unable to verify current password. Please try again.';
+const PARTIAL_COMPLETION_MESSAGE =
+	'Your password was changed, but your account status could not be updated.';
 
 const updateUsernameSchema = z.object({
 	username: z.string().trim().min(1, 'Username is required').max(100, 'Username is too long')
@@ -66,46 +74,122 @@ export const actions: Actions = {
 		const user = await locals.getUser();
 		if (!user) redirect(303, '/signin');
 
+		const eventContext = buildEventContext(locals, user.id);
 		const form = await superValidate(request, zod(changePasswordSchema));
 		if (!form.valid) {
+			logPasswordChangeOutcome(eventContext, {
+				targetUserId: user.id,
+				result: 'validation_failed'
+			});
 			return fail(400, { form });
 		}
 
 		const { currentPassword, newPassword } = form.data;
 
-		// Verify current password
-		const { error: signInError } = await locals.supabase.auth.signInWithPassword({
-			email: user.email!,
-			password: currentPassword
-		});
+		if (!user.email) {
+			logPasswordChangeOutcome(eventContext, {
+				targetUserId: user.id,
+				result: 'verification_provider_error'
+			});
+			return fail(500, {
+				form,
+				error: VERIFICATION_PROVIDER_ERROR_MESSAGE
+			});
+		}
 
-		if (signInError) {
+		// Verify current password
+		let verificationResult: 'current_password_rejected' | 'verification_provider_error' | null =
+			null;
+		try {
+			const { error: signInError } = await locals.supabase.auth.signInWithPassword({
+				email: user.email,
+				password: currentPassword
+			});
+
+			if (signInError) {
+				verificationResult = classifyCurrentPasswordVerificationError(signInError);
+			}
+		} catch (caught) {
+			verificationResult = classifyCurrentPasswordVerificationError(caught);
+		}
+
+		if (verificationResult === 'current_password_rejected') {
+			logPasswordChangeOutcome(eventContext, {
+				targetUserId: user.id,
+				result: 'current_password_rejected'
+			});
 			return fail(400, {
 				form,
 				error: 'Current password is incorrect'
 			});
 		}
 
-		// Update password
-		const { error: updateError } = await locals.supabase.auth.updateUser({
-			password: newPassword
-		});
+		if (verificationResult === 'verification_provider_error') {
+			logPasswordChangeOutcome(eventContext, {
+				targetUserId: user.id,
+				result: 'verification_provider_error'
+			});
+			return fail(500, {
+				form,
+				error: VERIFICATION_PROVIDER_ERROR_MESSAGE
+			});
+		}
 
-		if (updateError) {
+		// Update password
+		try {
+			const { error: updateError } = await locals.supabase.auth.updateUser({
+				password: newPassword
+			});
+
+			if (updateError) {
+				logPasswordChangeOutcome(eventContext, {
+					targetUserId: user.id,
+					result: 'password_provider_error'
+				});
+				return fail(500, {
+					form,
+					error: 'Failed to update password'
+				});
+			}
+		} catch {
+			logPasswordChangeOutcome(eventContext, {
+				targetUserId: user.id,
+				result: 'password_provider_error'
+			});
 			return fail(500, {
 				form,
 				error: 'Failed to update password'
 			});
 		}
 
-		// Update password_changed_at timestamp
-		await locals.supabase
-			.from('users')
-			.update({ password_changed_at: new Date().toISOString() })
-			.eq('id', user.id);
+		// Confirm the request-scoped timestamp update affects exactly one row.
+		let timestampUpdated = false;
+		try {
+			const { data: updatedRows, error: timestampError } = await locals.supabase
+				.from('users')
+				.update({ password_changed_at: new Date().toISOString() })
+				.eq('id', user.id)
+				.select('id');
 
-		logAudit(buildEventContext(locals, user.id), 'update', 'user', user.id, {
-			action: 'change_password'
+			timestampUpdated = !timestampError && Array.isArray(updatedRows) && updatedRows.length === 1;
+		} catch {
+			timestampUpdated = false;
+		}
+
+		if (!timestampUpdated) {
+			logPasswordChangeOutcome(eventContext, {
+				targetUserId: user.id,
+				result: 'partial_completion'
+			});
+			return fail(500, {
+				form,
+				error: PARTIAL_COMPLETION_MESSAGE
+			});
+		}
+
+		logPasswordChangeOutcome(eventContext, {
+			targetUserId: user.id,
+			result: 'success'
 		});
 
 		return message(form, 'Password updated successfully');
