@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
+	import { canManageFacilities } from '$lib/authorization/permissions';
 	import type { FacilityRow } from '$lib/authorization/types';
 	import { toastError, toastSuccess } from '$lib/toast';
 
@@ -24,10 +25,7 @@
 	let permissions = $derived(
 		(page.data as { effectivePermissions?: Record<string, boolean> }).effectivePermissions ?? {}
 	);
-	let canManage = $derived(
-		permissions['break_glass.admin'] === true ||
-			(permissions['admin.read'] === true && permissions['facility.manage'] === true)
-	);
+	let canManage = $derived(canManageFacilities(permissions));
 
 	function toggleAddForm() {
 		showAddForm = !showAddForm;
