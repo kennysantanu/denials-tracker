@@ -3,12 +3,13 @@
 # Usage:
 #   App only (existing/external Supabase — Supabase Cloud or external host):
 #     docker compose up -d
+#     Migrations run automatically first; DATABASE_URL is required.
 #
-#   App + bundled self-hosted Supabase (also runs migrate against local DB):
-#     docker compose --profile with-local-db -f docker-compose.yml -f docker-compose.supabase.yml up -d
+#   App + bundled self-hosted Supabase:
+#     docker compose -f docker-compose.yml -f docker-compose.supabase.yml up -d
 #
-#   App + run migrations against an existing DB (e.g. Supabase Cloud):
-#     docker compose --profile migrate up -d
+#   Manual migration re-run (needs stack env vars in .env or exported in the shell):
+#     docker compose run --rm migrate
 #
 # Notes:
 #   - The image is built from source on first deploy. Portainer Git stacks
@@ -51,6 +52,9 @@ services:
       BACKUP_UI: ${BACKUP_UI:-}
       BACKUP_TRIGGER_TOKEN: ${BACKUP_TRIGGER_TOKEN:-}
       BACKUP_SIDECAR_URL: ${BACKUP_SIDECAR_URL:-http://backup:8079}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 10s
     # Optional read-only office wiki mount. Point the left side at your wiki
@@ -70,19 +74,19 @@ services:
       retries: 3
       start_period: 10s
 
-  # Optional one-shot migration runner.
-  # Only starts when the `migrate` or `with-local-db` profile is enabled.
+  # One-shot migration runner.
+  # Runs once before the app starts on every `docker compose up` or deploy.
   migrate:
     container_name: denials-tracker-${DEPLOY_ENV:-prod}-migrate
-    image: postgres:15-alpine
-    profiles: ['migrate', 'with-local-db']
+    build:
+      context: .
+      dockerfile: supabase/migrate.Dockerfile
+    image: denials-tracker-migrate:${DEPLOY_ENV:-prod}
+    pull_policy: build
     env_file:
       - path: .env
         required: false
     environment:
-      DATABASE_URL: ${DATABASE_URL}
-    volumes:
-      - ./supabase/migrations:/migrations:ro
-      - ./supabase/migrate.sh:/migrate.sh:ro
-    entrypoint: ['/bin/sh', '/migrate.sh']
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      PGCONNECT_TIMEOUT: ${PGCONNECT_TIMEOUT:-5}
     restart: 'no'

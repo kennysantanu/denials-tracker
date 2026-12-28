@@ -116,7 +116,7 @@ docker compose --profile selfhosted \
 Restore the database. Then replace the storage volume with `storage/` from the archive. `docker volume ls` lists the volume whose name ends in `supabase-storage-data`. On the host, use the loopback URL. The database port is published on `127.0.0.1` only.
 
 ```sh
-pg_restore --clean --if-exists --no-owner --no-password --exit-on-error \
+pg_restore --clean --if-exists --no-owner --no-password --exit-on-error --single-transaction \
   --dbname "postgres://postgres:PASSWORD@127.0.0.1:5432/postgres" \
   restore-stage/db.dump
 docker run --rm \
@@ -136,7 +136,7 @@ Shred the plaintext dump. `shred` is best-effort on SSD and copy-on-write disks.
 shred -u restore-stage/db.dump backup.tar
 ```
 
-Start the stack.
+Start the stack. `up -d` runs pending migrations before the app starts. To undo a bad migration, restore the database and check out the matching older app revision before starting the stack. `pg_restore --clean` only drops objects present in the backup; objects created by later migrations remain and must be dropped first.
 
 ```sh
 docker compose --profile selfhosted \
