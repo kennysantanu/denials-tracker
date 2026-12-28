@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test';
 import { loadTestEnvironment } from './tests/e2e/environment';
 
 loadTestEnvironment();
+process.env.BACKUP_UI = 'hosted';
 
 export default defineConfig({
 	testMatch: ['src/**/*.e2e.{ts,js}', 'tests/**/*.e2e.ts'],

@@ -83,8 +83,14 @@ beforeEach(() => {
 	});
 });
 
+function expectFacilityGuard(event: ReturnType<typeof makeEvent>) {
+	expect(mockRequirePermission).toHaveBeenCalledExactlyOnceWith(event, 'facility.manage', {
+		resourceType: 'facility'
+	});
+}
+
 describe('/setting/admin/facilities load and actions', () => {
-	it('enforces admin.read and facility.manage on load and logs view|facility audit', async () => {
+	it('requires facility.manage on load and logs view|facility audit', async () => {
 		const rows = [
 			{
 				id: 1,
@@ -98,12 +104,7 @@ describe('/setting/admin/facilities load and actions', () => {
 		const event = makeEvent();
 		const data = (await load(event)) as any;
 
-		expect(mockRequirePermission).toHaveBeenNthCalledWith(1, event, 'admin.read', {
-			resourceType: 'facility'
-		});
-		expect(mockRequirePermission).toHaveBeenNthCalledWith(2, event, 'facility.manage', {
-			resourceType: 'facility'
-		});
+		expectFacilityGuard(event);
 		expect(data.facilities).toEqual(rows);
 		expect(data.loadError).toBeNull();
 		expect(mockLogFacilityReadAudit).toHaveBeenCalledWith(event, 'admin-1', 1);
@@ -121,55 +122,38 @@ describe('/setting/admin/facilities load and actions', () => {
 		expect(mockLogFacilityReadAudit).toHaveBeenCalledWith(event, 'admin-1', 0);
 	});
 
-	it.each(['admin.read', 'facility.manage'] as const)(
-		'denies load independently when %s is missing',
-		async (deniedPermission) => {
-			mockRequirePermission.mockImplementation(async (_event, permission) => {
-				if (permission === deniedPermission) {
-					error(403, 'Forbidden');
-				}
-			});
+	it.each<{
+		name: string;
+		handler: typeof load | (typeof actions)[string];
+		fields?: Record<string, string>;
+	}>([
+		{ name: 'load', handler: load, fields: undefined },
+		{
+			name: 'create',
+			handler: actions.createFacility,
+			fields: { name: 'North Clinic' }
+		},
+		{
+			name: 'rename',
+			handler: actions.renameFacility,
+			fields: {
+				id: '9',
+				expected_updated_at: '2026-12-16T21:40:12.123456+00:00',
+				name: 'Updated Clinic'
+			}
+		}
+	])(
+		'denies $name before facility access when facility.manage is missing',
+		async ({ handler, fields }) => {
+			mockRequirePermission.mockImplementation(async () => error(403, 'Forbidden'));
+			const event = makeEvent(fields);
 
-			await expect(load(makeEvent())).rejects.toMatchObject({ status: 403 });
+			await expect(handler(event)).rejects.toMatchObject({ status: 403 });
+			expectFacilityGuard(event);
 			expect(mockGetFacilities).not.toHaveBeenCalled();
 			expect(mockLogFacilityReadAudit).not.toHaveBeenCalled();
-		}
-	);
-
-	it.each(['admin.read', 'facility.manage'] as const)(
-		'denies createFacility independently when %s is missing',
-		async (deniedPermission) => {
-			mockRequirePermission.mockImplementation(async (_event, permission) => {
-				if (permission === deniedPermission) {
-					error(403, 'Forbidden');
-				}
-			});
-
-			await expect(
-				actions.createFacility(makeEvent({ name: 'North Clinic' }))
-			).rejects.toMatchObject({ status: 403 });
+			expect(mockResolveAuditContext).not.toHaveBeenCalled();
 			expect(mockCreateFacility).not.toHaveBeenCalled();
-		}
-	);
-
-	it.each(['admin.read', 'facility.manage'] as const)(
-		'denies renameFacility independently when %s is missing',
-		async (deniedPermission) => {
-			mockRequirePermission.mockImplementation(async (_event, permission) => {
-				if (permission === deniedPermission) {
-					error(403, 'Forbidden');
-				}
-			});
-
-			await expect(
-				actions.renameFacility(
-					makeEvent({
-						id: '9',
-						expected_updated_at: '2026-12-16T21:40:12.123456+00:00',
-						name: 'Updated Clinic'
-					})
-				)
-			).rejects.toMatchObject({ status: 403 });
 			expect(mockRenameFacility).not.toHaveBeenCalled();
 		}
 	);
@@ -180,6 +164,7 @@ describe('/setting/admin/facilities load and actions', () => {
 		expect(blankRes.data.createForm.errors.name).toContain('Facility name is required');
 		expect(mockCreateFacility).not.toHaveBeenCalled();
 
+		mockRequirePermission.mockClear();
 		mockCreateFacility.mockResolvedValue({
 			data: null,
 			error: {
@@ -190,8 +175,10 @@ describe('/setting/admin/facilities load and actions', () => {
 			}
 		});
 
-		const dupRes = (await actions.createFacility(makeEvent({ name: '  North Clinic  ' }))) as any;
+		const event = makeEvent({ name: '  North Clinic  ' });
+		const dupRes = (await actions.createFacility(event)) as any;
 		expect(dupRes.status).toBe(409);
+		expectFacilityGuard(event);
 		expect(dupRes.data.code).toBe('duplicate_name');
 		expect(dupRes.data.createForm.errors.name).toContain(
 			'A facility with this name already exists.'
@@ -218,15 +205,15 @@ describe('/setting/admin/facilities load and actions', () => {
 			}
 		});
 
-		const res = (await actions.renameFacility(
-			makeEvent({
-				id: '9',
-				expected_updated_at: token,
-				name: '  Updated Name  '
-			})
-		)) as any;
+		const event = makeEvent({
+			id: '9',
+			expected_updated_at: token,
+			name: '  Updated Name  '
+		});
+		const res = (await actions.renameFacility(event)) as any;
 
 		expect(res.status).toBe(409);
+		expectFacilityGuard(event);
 		expect(res.data.code).toBe('stale_record');
 		expect(mockRenameFacility).toHaveBeenCalledWith(
 			{ marker: 'sb' },

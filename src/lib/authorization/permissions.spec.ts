@@ -41,7 +41,7 @@ describe('authorization permission helpers', () => {
 		expect(canManageFacilities(bg)).toBe(true);
 	});
 
-	it('enforces combined grants for create, inline patient create, update, delete, renewal receipt, and facility management', () => {
+	it('enforces combined grants for create, inline patient create, update, delete, and renewal receipt', () => {
 		const readOnly = {
 			'authorization.read': true,
 			'patient.read': true,
@@ -60,10 +60,13 @@ describe('authorization permission helpers', () => {
 		expect(canCreateAuthorization(creator)).toBe(true);
 		expect(canCreatePatientInline(creator)).toBe(false);
 		expect(canCreatePatientInline({ ...creator, 'patient.create': true })).toBe(true);
-
-		expect(canManageFacilities({ 'facility.manage': true })).toBe(false);
-		expect(canManageFacilities({ 'admin.read': true, 'facility.manage': true })).toBe(true);
 	});
+
+	it('grants facility management with facility.manage alone', () => {
+		expect(canManageFacilities({ 'facility.manage': true })).toBe(true);
+		expect(canManageFacilities({ 'admin.read': true })).toBe(false);
+	});
+
 	it('uses the same request eligibility for Auth timestamps and the worklist state', () => {
 		const open = { is_closed: false, renewal_requested_at: null, renewal_received_at: null };
 		expect(canMarkRenewalRequested(open)).toBe(true);
