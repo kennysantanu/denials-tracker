@@ -25,10 +25,14 @@ fi
 
 echo "[migrate] Waiting for database to accept connections..."
 ATTEMPTS=0
-until psql "$DATABASE_URL" -c '\q' >/dev/null 2>&1; do
+LAST_ERR=""
+until LAST_ERR=$(psql "$DATABASE_URL" -c '\q' 2>&1); do
   ATTEMPTS=$((ATTEMPTS + 1))
   if [ "$ATTEMPTS" -gt 60 ]; then
     echo "[migrate] ERROR: database not reachable after 60 attempts" >&2
+    if [ -n "$LAST_ERR" ]; then
+      printf '[migrate] Last error: %s\n' "$LAST_ERR" >&2
+    fi
     exit 1
   fi
   sleep 2
@@ -42,6 +46,17 @@ CREATE TABLE IF NOT EXISTS public._app_migrations (
   applied_at timestamptz NOT NULL DEFAULT now(),
   checksum text
 );
+ALTER TABLE public._app_migrations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public._app_migrations FROM PUBLIC;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE ALL ON public._app_migrations FROM anon;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE ALL ON public._app_migrations FROM authenticated;
+  END IF;
+END $$;
 SQL
 
 APPLIED_COUNT=0
@@ -51,9 +66,11 @@ SKIPPED_COUNT=0
 for sql_file in $(ls "$MIGRATIONS_DIR"/*.sql 2>/dev/null | sort); do
   fname=$(basename "$sql_file")
 
-  already_applied=$(psql "$DATABASE_URL" -tAc \
-    "SELECT 1 FROM public._app_migrations WHERE filename = '$fname' LIMIT 1;" \
-    2>/dev/null || true)
+  if ! already_applied=$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -tAc \
+    "SELECT 1 FROM public._app_migrations WHERE filename = '$fname' LIMIT 1;"); then
+    echo "[migrate] ERROR: failed to query migration status for $fname" >&2
+    exit 1
+  fi
 
   if [ "$already_applied" = "1" ]; then
     SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
@@ -63,16 +80,14 @@ for sql_file in $(ls "$MIGRATIONS_DIR"/*.sql 2>/dev/null | sort); do
   echo "[migrate] Applying $fname ..."
   checksum=$(md5sum "$sql_file" | awk '{print $1}')
 
-  # Each migration runs in its own transaction. ON_ERROR_STOP aborts on first
-  # error so we never record a half-applied migration.
-  if ! psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f "$sql_file"; then
+  # Apply and record in one transaction. ON_ERROR_STOP aborts on first error
+  # so a failed migration is never recorded and a failed record rolls back.
+  if ! psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction \
+    -f "$sql_file" \
+    -c "INSERT INTO public._app_migrations (filename, checksum) VALUES ('$fname', '$checksum');"; then
     echo "[migrate] ERROR: $fname failed" >&2
     exit 1
   fi
-
-  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c \
-    "INSERT INTO public._app_migrations (filename, checksum) VALUES ('$fname', '$checksum');" \
-    >/dev/null
 
   APPLIED_COUNT=$((APPLIED_COUNT + 1))
 done

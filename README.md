@@ -119,15 +119,15 @@ instance-specific values, so the same image / bundle deploys anywhere.
 
 ### Required environment variables
 
-| Variable                    | Required | Notes                                                       |
-| --------------------------- | :------: | ----------------------------------------------------------- |
-| `PUBLIC_SUPABASE_URL`       |    ✅    | Public Supabase URL the browser hits                        |
-| `PUBLIC_SUPABASE_ANON_KEY`  |    ✅    | Public anon key                                             |
-| `SUPABASE_SERVICE_ROLE_KEY` |    ✅    | **Secret** — admin operations and setup                     |
-| `ORIGIN`                    |    ✅    | Public URL of the app (`https://...`)                       |
-| `DATABASE_URL`              |    ⚠️    | Only needed when running migrations (`migrate` profile)     |
-| `SUPABASE_INTERNAL_URL`     | optional | Docker-internal Supabase URL (set automatically by overlay) |
-| `BODY_SIZE_LIMIT`           | optional | App upload request limit for `adapter-node` (`50M` default) |
+| Variable                    |  Required   | Notes                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------------------- | :---------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_SUPABASE_URL`       |     ✅      | Public Supabase URL the browser hits                                                                                                                                                                                                                                                                                                                                              |
+| `PUBLIC_SUPABASE_ANON_KEY`  |     ✅      | Public anon key                                                                                                                                                                                                                                                                                                                                                                   |
+| `SUPABASE_SERVICE_ROLE_KEY` |     ✅      | **Secret** for admin operations and setup                                                                                                                                                                                                                                                                                                                                         |
+| `ORIGIN`                    |     ✅      | Public URL of the app (`https://...`)                                                                                                                                                                                                                                                                                                                                             |
+| `DATABASE_URL`              | ✅ (Docker) | Required for Docker/Portainer (used by `migrate` before `app` starts). For Supabase Cloud, use the session pooler (`aws-0-<region>.pooler.supabase.com:5432`, user `postgres.<project-ref>`); the direct `db.<ref>.supabase.co` host is IPv6-only unless the IPv4 add-on is enabled. Do not use the transaction pooler (port 6543). Cloudflare Pages runs migrations out-of-band. |
+| `SUPABASE_INTERNAL_URL`     |  optional   | Docker-internal Supabase URL (set automatically by overlay)                                                                                                                                                                                                                                                                                                                       |
+| `BODY_SIZE_LIMIT`           |  optional   | App upload request limit for `adapter-node` (`50M` default)                                                                                                                                                                                                                                                                                                                       |
 
 ---
 
@@ -143,14 +143,16 @@ instance-specific values, so the same image / bundle deploys anywhere.
 Or manually:
 
 ```sh
-cp .env.example .env   # then edit PUBLIC_SUPABASE_URL, keys, ORIGIN
+cp .env.example .env   # then edit PUBLIC_SUPABASE_URL, keys, DATABASE_URL, ORIGIN
 docker compose up -d
 ```
 
-To run database migrations once against the configured `DATABASE_URL`:
+`docker compose up -d` runs pending database migrations automatically before the
+app starts. To re-run migrations manually (with the stack environment variables
+in `.env` or exported in your shell):
 
 ```sh
-docker compose --profile migrate up migrate
+docker compose run --rm migrate
 ```
 
 #### App + bundled self-hosted Supabase (single host)
@@ -164,8 +166,7 @@ Or manually:
 
 ```sh
 cp .env.example .env   # POSTGRES_PASSWORD, JWT_SECRET, etc.
-docker compose --profile with-local-db \
-  -f docker-compose.yml -f docker-compose.supabase.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.supabase.yml up -d
 ```
 
 Brings up: app, migrate, db (Postgres 15), kong, auth (GoTrue), rest
@@ -192,14 +193,13 @@ needed; `pull_policy: build` keeps it from trying Docker Hub), and start
 the containers.
 
 In the stack's **Environment variables** form, set the variables from the
-table above. Optionally set the **profile** in the advanced compose
-options:
+table above (including `DATABASE_URL`). Pending migrations run automatically
+before the app starts on every deploy:
 
-- **(default)** — App only, points at external Supabase.
-- **`migrate`** — Also runs migrations once at startup.
-- **`with-local-db`** — Bundled self-hosted Supabase. Requires also
-  selecting the secondary compose file `docker-compose.supabase.yml` in
-  the stack's "Additional file" field.
+- **App only (default)**. Uses `docker-compose.yml` and points at an external
+  or cloud Supabase instance.
+- **Bundled self-hosted Supabase**. Also select the secondary compose file
+  `docker-compose.supabase.yml` in the stack's "Additional file" field.
 
 `.env` is **not** required (it is marked optional in compose). All values
 come from the Portainer stack form.
@@ -231,6 +231,67 @@ locally pointed at your cloud `DATABASE_URL`).
 **Known CF caveat**: in-memory rate limiting on the AI routes is per-isolate
 on Workers (not globally enforced). For strict global rate limiting on CF,
 migrate to Cloudflare KV or Durable Objects.
+
+---
+
+### Updating
+
+Take a database backup before updating (see
+[Back up and restore](docs/backup-restore.md) for self-hosted deployments).
+
+- **Local Docker**: pull the target branch and redeploy with `docker compose up -d --build`. For bundled Supabase, also pass `-f docker-compose.yml -f docker-compose.supabase.yml`.
+- **Portainer**: update the stack (re-pull the repository and redeploy).
+
+On every `docker compose up` or deploy, the one-shot `migrate` service runs
+first against `DATABASE_URL`. The `app` container is down while migrations run
+and starts only if `migrate` exits `0`. Each SQL file runs in its own
+transaction, so if a later file fails, earlier successful migrations stay
+applied and `app` does not start; inspect the `migrate` logs, fix the cause,
+and redeploy.
+
+For existing installs where migrations were previously applied outside the
+runner (such as Supabase Studio or `supabase db push`) and
+`public._app_migrations` is empty, record the already-applied filenames and
+their MD5 checksums (`md5sum supabase/migrations/<file>.sql`) in
+`public._app_migrations` first, or the runner will try to re-apply them. Run
+the baseline as the same role as `DATABASE_URL` (for example
+`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f baseline.sql`).
+In bundled compose mode, `db` is only reachable inside the compose network; use
+`127.0.0.1` from the host shell. If the table was created in Supabase Studio as
+a different role, run
+`ALTER TABLE public._app_migrations OWNER TO <DATABASE_URL role>;` before
+deploying:
+
+```sql
+CREATE TABLE IF NOT EXISTS public._app_migrations (
+  filename text PRIMARY KEY,
+  applied_at timestamptz NOT NULL DEFAULT now(),
+  checksum text
+);
+ALTER TABLE public._app_migrations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public._app_migrations FROM PUBLIC;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE ALL ON public._app_migrations FROM anon;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE ALL ON public._app_migrations FROM authenticated;
+  END IF;
+END $$;
+
+INSERT INTO public._app_migrations (filename, checksum)
+VALUES ('20240906215726_initial_schema.sql', '<md5-from-md5sum>')
+ON CONFLICT (filename) DO NOTHING;
+```
+
+To re-run migrations manually (requires the stack environment variables in
+`.env` or exported in your shell; Portainer stack values are not present in the
+host shell unless exported):
+
+```sh
+docker compose run --rm migrate
+```
 
 ---
 

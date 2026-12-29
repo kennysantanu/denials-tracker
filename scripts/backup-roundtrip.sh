@@ -499,7 +499,7 @@ def render(backup_ui, profiles):
     return json.loads(subprocess.check_output(cmd, env=run_env))
 
 def assert_profile(backup_ui, profile):
-    doc = render(backup_ui, ["with-local-db", profile])
+    doc = render(backup_ui, [profile])
     svc = doc["services"].get("backup")
     if svc is None:
         raise SystemExit(f"backup missing for {backup_ui!r} profile {profile}")
@@ -516,12 +516,12 @@ def assert_absent(backup_ui, profiles):
     if "backup" in doc["services"]:
         raise SystemExit(f"backup started for {backup_ui!r} profiles {profiles}")
 
-assert_absent(None, ["with-local-db"])
+assert_absent(None, [])
 assert_profile(None, "off")
 assert_profile("hosted", "hosted")
 assert_profile("selfhosted", "selfhosted")
-assert_absent("selfhosted", ["with-local-db"])
-assert_absent(None, ["with-local-db", "selfhosted"])
+assert_absent("selfhosted", [])
+assert_absent(None, ["selfhosted"])
 PY
 
 echo "backup roundtrip ok"
