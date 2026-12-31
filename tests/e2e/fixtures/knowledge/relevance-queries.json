@@ -1,0 +1,180 @@
+{
+	"positive": [
+		{
+			"query": "How do we appeal Aetna denials?",
+			"expectedTitle": "Aetna Appeals",
+			"expectedHeading": "Filing deadlines",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "Aetna appeal deadline",
+			"expectedTitle": "Aetna Appeals",
+			"expectedHeading": "Filing deadlines",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "medic timely fil",
+			"expectedTitle": "Medicare Timely Filing",
+			"expectedHeading": "Filing limits",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "Medicare filing limits",
+			"expectedTitle": "Medicare Timely Filing",
+			"expectedHeading": "Filing limits",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "COB secondary payer",
+			"expectedTitle": "Coordination of Benefits",
+			"expectedHeading": "Secondary payer",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "coordination benefits",
+			"expectedTitle": "Coordination of Benefits",
+			"expectedHeading": "Secondary payer",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "ERA enrollment",
+			"expectedTitle": "Electronic Remittance",
+			"expectedHeading": "ERA enrollment",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "enroll for electronic remittance",
+			"expectedTitle": "Electronic Remittance",
+			"expectedHeading": "ERA enrollment",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "auth renew",
+			"expectedTitle": "Prior Authorization",
+			"expectedHeading": "Renewal timeline",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "prior authorization renewal timeline",
+			"expectedTitle": "Prior Authorization",
+			"expectedHeading": "Renewal timeline",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "CARC 197",
+			"expectedTitle": "Denial Coding",
+			"expectedHeading": "CARC 197",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "denial code 197",
+			"expectedTitle": "Denial Coding",
+			"expectedHeading": "CARC 197",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "EOB reconciliation",
+			"expectedTitle": "Payment Posting",
+			"expectedHeading": "EOB reconciliation",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "reconcile explanation of benefits",
+			"expectedTitle": "Payment Posting",
+			"expectedHeading": "EOB reconciliation",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "UnitedHealthcare appeals filing deadlines",
+			"expectedTitle": "UnitedHealthcare Appeals",
+			"expectedHeading": "Filing deadlines",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "UHC filing deadlines",
+			"expectedTitle": "UnitedHealthcare Appeals",
+			"expectedHeading": "Filing deadlines",
+			"isNewCase": false,
+			"requireRankOne": false
+		},
+		{
+			"query": "CO-197",
+			"expectedTitle": "Adjustment Reference",
+			"expectedHeading": "Authorization absent",
+			"isNewCase": true,
+			"requireRankOne": true
+		},
+		{
+			"query": "197",
+			"expectedTitle": "Adjustment Reference",
+			"expectedHeading": "Authorization absent",
+			"isNewCase": true,
+			"requireRankOne": false
+		},
+		{
+			"query": "ＣＯ–１９７",
+			"expectedTitle": "Adjustment Reference",
+			"expectedHeading": "Authorization absent",
+			"isNewCase": true,
+			"requireRankOne": true
+		},
+		{
+			"query": "CO-45",
+			"expectedTitle": "Adjustment Reference",
+			"expectedHeading": "Contractual adjustment",
+			"isNewCase": true,
+			"requireRankOne": true
+		},
+		{
+			"query": "PR-204",
+			"expectedTitle": "Benefits Reference",
+			"expectedHeading": "Coverage exclusion",
+			"isNewCase": true,
+			"requireRankOne": true
+		},
+		{
+			"query": "CMS-1500",
+			"expectedTitle": "Claim Forms",
+			"expectedHeading": "Professional submission",
+			"isNewCase": true,
+			"requireRankOne": false
+		},
+		{
+			"query": "UB-04",
+			"expectedTitle": "Claim Forms",
+			"expectedHeading": "Institutional submission",
+			"isNewCase": true,
+			"requireRankOne": false
+		},
+		{
+			"query": "modifier-25",
+			"expectedTitle": "Coding Reference",
+			"expectedHeading": "Separate service",
+			"isNewCase": true,
+			"requireRankOne": false
+		},
+		{
+			"query": "ERA",
+			"expectedTitle": "Remittance Reference",
+			"expectedHeading": "Advice formats",
+			"isNewCase": true,
+			"requireRankOne": false
+		}
+	],
+	"negative": ["zzzxqv", "qzxv123", "the and of", "--- / ???"]
+}

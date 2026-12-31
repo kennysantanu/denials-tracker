@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isValidIsoDate, isValidYearMonth } from '$lib/authorization/dates';
+import { opaqueUpdatedAtSchema } from '$lib/knowledge/contracts.mjs';
 import {
 	AUTHORIZATION_SORT_COLUMNS,
 	AUTHORIZATION_SORT_DIRECTIONS,
@@ -123,14 +124,7 @@ const optionalRequestMethod = z.preprocess(
 		.nullable()
 );
 
-/**
- * Preserves the exact database `updated_at` timestamp string without parsing
- * or reformatting through JavaScript `Date` (retains microsecond precision).
- */
-export const opaqueUpdatedAtSchema = z
-	.string({ message: 'Concurrency token is required' })
-	.refine((v) => v.trim().length > 0, 'Concurrency token is required')
-	.refine((v) => v.length <= 64, 'Invalid concurrency token');
+export { opaqueUpdatedAtSchema };
 
 const newPatientSchema = z
 	.object({
