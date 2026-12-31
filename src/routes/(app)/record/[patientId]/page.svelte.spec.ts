@@ -991,4 +991,50 @@ describe('Patient record page', () => {
 			expect(Math.abs(formRect.right - updatedRow1Rect.right)).toBeLessThanOrEqual(1);
 		});
 	});
+
+	it('resolves [[Title]] links in denial notes while keeping the general patient note literal', async () => {
+		const { container } = render(RecordPage, {
+			data: {
+				patient: {
+					...patient,
+					note: 'General patient note mentioning [[Aetna Appeals]] stays literal.'
+				},
+				denials: [
+					{
+						...openDenial,
+						notes: [
+							{
+								id: 99,
+								denial_id: openDenial.id,
+								note: 'Follow [[Aetna Appeals]] and [[Unknown Guide]].',
+								created_at: '2024-04-02T00:00:00Z',
+								created_by: 'u1',
+								created_by_user: { username: 'staff' },
+								notes_files: []
+							}
+						]
+					}
+				],
+				allInsurances: [],
+				allLabels: [],
+				patientFiles: [],
+				knowledgeLinks: {
+					'aetna appeals': { slug: 'aetna-appeals', title: 'Aetna Appeals', path: '/knowledge/aetna-appeals' }
+				},
+				effectivePermissions: {
+					'patient.read': true,
+					'denial.create': true,
+					'knowledge.read': true
+				},
+				failedQueries: []
+			} as unknown as PageData
+		});
+
+		const links = Array.from(container.querySelectorAll('a.knowledge-link'));
+		expect(links).toHaveLength(1);
+		expect(links[0].getAttribute('href')).toBe('/knowledge/aetna-appeals');
+		expect(links[0].textContent).toBe('Aetna Appeals');
+		expect(container.textContent).toContain('General patient note mentioning [[Aetna Appeals]] stays literal.');
+		expect(container.textContent).toContain('[[Unknown Guide]]');
+	});
 });

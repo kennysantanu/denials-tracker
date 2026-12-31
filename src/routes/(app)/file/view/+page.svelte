@@ -21,6 +21,10 @@
 	const canCreateDenial = $derived(effectivePermissions['denial.create'] === true);
 	const canCreatePatient = $derived(effectivePermissions['patient.create'] === true);
 	const canCreateNote = $derived(effectivePermissions['note.create'] === true);
+	const canReadKnowledge = $derived(
+		effectivePermissions['knowledge.read'] === true ||
+			effectivePermissions['break_glass.admin'] === true
+	);
 
 	let filesDrawerOpen = $state(false);
 
@@ -108,6 +112,7 @@
 			{canCreateDenial}
 			{canCreatePatient}
 			{canCreateNote}
+			{canReadKnowledge}
 			siblings={data.siblings}
 			relatedClaims={data.relatedClaims}
 		/>
@@ -137,6 +142,7 @@
 						{canCreateDenial}
 						{canCreatePatient}
 						{canCreateNote}
+						{canReadKnowledge}
 					/>
 					<FileRelatedClaims relatedClaims={data.relatedClaims} />
 				</div>

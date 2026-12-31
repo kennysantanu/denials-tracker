@@ -4,7 +4,7 @@
 	import { toastSuccess, toastError } from '$lib/toast';
 	import { invalidateAll } from '$app/navigation';
 	import { formatDate } from '$lib/utils';
-	import { renderNoteMarkdown } from '$lib/renderNoteMarkdown';
+	import { renderNoteMarkdown, type NoteKnowledgeLinkMap } from '$lib/renderNoteMarkdown';
 	import { NoteEditor } from '$lib/components/ui';
 	import { Menu } from '@skeletonlabs/skeleton-svelte';
 	import Pencil from '@lucide/svelte/icons/pencil';
@@ -22,9 +22,22 @@
 		effectivePermissions: Record<string, boolean>;
 		patientId: number;
 		searchQuery?: string;
+		knowledgeLinks?: NoteKnowledgeLinkMap;
 	}
 
-	let { note, effectivePermissions, patientId, searchQuery = '' }: Props = $props();
+	let {
+		note,
+		effectivePermissions,
+		patientId,
+		searchQuery = '',
+		knowledgeLinks
+	}: Props = $props();
+
+	let canUseKnowledgeLinks = $derived(
+		effectivePermissions['knowledge.read'] === true ||
+			effectivePermissions['break_glass.admin'] === true ||
+			!('knowledge.read' in effectivePermissions)
+	);
 
 	function escapeHtml(str: string): string {
 		return str
@@ -39,13 +52,19 @@
 		if (!trimmed) return html;
 		const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 		return html.replace(
-			new RegExp(`(?![^<]*>)(${escaped})`, 'gi'),
-			'<mark class="bg-yellow-200 rounded-sm not-italic">$1</mark>'
+			new RegExp(`(<[^>]+>|&(?:#\\d+|#x[\\da-f]+|[a-z]+);)|(${escaped})`, 'gi'),
+			(_match, skip: string | undefined, hit: string | undefined) =>
+				skip ? skip : `<mark class="bg-yellow-200 rounded-sm not-italic">${hit ?? ''}</mark>`
 		);
 	}
 
-	function renderNote(text: string, query: string, prefix: string): string {
-		let html = highlightOutsideTags(renderNoteMarkdown(text), query);
+	function renderNote(
+		text: string,
+		query: string,
+		prefix: string,
+		links?: NoteKnowledgeLinkMap
+	): string {
+		let html = highlightOutsideTags(renderNoteMarkdown(text, links), query);
 		// Inject prefix inside the first <p> so date/user and note text are truly inline
 		if (prefix) {
 			html = html.replace(/^<p>/, `<p>${prefix}`);
@@ -62,7 +81,7 @@
 					: ' ')
 	);
 
-	let renderedNote = $derived(renderNote(note.note, searchQuery, notePrefix));
+	let renderedNote = $derived(renderNote(note.note, searchQuery, notePrefix, knowledgeLinks));
 
 	let editing = $state(false);
 	let editText = $state('');
@@ -128,7 +147,13 @@
 		>
 			<input type="hidden" name="id" value={note.id} />
 			<input type="hidden" name="patient_id" value={patientId} />
-			<NoteEditor bind:this={noteEditor} bind:value={editText} required {attachedFiles} />
+			<NoteEditor
+				bind:this={noteEditor}
+				bind:value={editText}
+				required
+				{attachedFiles}
+				enableKnowledgeLinks={canUseKnowledgeLinks}
+			/>
 			<div class="flex gap-2">
 				<button type="submit" class="btn preset-filled-primary-500">Save</button>
 				<button type="button" class="btn preset-outlined-surface-500" onclick={cancelEdit}>

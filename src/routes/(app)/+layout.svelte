@@ -23,7 +23,13 @@
 	let closeButtonRef = $state<HTMLButtonElement>();
 	let userMenuOpen = $state(false);
 
-	type TopNavHref = '/record' | '/report' | '/file' | '/authorizations' | '/setting';
+	type TopNavHref =
+		| '/record'
+		| '/report'
+		| '/file'
+		| '/authorizations'
+		| '/knowledge'
+		| '/setting';
 	interface TopNavItem {
 		href: TopNavHref;
 		label: string;
@@ -38,6 +44,12 @@
 			href: '/authorizations',
 			label: 'Auths',
 			visible: (permissions) => hasTrackerReadAccess(permissions)
+		},
+		{
+			href: '/knowledge',
+			label: 'Knowledge',
+			visible: (permissions) =>
+				permissions['knowledge.read'] === true || permissions['break_glass.admin'] === true
 		},
 		{ href: '/setting', label: 'Settings' }
 	];

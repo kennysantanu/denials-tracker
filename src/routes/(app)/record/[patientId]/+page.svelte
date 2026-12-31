@@ -125,6 +125,10 @@
 	let canUpdatePatient = $derived(hasEffectivePermission('patient.update'));
 	let canUploadFile = $derived(hasEffectivePermission('file.upload'));
 	let canDeleteFile = $derived(hasEffectivePermission('file.delete'));
+	let canReadKnowledge = $derived(
+		hasEffectivePermission('knowledge.read') || !('knowledge.read' in data.effectivePermissions)
+	);
+	let knowledgeLinks = $derived(data.knowledgeLinks ?? {});
 	let savedOfficeAllyPid = $derived(data.patient.oa_pid?.trim() || null);
 	let officeAllyUrl = $derived(
 		savedOfficeAllyPid
@@ -509,6 +513,7 @@
 					showUpload={canUploadFile}
 					showRemove={canDeleteFile}
 					allowExistingFiles={false}
+					enableKnowledgeLinks={false}
 				/>
 				<div class="flex gap-2">
 					<button
@@ -797,6 +802,7 @@
 							name="initial_note"
 							required
 							placeholder="Enter denial reason or initial notes…"
+							enableKnowledgeLinks={canReadKnowledge}
 						/>
 					</div>
 
@@ -861,6 +867,7 @@
 						effectivePermissions={data.effectivePermissions}
 						{searchQuery}
 						{notesFailed}
+						{knowledgeLinks}
 						onCloseAsPaid={openCloseAsPaidModal}
 						onReopen={openReopenModal}
 					/>
@@ -913,6 +920,7 @@
 						effectivePermissions={data.effectivePermissions}
 						{searchQuery}
 						{notesFailed}
+						{knowledgeLinks}
 						onReopen={openReopenModal}
 					/>
 				{/each}
@@ -928,6 +936,7 @@
 {#if closingDenial}
 	<CloseDenialAsPaidModal
 		denial={closingDenial}
+		enableKnowledgeLinks={canReadKnowledge}
 		onclose={dismissCloseAsPaidModal}
 		onsuccess={handleCloseAsPaidSuccess}
 	/>
@@ -936,6 +945,7 @@
 {#if reopeningDenial}
 	<ReopenDenialModal
 		denial={reopeningDenial}
+		enableKnowledgeLinks={canReadKnowledge}
 		onclose={dismissReopenModal}
 		onsuccess={handleReopenSuccess}
 	/>

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Database } from '$lib/supabase';
+	import type { NoteKnowledgeLinkMap } from '$lib/renderNoteMarkdown';
 	import { enhance } from '$app/forms';
 	import { toastSuccess, toastError } from '$lib/toast';
 	import { invalidateAll } from '$app/navigation';
@@ -38,6 +39,7 @@
 		labels: LabelRow[];
 		searchQuery?: string;
 		notesFailed?: boolean;
+		knowledgeLinks?: NoteKnowledgeLinkMap;
 		onCloseAsPaid?: (denial: DenialRow, trigger?: HTMLElement | null) => void;
 		onReopen?: (denial: DenialRow, trigger?: HTMLElement | null) => void;
 	}
@@ -50,6 +52,7 @@
 		labels,
 		searchQuery = '',
 		notesFailed = false,
+		knowledgeLinks,
 		onCloseAsPaid,
 		onReopen
 	}: Props = $props();
@@ -335,6 +338,7 @@
 			{patientId}
 			{searchQuery}
 			{notesFailed}
+			{knowledgeLinks}
 		/>
 	</div>
 </div>

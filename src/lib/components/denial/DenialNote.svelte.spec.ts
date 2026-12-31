@@ -170,4 +170,72 @@ describe('DenialNote.svelte', () => {
 		expect(submitted).toBe(1);
 		confirmSpy.mockRestore();
 	});
+
+	it('renders resolved knowledge links, leaves unresolved links literal, and highlights text nodes only', async () => {
+		const { container } = render(DenialNote, {
+			note: {
+				...note,
+				note: 'Follow [[Aetna Appeals]] and [[Deleted Guide]] for guidance.'
+			} as any,
+			effectivePermissions: { 'note.read': true, 'knowledge.read': true },
+			patientId: 10,
+			searchQuery: 'aetna',
+			knowledgeLinks: {
+				'aetna appeals': { slug: 'aetna-appeals' }
+			}
+		});
+
+		const link = container.querySelector('a.knowledge-link') as HTMLAnchorElement | null;
+		expect(link).not.toBeNull();
+		expect(link!.getAttribute('href')).toBe('/knowledge/aetna-appeals');
+		expect(link!.textContent).toBe('Aetna Appeals');
+		expect(link!.querySelector('mark')?.textContent?.toLowerCase()).toBe('aetna');
+		expect(container.textContent).toContain('[[Deleted Guide]]');
+	});
+
+	it('attaches [[ autocomplete in edit mode while preserving attached files', async () => {
+		const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValue(
+			new Response(
+				JSON.stringify({
+					suggestions: [
+						{ title: 'Aetna Appeals', slug: 'aetna-appeals', path: '/knowledge/aetna-appeals' }
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			)
+		);
+
+		try {
+			render(DenialNote, {
+				note: {
+					...note,
+					note: 'Initial text ',
+					notes_files: [
+						{
+							file_name: '2024/01/02/123_eob.pdf',
+							files: { name: '2024/01/02/123_eob.pdf', size: 1024, mimetype: 'application/pdf' }
+						}
+					]
+				} as any,
+				effectivePermissions: { 'note.update': true, 'knowledge.read': true },
+				patientId: 10
+			});
+
+			await page.getByTitle('Note actions').click();
+			await page.getByRole('menuitem', { name: 'Edit' }).click();
+
+			const textarea = page.getByLabelText(/Note/i);
+			await textarea.click();
+			await userEvent.type(textarea, '[[[[Ae');
+
+			await expect
+				.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+				.toBeVisible();
+			await userEvent.keyboard('{Enter}');
+			await expect.element(textarea).toHaveValue('Initial text [[Aetna Appeals]]');
+			await expect.element(page.getByText('eob.pdf')).toBeVisible();
+		} finally {
+			fetchSpy.mockRestore();
+		}
+	});
 });

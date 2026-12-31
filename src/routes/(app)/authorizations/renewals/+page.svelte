@@ -37,6 +37,11 @@
 		(page.data as { effectivePermissions?: Record<string, boolean> }).effectivePermissions ?? {}
 	);
 	let canReceive = $derived(canReceiveRenewal(effectivePermissions));
+	let canReadKnowledge = $derived(
+		effectivePermissions['knowledge.read'] === true ||
+			effectivePermissions['break_glass.admin'] === true ||
+			!('knowledge.read' in effectivePermissions)
+	);
 
 	let datedPages = $derived(Math.ceil(data.datedTotal / data.filters.pageSize));
 	let noDatePages = $derived(Math.ceil(data.noRenewalDateTotal / data.filters.pageSize));
@@ -359,6 +364,7 @@
 			insurances={data.insurances}
 			facilitiesLoadFailed={data.facilitiesLoadFailed}
 			insurancesLoadFailed={data.insurancesLoadFailed}
+			enableKnowledgeLinks={canReadKnowledge}
 			action={receiveActionHref}
 			initialValues={serverReceiveValues}
 			errors={serverReceiveErrors}

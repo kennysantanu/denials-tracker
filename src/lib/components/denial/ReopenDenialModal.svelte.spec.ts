@@ -53,4 +53,48 @@ describe('ReopenDenialModal.svelte', () => {
 		await userEvent.keyboard('{Escape}');
 		expect(onclose).toHaveBeenCalledTimes(1);
 	});
+
+	it('supports [[ knowledge autocomplete in reopen reason and handles Escape before closing the dialog', async () => {
+		const fetchSpy = vi.spyOn(window, 'fetch').mockImplementation(
+			async () =>
+				new Response(
+					JSON.stringify({
+						suggestions: [
+							{ title: 'Aetna Appeals', slug: 'aetna-appeals', path: '/knowledge/aetna-appeals' }
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				)
+		);
+		const onclose = vi.fn();
+
+		try {
+			render(ReopenDenialModal, {
+				denial: { id: 42 },
+				onclose
+			});
+
+			const reason = page.getByLabelText(/Reason/i);
+			await userEvent.type(reason, 'Reopened per [[[[Ae');
+
+			await expect
+				.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+				.toBeVisible();
+
+			await userEvent.keyboard('{Escape}');
+			await expect
+				.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+				.not.toBeInTheDocument();
+			expect(onclose).not.toHaveBeenCalled();
+
+			await userEvent.type(reason, 't');
+			await expect
+				.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+				.toBeVisible();
+			await userEvent.keyboard('{Enter}');
+			await expect.element(reason).toHaveValue('Reopened per [[Aetna Appeals]]');
+		} finally {
+			fetchSpy.mockRestore();
+		}
+	});
 });

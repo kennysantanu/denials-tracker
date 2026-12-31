@@ -4,6 +4,7 @@
 	import { REQUEST_METHODS, type FacilityRow, type RequestMethod } from '$lib/authorization/types';
 	import type { PatientOption } from '$lib/server/db/patients';
 	import { toastError, toastSuccess } from '$lib/toast';
+	import { knowledgeLinkAutocomplete } from '$lib/components/ui/knowledgeLinkAutocomplete';
 	import PatientPicker, { type PatientPickerSearchResponse } from './PatientPicker.svelte';
 
 	export interface AuthorizationFormValues {
@@ -58,6 +59,7 @@
 		currentInsuranceOption,
 		canCreatePatient = false,
 		canManageFacilities = false,
+		enableKnowledgeLinks = true,
 		authorizationId,
 		expectedUpdatedAt,
 		patientSummary,
@@ -79,6 +81,7 @@
 		currentInsuranceOption?: { id: number; name: string };
 		canCreatePatient?: boolean;
 		canManageFacilities?: boolean;
+		enableKnowledgeLinks?: boolean;
 		authorizationId?: number;
 		expectedUpdatedAt?: string;
 		patientSummary?: {
@@ -541,6 +544,7 @@
 					rows="3"
 					placeholder="Optional approval or submission notes"
 					class="textarea text-sm"
+					use:knowledgeLinkAutocomplete={{ enabled: enableKnowledgeLinks }}
 					aria-invalid={mergedErrors.notes?.[0] ? 'true' : undefined}
 				></textarea>
 				{#if mergedErrors.notes?.[0]}

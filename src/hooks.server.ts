@@ -106,7 +106,7 @@ const securityHeadersHandle: Handle = async ({ event, resolve }) => {
 	const response = await resolve(event);
 	const secure = isSecureRequest(event);
 
-	// HIPAA T-6.4.1: Prevent caching of PHI routes
+	// HIPAA T-6.4.1: Prevent caching of PHI and Knowledge Base routes
 	const path = event.url.pathname;
 	if (
 		path.startsWith('/dashboard') ||
@@ -115,9 +115,13 @@ const securityHeadersHandle: Handle = async ({ event, resolve }) => {
 		path.startsWith('/file') ||
 		path.startsWith('/report') ||
 		path.startsWith('/setting') ||
+		path.startsWith('/knowledge') ||
 		path.startsWith('/api/')
 	) {
-		response.headers.set('Cache-Control', 'no-store');
+		const existingCacheControl = response.headers.get('Cache-Control');
+		if (!existingCacheControl || !existingCacheControl.toLowerCase().includes('no-store')) {
+			response.headers.set('Cache-Control', 'no-store');
+		}
 	}
 
 	// Only emit HSTS over HTTPS. Sending it on HTTP causes browsers to

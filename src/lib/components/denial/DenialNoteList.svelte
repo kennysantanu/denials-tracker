@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Database } from '$lib/supabase';
+	import type { NoteKnowledgeLinkMap } from '$lib/renderNoteMarkdown';
 	import { invalidateAll } from '$app/navigation';
 	import DenialNote from './DenialNote.svelte';
 	import NoteForm from './NoteForm.svelte';
@@ -18,6 +19,7 @@
 		patientId: number;
 		searchQuery?: string;
 		notesFailed?: boolean;
+		knowledgeLinks?: NoteKnowledgeLinkMap;
 	}
 
 	let {
@@ -26,8 +28,15 @@
 		effectivePermissions,
 		patientId,
 		searchQuery = '',
-		notesFailed = false
+		notesFailed = false,
+		knowledgeLinks
 	}: Props = $props();
+
+	let canUseKnowledgeLinks = $derived(
+		effectivePermissions['knowledge.read'] === true ||
+			effectivePermissions['break_glass.admin'] === true ||
+			!('knowledge.read' in effectivePermissions)
+	);
 
 	let showForm = $state(false);
 </script>
@@ -53,7 +62,12 @@
 	</div>
 
 	{#if showForm}
-		<NoteForm {denialId} {patientId} oncancel={() => (showForm = false)} />
+		<NoteForm
+			{denialId}
+			{patientId}
+			enableKnowledgeLinks={canUseKnowledgeLinks}
+			oncancel={() => (showForm = false)}
+		/>
 	{/if}
 
 	{#if notesFailed}
@@ -70,7 +84,7 @@
 	{:else if notes.length}
 		<div class="space-y-2">
 			{#each notes as note (note.id)}
-				<DenialNote {note} {effectivePermissions} {patientId} {searchQuery} />
+				<DenialNote {note} {effectivePermissions} {patientId} {searchQuery} {knowledgeLinks} />
 			{/each}
 		</div>
 	{:else}

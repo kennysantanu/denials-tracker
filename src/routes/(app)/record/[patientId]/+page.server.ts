@@ -25,9 +25,14 @@ import {
 import { logAudit } from '$lib/server/audit';
 import { AUDIT_WRITE_FAILED_MESSAGE, isTaggedAuditWriteFailure } from '$lib/server/auditHealth';
 import { buildEventContext } from '$lib/server/auditContext';
-import { requirePermission } from '$lib/server/authz';
+import { authorize, requirePermission } from '$lib/server/authz';
 import { logAppEvent } from '$lib/server/appEvents';
 import { failedSecondaryQueries, type SecondaryQueryName } from '$lib/recordPageLoad';
+import {
+	extractKnowledgeLinkTitlesFromMany,
+	type NoteKnowledgeLinkMap
+} from '$lib/renderNoteMarkdown';
+import { resolveKnowledgeTitles } from '$lib/server/knowledge/service';
 
 const MAX_PAID_AMOUNT = 999_999_999_999.99;
 
@@ -211,6 +216,21 @@ export const load: PageServerLoad = async (event) => {
 		};
 	});
 
+	// Resolve Knowledge Base [[Title]] links in denial notes after patient.read succeeds.
+	let knowledgeLinks: NoteKnowledgeLinkMap = {};
+	const linkKeys = extractKnowledgeLinkTitlesFromMany(allNotes.map((n) => n.note));
+	if (linkKeys.length > 0) {
+		const kbAuth = await authorize(event, 'knowledge.read');
+		if (kbAuth.allowed) {
+			try {
+				const resolved = await resolveKnowledgeTitles({ event, source: 'ui' }, linkKeys);
+				knowledgeLinks = Object.assign({}, resolved);
+			} catch {
+				knowledgeLinks = {};
+			}
+		}
+	}
+
 	logAudit(buildEventContext(locals, user.id), 'view', 'patient', String(patientId));
 
 	return {
@@ -219,6 +239,7 @@ export const load: PageServerLoad = async (event) => {
 		allInsurances,
 		allLabels,
 		patientFiles,
+		knowledgeLinks,
 		failedQueries: failedSecondaryQueries(queryErrors)
 	};
 };

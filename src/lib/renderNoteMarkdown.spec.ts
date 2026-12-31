@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { renderNoteMarkdown } from './renderNoteMarkdown';
+import {
+	extractKnowledgeLinkTitles,
+	extractKnowledgeLinkTitlesFromMany,
+	renderKnowledgeSections,
+	renderNoteMarkdown,
+	type NoteKnowledgeLinkMap
+} from './renderNoteMarkdown';
 
 function hrefs(html: string): string[] {
 	return [...html.matchAll(/href\s*=\s*["']([^"']*)["']/gi)].map((match) => match[1]);
@@ -108,5 +114,109 @@ describe('renderNoteMarkdown', () => {
 		const codeHtml = renderNoteMarkdown('```\nfirst line\nsecond line\n```');
 		expect(codeHtml).toContain('<pre><code>first line\nsecond line\n</code></pre>');
 		expect(codeHtml).not.toMatch(/<br\s*\/?>/);
+	});
+
+	it('leaves [[Title]] literal unless a linkMap is explicitly provided', () => {
+		const plain = renderNoteMarkdown('Follow [[Aetna Appeals]] today.');
+		expect(plain).toContain('[[Aetna Appeals]]');
+		expect(plain).not.toContain('<a ');
+	});
+
+	it('resolves normalized current and historical [[Title]] targets while preserving author label', () => {
+		const linkMap: NoteKnowledgeLinkMap = {
+			'aetna appeals': { slug: 'aetna-appeals' },
+			'old aetna title': { slug: 'aetna-appeals' }
+		};
+
+		const html = renderNoteMarkdown(
+			'See [[  AETNA   Appeals ]] and [[Old Aetna Title]] plus [[Missing Page]].',
+			linkMap
+		);
+
+		expect(html).toContain('href="/knowledge/aetna-appeals"');
+		expect(html).toContain('>AETNA   Appeals</a>');
+		expect(html).toContain('>Old Aetna Title</a>');
+		expect(html).toContain('[[Missing Page]]');
+	});
+
+	it('ignores invalid slugs, prototype keys, code spans/blocks, raw HTML, and nested links', () => {
+		const linkMap: NoteKnowledgeLinkMap = {
+			'aetna appeals': { slug: 'aetna-appeals' },
+			'bad slug': { slug: 'javascript:alert(1)' },
+			'traversal slug': { slug: '../record/12' }
+		};
+
+		const markdown = [
+			'Inline `[[Aetna Appeals]]` stay literal.',
+			'',
+			'```',
+			'[[Aetna Appeals]]',
+			'```',
+			'',
+			'Existing link: [outer [[Aetna Appeals]]](https://example.com)',
+			'',
+			'Raw anchor: <a href="https://example.com">[[Aetna Appeals]]</a>',
+			'',
+			'Prototype: [[constructor]] [[toString]]',
+			'',
+			'Bad targets: [[bad slug]] [[traversal slug]]'
+		].join('\n');
+
+		const html = renderNoteMarkdown(markdown, linkMap);
+		expect(html).not.toContain('/knowledge/aetna-appeals');
+		expect(html).not.toContain('javascript:');
+		expect(html).not.toContain('/record/12');
+		expect(html).toContain('[[constructor]]');
+		expect(html).toContain('[[toString]]');
+		expect(html).toContain('[[bad slug]]');
+		expect(html).toContain('[[traversal slug]]');
+	});
+
+	it('escapes HTML payloads inside [[Title]] labels and keeps sanitize-html as final boundary', () => {
+		const maliciousTitle = '<img src=x onerror=alert(1)>';
+		const linkMap: NoteKnowledgeLinkMap = {
+			'<img src=x onerror=alert(1)>': { slug: 'safe-page' }
+		};
+
+		const html = renderNoteMarkdown(`Check [[${maliciousTitle}]] now.`, linkMap);
+		expect(html).not.toContain('<img');
+		expect(html).not.toMatch(/<[^>]+onerror/i);
+		expect(html).toContain('href="/knowledge/safe-page"');
+		expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+	});
+
+	it('renders Knowledge Base sections with renderer-generated kb-<uuid> anchors only', () => {
+		const secId = '11111111-1111-4111-8111-111111111111';
+		const spoofId = '22222222-2222-4222-8222-222222222222';
+		const html = renderKnowledgeSections(
+			[
+				{
+					id: secId,
+					ordinal: 0,
+					heading: 'Filing deadlines',
+					content_markdown: `## Filing deadlines\n\n<h2 id="kb-${spoofId}">Spoof</h2>\n<p id="custom">Raw html</p>\n\nSee [[Aetna Appeals]]`
+				}
+			],
+			{ 'aetna appeals': { slug: 'aetna-appeals' } }
+		);
+
+		expect(html).toContain(`id="kb-${secId}"`);
+		expect(html).not.toContain(`id="kb-${spoofId}"`);
+		expect(html).not.toContain('id="custom"');
+		expect(html).toContain('href="/knowledge/aetna-appeals"');
+	});
+
+	it('extracts unique bounded title keys while skipping code and existing links', () => {
+		const keys = extractKnowledgeLinkTitlesFromMany(
+			[
+				'See [[Aetna Appeals]], `[[Code Ignored]]`, [link [[Nested]]](https://example.com)',
+				'Again [[aetna   appeals]] and [[Medicare Timely Filing]]'
+			],
+			10
+		);
+		expect(keys).toEqual(['aetna appeals', 'medicare timely filing']);
+
+		const capped = extractKnowledgeLinkTitles('[[One]] [[Two]] [[Three]]', 2);
+		expect(capped).toEqual(['one', 'two']);
 	});
 });

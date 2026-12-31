@@ -7,10 +7,11 @@
 	interface Props {
 		denialId: number;
 		patientId: number;
+		enableKnowledgeLinks?: boolean;
 		oncancel: () => void;
 	}
 
-	let { denialId, patientId, oncancel }: Props = $props();
+	let { denialId, patientId, enableKnowledgeLinks = true, oncancel }: Props = $props();
 
 	let noteEditor = $state<ReturnType<typeof NoteEditor>>();
 </script>
@@ -40,7 +41,12 @@
 >
 	<input type="hidden" name="denial_id" value={denialId} />
 
-	<NoteEditor bind:this={noteEditor} required placeholder="Enter note..." />
+	<NoteEditor
+		bind:this={noteEditor}
+		required
+		placeholder="Enter note..."
+		{enableKnowledgeLinks}
+	/>
 
 	<div class="flex gap-2">
 		<button type="submit" class="btn preset-filled-primary-500">Submit</button>
