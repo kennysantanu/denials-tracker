@@ -44,10 +44,58 @@ async function writeManifest(manifestPath, manifest) {
 	await fs.rename(tmpPath, manifestPath);
 }
 
+const DEFAULT_POSTGREST_PAGE_SIZE = 500;
+
 /**
- * Loads existing database import sources, claims, and sections via service_role.
+ * Derives the sidecar conflict report path for a reviewed manifest so conflict
+ * runs never overwrite the reviewed manifest.
+ *
+ * @param {string} manifestPath
+ * @returns {string}
+ */
+export function conflictReportPathFor(manifestPath) {
+	return manifestPath.endsWith('.json')
+		? `${manifestPath.slice(0, -5)}.conflict-report.json`
+		: `${manifestPath}.conflict-report.json`;
+}
+
+/**
+ * Fetches every row from a deterministically ordered PostgREST query using
+ * explicit `.range()` pagination so PGRST_DB_MAX_ROWS never truncates preflight.
+ *
+ * @param {string} label
+ * @param {() => any} buildOrderedQuery
+ * @param {number} pageSize
+ * @returns {Promise<any[]>}
+ */
+async function fetchAllRows(label, buildOrderedQuery, pageSize) {
+	/** @type {any[]} */
+	const all = [];
+	let from = 0;
+
+	while (true) {
+		const to = from + pageSize - 1;
+		const { data, error } = await buildOrderedQuery().range(from, to);
+		if (error) {
+			throw new Error(`Failed to load ${label}: ${error.message}`);
+		}
+		const batch = data ?? [];
+		all.push(...batch);
+		if (batch.length < pageSize) {
+			break;
+		}
+		from += batch.length;
+	}
+
+	return all;
+}
+
+/**
+ * Loads existing database import sources, claims, and sections via service_role,
+ * paginating each table past PostgREST's max-rows cap.
  *
  * @param {import('@supabase/supabase-js').SupabaseClient} supabase
+ * @param {number} [pageSize]
  * @returns {Promise<{
  *   importSources: Array<{
  *     source_key: string;
@@ -60,29 +108,53 @@ async function writeManifest(manifestPath, manifest) {
  *   slugAliases: Map<string, string>;
  * }>}
  */
-async function loadConnectedDbState(supabase) {
-	const [sourcesRes, aliasesRes, pagesRes, sectionsRes] = await Promise.all([
-		supabase.from('knowledge_import_sources').select('source_key, page_id, source_sha256'),
-		supabase.from('knowledge_aliases').select('kind, key, page_id'),
-		supabase.from('knowledge_pages').select('id, slug'),
-		supabase.from('knowledge_sections').select('id, page_id, ordinal, heading').order('ordinal')
+export async function loadConnectedDbState(supabase, pageSize = DEFAULT_POSTGREST_PAGE_SIZE) {
+	const [sourcesData, aliasesData, pagesData, sectionsData] = await Promise.all([
+		fetchAllRows(
+			'import sources',
+			() =>
+				supabase
+					.from('knowledge_import_sources')
+					.select('source_key, page_id, source_sha256')
+					.order('source_key', { ascending: true }),
+			pageSize
+		),
+		fetchAllRows(
+			'aliases',
+			() =>
+				supabase
+					.from('knowledge_aliases')
+					.select('kind, key, page_id')
+					.order('kind', { ascending: true })
+					.order('key', { ascending: true }),
+			pageSize
+		),
+		fetchAllRows(
+			'pages',
+			() => supabase.from('knowledge_pages').select('id, slug').order('id', { ascending: true }),
+			pageSize
+		),
+		fetchAllRows(
+			'sections',
+			() =>
+				supabase
+					.from('knowledge_sections')
+					.select('id, page_id, ordinal, heading')
+					.order('page_id', { ascending: true })
+					.order('ordinal', { ascending: true }),
+			pageSize
+		)
 	]);
-
-	if (sourcesRes.error)
-		throw new Error(`Failed to load import sources: ${sourcesRes.error.message}`);
-	if (aliasesRes.error) throw new Error(`Failed to load aliases: ${aliasesRes.error.message}`);
-	if (pagesRes.error) throw new Error(`Failed to load pages: ${pagesRes.error.message}`);
-	if (sectionsRes.error) throw new Error(`Failed to load sections: ${sectionsRes.error.message}`);
 
 	/** @type {Map<string, string>} */
 	const slugByPageId = new Map();
-	for (const page of pagesRes.data ?? []) {
+	for (const page of pagesData) {
 		slugByPageId.set(page.id, page.slug);
 	}
 
 	/** @type {Map<string, Array<{ id: string; heading: string | null }>>} */
 	const sectionsByPageId = new Map();
-	for (const sec of sectionsRes.data ?? []) {
+	for (const sec of sectionsData) {
 		const list = sectionsByPageId.get(sec.page_id) ?? [];
 		list.push({ id: sec.id, heading: sec.heading });
 		sectionsByPageId.set(sec.page_id, list);
@@ -92,12 +164,12 @@ async function loadConnectedDbState(supabase) {
 	const titleAliases = new Map();
 	/** @type {Map<string, string>} */
 	const slugAliases = new Map();
-	for (const alias of aliasesRes.data ?? []) {
+	for (const alias of aliasesData) {
 		if (alias.kind === 'title') titleAliases.set(alias.key, alias.page_id);
 		if (alias.kind === 'slug') slugAliases.set(alias.key, alias.page_id);
 	}
 
-	const importSources = (sourcesRes.data ?? []).map((src) => ({
+	const importSources = sourcesData.map((src) => ({
 		source_key: src.source_key,
 		page_id: src.page_id,
 		source_sha256: src.source_sha256,
@@ -115,6 +187,7 @@ async function loadConnectedDbState(supabase) {
  * @param {Record<string, string | undefined>} [envMap]
  * @param {{
  *   supabaseClient?: import('@supabase/supabase-js').SupabaseClient;
+ *   pageSize?: number;
  *   log?: (line: string) => void;
  *   errorLog?: (line: string) => void;
  * }} [hooks]
@@ -122,6 +195,7 @@ async function loadConnectedDbState(supabase) {
  *   exitCode: number;
  *   mode: 'dry-run' | 'apply';
  *   manifest: Record<string, any> | null;
+ *   reportPath: string | null;
  *   appliedCount: number;
  *   skippedExistingCount: number;
  * }>}
@@ -144,12 +218,13 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 
 	if (values.help) {
 		log(
-			'Usage: node scripts/import-knowledge.mjs [--dry-run | --apply] --root <dir> --actor <uuid> [--manifest <file>]'
+			'Usage: node scripts/import-knowledge.mjs [--dry-run | --apply] --root <dir> --actor <uuid> [--manifest <file>] (--manifest is required for --apply)'
 		);
 		return {
 			exitCode: 0,
 			mode: 'dry-run',
 			manifest: null,
+			reportPath: null,
 			appliedCount: 0,
 			skippedExistingCount: 0
 		};
@@ -161,6 +236,7 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 			exitCode: 1,
 			mode: 'dry-run',
 			manifest: null,
+			reportPath: null,
 			appliedCount: 0,
 			skippedExistingCount: 0
 		};
@@ -170,7 +246,14 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 	const root = (values.root ?? envMap.WIKI_PATH ?? '').trim();
 	if (!root) {
 		errorLog('[import-knowledge] Missing --root <dir> (or WIKI_PATH fallback).');
-		return { exitCode: 1, mode, manifest: null, appliedCount: 0, skippedExistingCount: 0 };
+		return {
+			exitCode: 1,
+			mode,
+			manifest: null,
+			reportPath: null,
+			appliedCount: 0,
+			skippedExistingCount: 0
+		};
 	}
 
 	const manifestPath = values.manifest ? values.manifest.trim() : null;
@@ -186,15 +269,42 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 	const hasDbCreds = Boolean(hooks.supabaseClient || (supabaseUrl && serviceKey));
 
 	if (mode === 'apply') {
+		if (!manifestPath) {
+			errorLog(
+				'[import-knowledge] --apply requires --manifest <file> to preserve planned page and section IDs across resumes.'
+			);
+			return {
+				exitCode: 1,
+				mode,
+				manifest: null,
+				reportPath: null,
+				appliedCount: 0,
+				skippedExistingCount: 0
+			};
+		}
 		if (!hasDbCreds) {
 			errorLog(
 				'[import-knowledge] --apply requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY via an env file.'
 			);
-			return { exitCode: 1, mode, manifest: null, appliedCount: 0, skippedExistingCount: 0 };
+			return {
+				exitCode: 1,
+				mode,
+				manifest: null,
+				reportPath: null,
+				appliedCount: 0,
+				skippedExistingCount: 0
+			};
 		}
 		if (!actorId || !knowledgeUuidSchema.safeParse(actorId).success) {
 			errorLog('[import-knowledge] --apply requires a valid --actor <uuid>.');
-			return { exitCode: 1, mode, manifest: null, appliedCount: 0, skippedExistingCount: 0 };
+			return {
+				exitCode: 1,
+				mode,
+				manifest: null,
+				reportPath: null,
+				appliedCount: 0,
+				skippedExistingCount: 0
+			};
 		}
 	}
 
@@ -209,7 +319,14 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 	if (supabase) {
 		if (!actorId || !knowledgeUuidSchema.safeParse(actorId).success) {
 			errorLog('[import-knowledge] Connected preflight requires a valid --actor <uuid>.');
-			return { exitCode: 1, mode, manifest: null, appliedCount: 0, skippedExistingCount: 0 };
+			return {
+				exitCode: 1,
+				mode,
+				manifest: null,
+				reportPath: null,
+				appliedCount: 0,
+				skippedExistingCount: 0
+			};
 		}
 
 		const actorCheck = await supabase.rpc('verify_knowledge_import_actor', {
@@ -219,10 +336,17 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 			errorLog(
 				'[import-knowledge] Actor is not authorized for import (requires explicit knowledge.manage, knowledge.read, knowledge.write, and admin.read).'
 			);
-			return { exitCode: 1, mode, manifest: null, appliedCount: 0, skippedExistingCount: 0 };
+			return {
+				exitCode: 1,
+				mode,
+				manifest: null,
+				reportPath: null,
+				appliedCount: 0,
+				skippedExistingCount: 0
+			};
 		}
 
-		dbState = await loadConnectedDbState(supabase);
+		dbState = await loadConnectedDbState(supabase, hooks.pageSize);
 	}
 
 	const scan = await scanKnowledgeImportRoot(root);
@@ -234,7 +358,20 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 		dbState
 	});
 
-	await writeManifest(manifestPath, manifest);
+	/** @type {string | null} */
+	let reportPath = null;
+	const preserveExistingManifest = existingManifest !== null && manifest.summary.conflicts > 0;
+	if (preserveExistingManifest) {
+		if (manifestPath) {
+			reportPath = conflictReportPathFor(manifestPath);
+			await writeManifest(reportPath, manifest);
+			errorLog(
+				`[import-knowledge] Preserved reviewed manifest at ${manifestPath}; wrote conflict report to ${reportPath}.`
+			);
+		}
+	} else {
+		await writeManifest(manifestPath, manifest);
+	}
 
 	const { summary } = manifest;
 	log(
@@ -249,6 +386,7 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 			exitCode: hasBlockingIssues ? 1 : 0,
 			mode,
 			manifest,
+			reportPath,
 			appliedCount: 0,
 			skippedExistingCount: summary.alreadyImported
 		};
@@ -262,6 +400,7 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 			exitCode: 1,
 			mode,
 			manifest,
+			reportPath,
 			appliedCount: 0,
 			skippedExistingCount: summary.alreadyImported
 		};
@@ -273,6 +412,7 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 			exitCode: 1,
 			mode,
 			manifest,
+			reportPath,
 			appliedCount: 0,
 			skippedExistingCount: summary.alreadyImported
 		};
@@ -292,7 +432,7 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 		const prepared = preparedBySourceKey.get(entry.sourceKey);
 		if (!prepared) {
 			errorLog(`[import-knowledge] Missing prepared payload for ${entry.sourceKey}`);
-			return { exitCode: 1, mode, manifest, appliedCount, skippedExistingCount };
+			return { exitCode: 1, mode, manifest, reportPath, appliedCount, skippedExistingCount };
 		}
 
 		const { data, error } = await supabase.rpc('import_knowledge_page', {
@@ -324,7 +464,7 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 			entry.status = 'failed';
 			await writeManifest(manifestPath, manifest);
 			errorLog(`[import-knowledge] Failed importing ${entry.sourceKey}: ${error.message}`);
-			return { exitCode: 1, mode, manifest, appliedCount, skippedExistingCount };
+			return { exitCode: 1, mode, manifest, reportPath, appliedCount, skippedExistingCount };
 		}
 
 		if (data && typeof data === 'object' && data.status === 'skipped_existing') {
@@ -348,6 +488,7 @@ export async function runKnowledgeImportCli(argv, envMap = process.env, hooks = 
 		exitCode: 0,
 		mode,
 		manifest,
+		reportPath,
 		appliedCount,
 		skippedExistingCount
 	};

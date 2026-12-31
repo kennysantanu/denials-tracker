@@ -264,11 +264,69 @@ function parseJsonDetail(raw: string | null | undefined): Record<string, unknown
 	}
 }
 
+export interface KnowledgeRpcErrorContext {
+	httpStatus?: number;
+	isWrite?: boolean;
+}
+
+const ISO_TIMESTAMPTZ_RE =
+	/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/i;
+
+/**
+ * Formats a PostgreSQL / PostgREST ISO-8601 timestamptz string into the exact
+ * canonical `YYYY-MM-DDTHH:MM:SS.ffffffZ` UTC concurrency token produced by
+ * `knowledge_internal.format_utc_token`, preserving full microsecond precision.
+ */
+export function formatCanonicalUtcToken(raw: string): string {
+	const trimmed = raw.trim();
+	const match = ISO_TIMESTAMPTZ_RE.exec(trimmed);
+	if (!match) return raw;
+
+	const [, year, month, day, hour, minute, second, frac = '', tz] = match;
+	const micros = frac.padEnd(6, '0').slice(0, 6);
+	const tzUpper = tz.toUpperCase();
+
+	if (
+		tzUpper === 'Z' ||
+		tzUpper === '+00:00' ||
+		tzUpper === '+0000' ||
+		tzUpper === '+00' ||
+		tzUpper === '-00:00' ||
+		tzUpper === '-0000' ||
+		tzUpper === '-00'
+	) {
+		return `${year}-${month}-${day}T${hour}:${minute}:${second}.${micros}Z`;
+	}
+
+	const sign = tz[0] === '-' ? -1 : 1;
+	const tzDigits = tz.slice(1).replace(':', '');
+	const offsetHours = Number(tzDigits.slice(0, 2));
+	const offsetMinutes = tzDigits.length >= 4 ? Number(tzDigits.slice(2, 4)) : 0;
+	const offsetMs = sign * (offsetHours * 60 + offsetMinutes) * 60_000;
+	const utcMs =
+		Date.UTC(
+			Number(year),
+			Number(month) - 1,
+			Number(day),
+			Number(hour),
+			Number(minute),
+			Number(second)
+		) - offsetMs;
+	const d = new Date(utcMs);
+	const pad2 = (n: number) => String(n).padStart(2, '0');
+	return `${String(d.getUTCFullYear()).padStart(4, '0')}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}T${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}.${micros}Z`;
+}
+
 /**
  * Translates a PostgREST / PostgreSQL RPC error into a sanitized KnowledgeServiceError
  * without leaking raw database internals or ownership details.
  */
-export function mapKnowledgeRpcError(error: PostgrestError): KnowledgeServiceError {
+export function mapKnowledgeRpcError(
+	error:
+		| PostgrestError
+		| { code?: string | null; message?: string; details?: string; hint?: string },
+	context?: KnowledgeRpcErrorContext
+): KnowledgeServiceError {
 	if (isTaggedAuditWriteFailure(error)) {
 		recordAuditFailure(error, { fromDbResponse: true });
 		return new KnowledgeServiceError(500, 'audit_write_failed', AUDIT_WRITE_FAILED_MESSAGE, {
@@ -276,7 +334,28 @@ export function mapKnowledgeRpcError(error: PostgrestError): KnowledgeServiceErr
 		});
 	}
 
-	if (error.code === '42501') {
+	const code = typeof error.code === 'string' ? error.code : '';
+	const isWrite = context?.isWrite === true;
+	const httpStatus = context?.httpStatus;
+
+	if (isKnowledgeTransportError(error)) {
+		if (isWrite) {
+			return new KnowledgeServiceError(
+				503,
+				'write_status_unknown',
+				'Write status unknown. Check the Knowledge Base before retrying.',
+				{ ambiguousCommit: true, cause: error }
+			);
+		}
+		return new KnowledgeServiceError(
+			503,
+			'service_unavailable',
+			'Knowledge Base storage is temporarily unavailable. Please retry shortly.',
+			{ cause: error }
+		);
+	}
+
+	if (code === '42501') {
 		if (error.hint === 'unauthenticated') {
 			return new KnowledgeServiceError(401, 'unauthenticated', 'Authentication required.', {
 				cause: error
@@ -290,20 +369,20 @@ export function mapKnowledgeRpcError(error: PostgrestError): KnowledgeServiceErr
 		);
 	}
 
-	if (error.code === 'P0002') {
+	if (code === 'P0002') {
 		return new KnowledgeServiceError(404, 'not_found', 'Knowledge page not found.', {
 			cause: error
 		});
 	}
 
-	if (error.code === '22007' || error.code === '22008') {
+	if (code === '22007' || code === '22008') {
 		return new KnowledgeServiceError(400, 'validation_error', 'Invalid concurrency token.', {
 			fields: [{ field: 'expected_updated_at', code: 'invalid_token' }],
 			cause: error
 		});
 	}
 
-	if (error.code === '22023' && error.hint === 'validation_error') {
+	if (code === '22023' && error.hint === 'validation_error') {
 		const field =
 			typeof error.details === 'string' && VALIDATION_FIELD_SET.has(error.details)
 				? error.details
@@ -319,18 +398,18 @@ export function mapKnowledgeRpcError(error: PostgrestError): KnowledgeServiceErr
 		);
 	}
 
-	if (error.code === 'P0001' && error.hint === 'conflict') {
+	if (code === 'P0001' && error.hint === 'conflict') {
 		const detail = parseJsonDetail(error.details);
-		const code = typeof detail?.code === 'string' ? detail.code : 'conflict';
+		const conflictCode = typeof detail?.code === 'string' ? detail.code : 'conflict';
 
-		if (code === 'title_reserved') {
+		if (conflictCode === 'title_reserved') {
 			return new KnowledgeServiceError(409, 'title_reserved', TITLE_RESERVED_MESSAGE, {
 				fields: [{ field: 'title', code: 'title_reserved' }],
 				cause: error
 			});
 		}
 
-		if (code === 'version_conflict') {
+		if (conflictCode === 'version_conflict') {
 			return new KnowledgeServiceError(
 				409,
 				'version_conflict',
@@ -345,7 +424,7 @@ export function mapKnowledgeRpcError(error: PostgrestError): KnowledgeServiceErr
 			);
 		}
 
-		if (code === 'operation_id_mismatch') {
+		if (conflictCode === 'operation_id_mismatch') {
 			return new KnowledgeServiceError(
 				409,
 				'operation_id_mismatch',
@@ -356,14 +435,14 @@ export function mapKnowledgeRpcError(error: PostgrestError): KnowledgeServiceErr
 
 		return new KnowledgeServiceError(
 			409,
-			code,
+			conflictCode,
 			error.message || 'Conflict while updating the Knowledge Base.',
 			{ cause: error }
 		);
 	}
 
 	// Confirmed database lock or statement cancellation — no transaction committed.
-	if (error.code === '55P03' || error.code === '57014') {
+	if (code === '55P03' || code === '57014') {
 		return new KnowledgeServiceError(
 			503,
 			'database_timeout',
@@ -372,16 +451,44 @@ export function mapKnowledgeRpcError(error: PostgrestError): KnowledgeServiceErr
 		);
 	}
 
+	// Confirmed deadlock abort — PostgreSQL rolled back the transaction.
+	if (code === '40P01') {
+		return new KnowledgeServiceError(
+			503,
+			'service_unavailable',
+			'A concurrent update conflicted in the database. No changes were committed; please retry.',
+			{ cause: error }
+		);
+	}
+
 	if (
-		error.code === '53300' ||
-		error.code === '57P01' ||
-		error.code === '57P02' ||
-		error.code === '57P03' ||
-		error.code === '08000' ||
-		error.code === '08003' ||
-		error.code === '08006' ||
-		error.code.startsWith('PGRST0')
+		code === '53300' ||
+		code === '57P01' ||
+		code === '57P02' ||
+		code === '57P03' ||
+		code === '08000' ||
+		code === '08003' ||
+		code === '08006' ||
+		code.startsWith('PGRST0')
 	) {
+		return new KnowledgeServiceError(
+			503,
+			'service_unavailable',
+			'Knowledge Base storage is temporarily unavailable. Please retry shortly.',
+			{ cause: error }
+		);
+	}
+
+	// Non-JSON / gateway 5xx responses without a database or PostgREST error code.
+	if (!code && typeof httpStatus === 'number' && httpStatus >= 500) {
+		if (isWrite) {
+			return new KnowledgeServiceError(
+				503,
+				'write_status_unknown',
+				'Write status unknown. Check the Knowledge Base before retrying.',
+				{ ambiguousCommit: true, cause: error }
+			);
+		}
 		return new KnowledgeServiceError(
 			503,
 			'service_unavailable',
@@ -395,6 +502,24 @@ export function mapKnowledgeRpcError(error: PostgrestError): KnowledgeServiceErr
 		'database_error',
 		'An unexpected error occurred while accessing the Knowledge Base.',
 		{ cause: error }
+	);
+}
+
+function handleReadCallException(err: unknown): never {
+	if (err instanceof KnowledgeServiceError) throw err;
+	if (isKnowledgeTransportError(err)) {
+		throw new KnowledgeServiceError(
+			503,
+			'service_unavailable',
+			'Knowledge Base storage is temporarily unavailable. Please retry shortly.',
+			{ cause: err }
+		);
+	}
+	throw new KnowledgeServiceError(
+		500,
+		'database_error',
+		'An unexpected error occurred while accessing the Knowledge Base.',
+		{ cause: err }
 	);
 }
 
@@ -555,34 +680,45 @@ export async function dbListKnowledgePages(
 		query = query.order('title_key', { ascending: true }).order('id', { ascending: true });
 	}
 
-	const { data, error } = await query.limit(fetchLimit);
-	if (error) throw mapKnowledgeRpcError(error);
+	try {
+		const { data, error, status } = await query.limit(fetchLimit);
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
 
-	const rows = data ?? [];
-	const hasMore = rows.length > input.limit;
-	const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
-	const last = pageRows[pageRows.length - 1];
+		const rows = data ?? [];
+		const hasMore = rows.length > input.limit;
+		const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
+		const last = pageRows[pageRows.length - 1];
 
-	let next_cursor: string | null = null;
-	if (hasMore && last) {
-		next_cursor = isDeleted
-			? encodeBase64Url(JSON.stringify({ deleted_at: last.deleted_at, id: last.id }))
-			: encodeBase64Url(JSON.stringify({ title_key: last.title_key, id: last.id }));
+		let next_cursor: string | null = null;
+		if (hasMore && last) {
+			next_cursor = isDeleted
+				? encodeBase64Url(
+						JSON.stringify({
+							deleted_at: last.deleted_at ? formatCanonicalUtcToken(last.deleted_at) : null,
+							id: last.id
+						})
+					)
+				: encodeBase64Url(JSON.stringify({ title_key: last.title_key, id: last.id }));
+		}
+
+		return {
+			pages: pageRows.map((row) => ({
+				id: row.id,
+				title: row.title,
+				slug: row.slug,
+				tags: row.tags,
+				created_at: formatCanonicalUtcToken(row.created_at),
+				updated_at: formatCanonicalUtcToken(row.updated_at),
+				...(isDeleted
+					? { deleted_at: row.deleted_at ? formatCanonicalUtcToken(row.deleted_at) : null }
+					: {}),
+				path: knowledgePagePath(row.slug)
+			})),
+			next_cursor
+		};
+	} catch (err) {
+		handleReadCallException(err);
 	}
-
-	return {
-		pages: pageRows.map((row) => ({
-			id: row.id,
-			title: row.title,
-			slug: row.slug,
-			tags: row.tags,
-			created_at: row.created_at,
-			updated_at: row.updated_at,
-			...(isDeleted ? { deleted_at: row.deleted_at } : {}),
-			path: knowledgePagePath(row.slug)
-		})),
-		next_cursor
-	};
 }
 
 export async function dbSearchKnowledgeSections(
@@ -595,35 +731,39 @@ export async function dbSearchKnowledgeSections(
 		limit: number;
 	}
 ): Promise<KnowledgeSearchSectionResult[]> {
-	const { data, error } = await client.rpc('search_knowledge_sections', {
-		p_normalized_query: input.normalizedQuery,
-		p_terms: input.terms,
-		p_code_phrases: input.codePhrases,
-		p_tag: input.tag ?? null,
-		p_limit: input.limit
-	});
+	try {
+		const { data, error, status } = await client.rpc('search_knowledge_sections', {
+			p_normalized_query: input.normalizedQuery,
+			p_terms: input.terms,
+			p_code_phrases: input.codePhrases,
+			p_tag: input.tag ?? null,
+			p_limit: input.limit
+		});
 
-	if (error) throw mapKnowledgeRpcError(error);
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
 
-	return (data ?? []).map((row) => ({
-		citation_id: knowledgeCitationId(row.page_id, row.section_id),
-		page_id: row.page_id,
-		section_id: row.section_id,
-		ordinal: row.ordinal,
-		title: row.title,
-		slug: row.slug,
-		heading: row.heading,
-		content: row.content_markdown,
-		tags: row.tags,
-		updated: row.updated_at,
-		path: knowledgeSectionPath(row.slug, row.section_id),
-		exact_title_match: row.exact_title_match,
-		exact_heading_match: row.exact_heading_match,
-		code_phrase_match: row.code_phrase_match,
-		matched_term_count: row.matched_term_count,
-		exact_term_count: row.exact_term_count,
-		rank_score: row.rank_score
-	}));
+		return (data ?? []).map((row) => ({
+			citation_id: knowledgeCitationId(row.page_id, row.section_id),
+			page_id: row.page_id,
+			section_id: row.section_id,
+			ordinal: row.ordinal,
+			title: row.title,
+			slug: row.slug,
+			heading: row.heading,
+			content: row.content_markdown,
+			tags: row.tags,
+			updated: row.updated_at,
+			path: knowledgeSectionPath(row.slug, row.section_id),
+			exact_title_match: row.exact_title_match,
+			exact_heading_match: row.exact_heading_match,
+			code_phrase_match: row.code_phrase_match,
+			matched_term_count: row.matched_term_count,
+			exact_term_count: row.exact_term_count,
+			rank_score: row.rank_score
+		}));
+	} catch (err) {
+		handleReadCallException(err);
+	}
 }
 
 export async function dbGetKnowledgePageBySlug(
@@ -631,59 +771,67 @@ export async function dbGetKnowledgePageBySlug(
 	slug: string,
 	includeDeleted = false
 ): Promise<KnowledgePageLookup | null> {
-	const { data, error } = await client.rpc('get_knowledge_page_by_slug', {
-		p_slug: slug,
-		p_include_deleted: includeDeleted
-	});
+	try {
+		const { data, error, status } = await client.rpc('get_knowledge_page_by_slug', {
+			p_slug: slug,
+			p_include_deleted: includeDeleted
+		});
 
-	if (error) throw mapKnowledgeRpcError(error);
-	if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
+		if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
 
-	const raw = data as Record<string, unknown>;
-	const canonicalSlug = String(raw.slug);
+		const raw = data as Record<string, unknown>;
+		const canonicalSlug = String(raw.slug);
 
-	return {
-		page: {
-			id: String(raw.id),
-			title: String(raw.title),
-			title_key: String(raw.title_key),
-			slug: canonicalSlug,
-			body_markdown: String(raw.body_markdown),
-			tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
-			created_at: String(raw.created_at),
-			updated_at: String(raw.updated_at),
-			created_by: String(raw.created_by),
-			updated_by: String(raw.updated_by),
-			deleted_at: typeof raw.deleted_at === 'string' ? raw.deleted_at : null,
-			deleted_by: typeof raw.deleted_by === 'string' ? raw.deleted_by : null,
-			path: knowledgePagePath(canonicalSlug),
-			sections: Array.isArray(raw.sections)
-				? (raw.sections as Array<Record<string, unknown>>).map((sec) => ({
-						id: String(sec.id),
-						ordinal: Number(sec.ordinal),
-						heading: typeof sec.heading === 'string' ? sec.heading : null,
-						heading_search_text: String(sec.heading_search_text ?? ''),
-						content_markdown: String(sec.content_markdown ?? '')
-					}))
-				: []
-		},
-		isHistoricalSlug: raw.is_historical_slug === true
-	};
+		return {
+			page: {
+				id: String(raw.id),
+				title: String(raw.title),
+				title_key: String(raw.title_key),
+				slug: canonicalSlug,
+				body_markdown: String(raw.body_markdown),
+				tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
+				created_at: String(raw.created_at),
+				updated_at: String(raw.updated_at),
+				created_by: String(raw.created_by),
+				updated_by: String(raw.updated_by),
+				deleted_at: typeof raw.deleted_at === 'string' ? raw.deleted_at : null,
+				deleted_by: typeof raw.deleted_by === 'string' ? raw.deleted_by : null,
+				path: knowledgePagePath(canonicalSlug),
+				sections: Array.isArray(raw.sections)
+					? (raw.sections as Array<Record<string, unknown>>).map((sec) => ({
+							id: String(sec.id),
+							ordinal: Number(sec.ordinal),
+							heading: typeof sec.heading === 'string' ? sec.heading : null,
+							heading_search_text: String(sec.heading_search_text ?? ''),
+							content_markdown: String(sec.content_markdown ?? '')
+						}))
+					: []
+			},
+			isHistoricalSlug: raw.is_historical_slug === true
+		};
+	} catch (err) {
+		handleReadCallException(err);
+	}
 }
 
 export async function dbListKnowledgeTags(
 	client: KnowledgeDbClient,
 	limit: number
 ): Promise<KnowledgeTagEntry[]> {
-	const { data, error } = await client.rpc('list_knowledge_tags', {
-		p_limit: limit
-	});
-	if (error) throw mapKnowledgeRpcError(error);
+	try {
+		const { data, error, status } = await client.rpc('list_knowledge_tags', {
+			p_limit: limit
+		});
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
 
-	return (data ?? []).map((row) => ({
-		tag: row.tag,
-		page_count: Number(row.page_count)
-	}));
+		return (data ?? []).map((row) => ({
+			tag: row.tag,
+			page_count: Number(row.page_count)
+		}));
+	} catch (err) {
+		handleReadCallException(err);
+	}
 }
 
 export async function dbSuggestKnowledgeTags(
@@ -691,13 +839,17 @@ export async function dbSuggestKnowledgeTags(
 	prefix: string,
 	limit: number
 ): Promise<KnowledgeTagSuggestion[]> {
-	const { data, error } = await client.rpc('suggest_knowledge_tags', {
-		p_prefix: prefix,
-		p_limit: limit
-	});
-	if (error) throw mapKnowledgeRpcError(error);
+	try {
+		const { data, error, status } = await client.rpc('suggest_knowledge_tags', {
+			p_prefix: prefix,
+			p_limit: limit
+		});
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
 
-	return (data ?? []).map((row) => ({ tag: row.tag }));
+		return (data ?? []).map((row) => ({ tag: row.tag }));
+	} catch (err) {
+		handleReadCallException(err);
+	}
 }
 
 export async function dbSuggestKnowledgeTitles(
@@ -705,40 +857,48 @@ export async function dbSuggestKnowledgeTitles(
 	prefix: string,
 	limit: number
 ): Promise<KnowledgeTitleSuggestion[]> {
-	const { data, error } = await client.rpc('suggest_knowledge_titles', {
-		p_prefix: prefix,
-		p_limit: limit
-	});
-	if (error) throw mapKnowledgeRpcError(error);
+	try {
+		const { data, error, status } = await client.rpc('suggest_knowledge_titles', {
+			p_prefix: prefix,
+			p_limit: limit
+		});
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
 
-	return (data ?? []).map((row) => ({
-		title: row.title,
-		slug: row.slug,
-		path: knowledgePagePath(row.slug)
-	}));
+		return (data ?? []).map((row) => ({
+			title: row.title,
+			slug: row.slug,
+			path: knowledgePagePath(row.slug)
+		}));
+	} catch (err) {
+		handleReadCallException(err);
+	}
 }
 
 export async function dbResolveKnowledgeTitles(
 	client: KnowledgeDbClient,
 	titleKeys: readonly string[]
 ): Promise<KnowledgeLinkMap> {
-	if (titleKeys.length === 0) return {};
+	if (titleKeys.length === 0) return Object.create(null) as KnowledgeLinkMap;
 
-	const { data, error } = await client.rpc('resolve_knowledge_titles', {
-		p_title_keys: [...titleKeys]
-	});
-	if (error) throw mapKnowledgeRpcError(error);
+	try {
+		const { data, error, status } = await client.rpc('resolve_knowledge_titles', {
+			p_title_keys: [...titleKeys]
+		});
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
 
-	const map: KnowledgeLinkMap = {};
-	for (const row of data ?? []) {
-		map[row.title_key] = {
-			page_id: row.page_id,
-			title: row.title,
-			slug: row.slug,
-			path: knowledgePagePath(row.slug)
-		};
+		const map: KnowledgeLinkMap = Object.create(null);
+		for (const row of data ?? []) {
+			map[row.title_key] = {
+				page_id: row.page_id,
+				title: row.title,
+				slug: row.slug,
+				path: knowledgePagePath(row.slug)
+			};
+		}
+		return map;
+	} catch (err) {
+		handleReadCallException(err);
 	}
-	return map;
 }
 
 export async function dbListKnowledgeRevisions(
@@ -759,34 +919,40 @@ export async function dbListKnowledgeRevisions(
 		query = query.lt('revision_no', cur.revision_no);
 	}
 
-	const { data, error } = await query.order('revision_no', { ascending: false }).limit(fetchLimit);
-	if (error) throw mapKnowledgeRpcError(error);
+	try {
+		const { data, error, status } = await query
+			.order('revision_no', { ascending: false })
+			.limit(fetchLimit);
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
 
-	const rows = data ?? [];
-	const hasMore = rows.length > input.limit;
-	const items = hasMore ? rows.slice(0, input.limit) : rows;
-	const last = items[items.length - 1];
+		const rows = data ?? [];
+		const hasMore = rows.length > input.limit;
+		const items = hasMore ? rows.slice(0, input.limit) : rows;
+		const last = items[items.length - 1];
 
-	return {
-		revisions: items.map((row) => ({
-			id: row.id,
-			page_id: row.page_id,
-			revision_no: row.revision_no,
-			operation: row.operation as KnowledgeRevisionSummary['operation'],
-			source: row.source as KnowledgeRevisionSummary['source'],
-			actor_ref: row.actor_ref,
-			request_id: row.request_id,
-			operation_id: row.operation_id,
-			recorded_at: row.recorded_at,
-			title: row.title,
-			slug: row.slug,
-			tags: row.tags,
-			is_deleted: row.is_deleted,
-			restored_from_revision_id: row.restored_from_revision_id
-		})),
-		next_cursor:
-			hasMore && last ? encodeBase64Url(JSON.stringify({ revision_no: last.revision_no })) : null
-	};
+		return {
+			revisions: items.map((row) => ({
+				id: row.id,
+				page_id: row.page_id,
+				revision_no: row.revision_no,
+				operation: row.operation as KnowledgeRevisionSummary['operation'],
+				source: row.source as KnowledgeRevisionSummary['source'],
+				actor_ref: row.actor_ref,
+				request_id: row.request_id,
+				operation_id: row.operation_id,
+				recorded_at: formatCanonicalUtcToken(row.recorded_at),
+				title: row.title,
+				slug: row.slug,
+				tags: row.tags,
+				is_deleted: row.is_deleted,
+				restored_from_revision_id: row.restored_from_revision_id
+			})),
+			next_cursor:
+				hasMore && last ? encodeBase64Url(JSON.stringify({ revision_no: last.revision_no })) : null
+		};
+	} catch (err) {
+		handleReadCallException(err);
+	}
 }
 
 export async function dbGetKnowledgeRevision(
@@ -794,48 +960,52 @@ export async function dbGetKnowledgeRevision(
 	pageId: string,
 	revisionId: string
 ): Promise<KnowledgeRevisionDetail | null> {
-	const { data, error } = await client
-		.from('knowledge_revisions')
-		.select(
-			'id, page_id, revision_no, operation, source, actor_ref, request_id, operation_id, recorded_at, title, slug, body_markdown, tags, is_deleted, section_manifest, restored_from_revision_id'
-		)
-		.eq('page_id', pageId)
-		.eq('id', revisionId)
-		.maybeSingle();
+	try {
+		const { data, error, status } = await client
+			.from('knowledge_revisions')
+			.select(
+				'id, page_id, revision_no, operation, source, actor_ref, request_id, operation_id, recorded_at, title, slug, body_markdown, tags, is_deleted, section_manifest, restored_from_revision_id'
+			)
+			.eq('page_id', pageId)
+			.eq('id', revisionId)
+			.maybeSingle();
 
-	if (error) throw mapKnowledgeRpcError(error);
-	if (!data) return null;
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
+		if (!data) return null;
 
-	const rawManifest = Array.isArray(data.section_manifest) ? data.section_manifest : [];
-	const section_manifest: SectionManifestEntry[] = rawManifest
-		.filter(
-			(entry): entry is { [key: string]: Json | undefined } =>
-				entry !== null && typeof entry === 'object' && !Array.isArray(entry)
-		)
-		.map((entry) => ({
-			id: String(entry.id),
-			ordinal: Number(entry.ordinal),
-			heading: typeof entry.heading === 'string' ? entry.heading : null
-		}));
+		const rawManifest = Array.isArray(data.section_manifest) ? data.section_manifest : [];
+		const section_manifest: SectionManifestEntry[] = rawManifest
+			.filter(
+				(entry): entry is { [key: string]: Json | undefined } =>
+					entry !== null && typeof entry === 'object' && !Array.isArray(entry)
+			)
+			.map((entry) => ({
+				id: String(entry.id),
+				ordinal: Number(entry.ordinal),
+				heading: typeof entry.heading === 'string' ? entry.heading : null
+			}));
 
-	return {
-		id: data.id,
-		page_id: data.page_id,
-		revision_no: data.revision_no,
-		operation: data.operation as KnowledgeRevisionDetail['operation'],
-		source: data.source as KnowledgeRevisionDetail['source'],
-		actor_ref: data.actor_ref,
-		request_id: data.request_id,
-		operation_id: data.operation_id,
-		recorded_at: data.recorded_at,
-		title: data.title,
-		slug: data.slug,
-		body_markdown: data.body_markdown,
-		tags: data.tags,
-		is_deleted: data.is_deleted,
-		section_manifest,
-		restored_from_revision_id: data.restored_from_revision_id
-	};
+		return {
+			id: data.id,
+			page_id: data.page_id,
+			revision_no: data.revision_no,
+			operation: data.operation as KnowledgeRevisionDetail['operation'],
+			source: data.source as KnowledgeRevisionDetail['source'],
+			actor_ref: data.actor_ref,
+			request_id: data.request_id,
+			operation_id: data.operation_id,
+			recorded_at: formatCanonicalUtcToken(data.recorded_at),
+			title: data.title,
+			slug: data.slug,
+			body_markdown: data.body_markdown,
+			tags: data.tags,
+			is_deleted: data.is_deleted,
+			section_manifest,
+			restored_from_revision_id: data.restored_from_revision_id
+		};
+	} catch (err) {
+		handleReadCallException(err);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -910,6 +1080,7 @@ export async function dbCreateKnowledgePage(
 		source: 'ui' | 'api' | 'ai';
 		operationId: string;
 		requestId: string;
+		pageId?: string;
 		title: string;
 		titleKey: string;
 		slugBase: string;
@@ -920,7 +1091,7 @@ export async function dbCreateKnowledgePage(
 	}
 ): Promise<KnowledgeMutationReceipt> {
 	try {
-		const { data, error } = await serviceClient.rpc('create_knowledge_page', {
+		const { data, error, status } = await serviceClient.rpc('create_knowledge_page', {
 			p_actor_id: params.actorId,
 			p_source: params.source,
 			p_operation_id: params.operationId,
@@ -931,11 +1102,11 @@ export async function dbCreateKnowledgePage(
 			p_body_markdown: params.bodyMarkdown,
 			p_tags: params.tags,
 			p_sections: serializePreparedSections(params.sections),
-			p_ip_address: params.ipAddress ?? null
+			p_ip_address: params.ipAddress ?? null,
+			...(params.pageId ? { p_page_id: params.pageId } : {})
 		});
 		if (error) {
-			if (isKnowledgeTransportError(error)) handleWriteCallException(error);
-			throw mapKnowledgeRpcError(error);
+			throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: true });
 		}
 		return parseMutationReceipt(data);
 	} catch (err) {
@@ -962,7 +1133,7 @@ export async function dbReplaceKnowledgePage(
 	}
 ): Promise<KnowledgeMutationReceipt> {
 	try {
-		const { data, error } = await serviceClient.rpc('replace_knowledge_page', {
+		const { data, error, status } = await serviceClient.rpc('replace_knowledge_page', {
 			p_actor_id: params.actorId,
 			p_source: params.source,
 			p_operation_id: params.operationId,
@@ -978,8 +1149,7 @@ export async function dbReplaceKnowledgePage(
 			p_ip_address: params.ipAddress ?? null
 		});
 		if (error) {
-			if (isKnowledgeTransportError(error)) handleWriteCallException(error);
-			throw mapKnowledgeRpcError(error);
+			throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: true });
 		}
 		return parseMutationReceipt(data);
 	} catch (err) {
@@ -1000,7 +1170,7 @@ export async function dbDeleteKnowledgePage(
 	}
 ): Promise<KnowledgeMutationReceipt> {
 	try {
-		const { data, error } = await serviceClient.rpc('delete_knowledge_page', {
+		const { data, error, status } = await serviceClient.rpc('delete_knowledge_page', {
 			p_actor_id: params.actorId,
 			p_source: params.source,
 			p_operation_id: params.operationId,
@@ -1010,8 +1180,7 @@ export async function dbDeleteKnowledgePage(
 			p_ip_address: params.ipAddress ?? null
 		});
 		if (error) {
-			if (isKnowledgeTransportError(error)) handleWriteCallException(error);
-			throw mapKnowledgeRpcError(error);
+			throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: true });
 		}
 		return parseMutationReceipt(data);
 	} catch (err) {
@@ -1039,7 +1208,7 @@ export async function dbRestoreKnowledgeRevision(
 	}
 ): Promise<KnowledgeMutationReceipt> {
 	try {
-		const { data, error } = await serviceClient.rpc('restore_knowledge_revision', {
+		const { data, error, status } = await serviceClient.rpc('restore_knowledge_revision', {
 			p_actor_id: params.actorId,
 			p_source: params.source,
 			p_operation_id: params.operationId,
@@ -1056,8 +1225,7 @@ export async function dbRestoreKnowledgeRevision(
 			p_ip_address: params.ipAddress ?? null
 		});
 		if (error) {
-			if (isKnowledgeTransportError(error)) handleWriteCallException(error);
-			throw mapKnowledgeRpcError(error);
+			throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: true });
 		}
 		return parseMutationReceipt(data);
 	} catch (err) {
@@ -1069,11 +1237,15 @@ export async function dbVerifyKnowledgeImportActor(
 	serviceClient: KnowledgeDbClient,
 	actorId: string
 ): Promise<boolean> {
-	const { data, error } = await serviceClient.rpc('verify_knowledge_import_actor', {
-		p_actor_id: actorId
-	});
-	if (error) throw mapKnowledgeRpcError(error);
-	return data === true;
+	try {
+		const { data, error, status } = await serviceClient.rpc('verify_knowledge_import_actor', {
+			p_actor_id: actorId
+		});
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
+		return data === true;
+	} catch (err) {
+		handleReadCallException(err);
+	}
 }
 
 export async function dbImportKnowledgePage(
@@ -1095,7 +1267,7 @@ export async function dbImportKnowledgePage(
 	}
 ): Promise<KnowledgeImportReceipt> {
 	try {
-		const { data, error } = await serviceClient.rpc('import_knowledge_page', {
+		const { data, error, status } = await serviceClient.rpc('import_knowledge_page', {
 			p_actor_id: params.actorId,
 			p_operation_id: params.operationId,
 			p_request_id: params.requestId,
@@ -1111,8 +1283,7 @@ export async function dbImportKnowledgePage(
 			p_sections: serializePreparedSections(params.sections)
 		});
 		if (error) {
-			if (isKnowledgeTransportError(error)) handleWriteCallException(error);
-			throw mapKnowledgeRpcError(error);
+			throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: true });
 		}
 		if (!data || typeof data !== 'object' || Array.isArray(data)) {
 			throw new KnowledgeServiceError(

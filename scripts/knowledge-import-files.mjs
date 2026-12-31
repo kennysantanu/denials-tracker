@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { Lexer } from 'marked';
 import {
 	KNOWLEDGE_BODY_MAX_BYTES,
 	KNOWLEDGE_MAX_SECTIONS,
@@ -19,6 +20,7 @@ import {
 	prepareKnowledgePageContent,
 	splitKnowledgeSections
 } from '../src/lib/knowledge/content.mjs';
+import { normalizeKnowledgeSearchField } from '../src/lib/knowledge/search.mjs';
 
 export const IMPORT_MAX_FILES = 500;
 export const IMPORT_MAX_FILE_BYTES = KNOWLEDGE_BODY_MAX_BYTES;
@@ -28,7 +30,7 @@ export const IMPORT_MAX_DEPTH = 8;
 const KNOWN_FRONTMATTER_KEYS = new Set(['title', 'tags', 'aliases', 'updated', 'confidence']);
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const EXTERNAL_OR_SPECIAL_HREF_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|\/knowledge\/)/i;
-const MARKDOWN_LINK_RE = /(!?)\[([^\]]*)\]\(([^)\n]+)\)/g;
+const HTML_HREF_OR_SRC_RE = /\b(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
 
 /**
  * @param {string} value
@@ -452,7 +454,7 @@ function splitCodeAwareSegments(markdown) {
 
 	const flushText = () => {
 		if (textBuffer.length === 0) return;
-		const chunk = textBuffer.join('\n');
+		const chunk = textBuffer.join('');
 		// Split inline backtick spans inside plain text segments.
 		let i = 0;
 		let plainStart = 0;
@@ -483,7 +485,7 @@ function splitCodeAwareSegments(markdown) {
 
 	const flushCode = () => {
 		if (codeBuffer.length === 0) return;
-		segments.push({ isCode: true, text: codeBuffer.join('\n') });
+		segments.push({ isCode: true, text: codeBuffer.join('') });
 		codeBuffer = [];
 	};
 
@@ -512,22 +514,301 @@ function splitCodeAwareSegments(markdown) {
 		}
 	}
 
-	// Join lines carefully (we appended '\n' manually above so join with '').
-	if (textBuffer.length > 0) {
-		const joined = textBuffer.join('');
-		textBuffer = [joined];
-		flushText();
-	}
-	if (codeBuffer.length > 0) {
-		segments.push({ isCode: true, text: codeBuffer.join('') });
-	}
+	flushText();
+	flushCode();
 
 	return segments;
 }
 
 /**
+ * Safely decodes URI components without throwing on malformed percent sequences.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+function safeDecodeUri(value) {
+	try {
+		return decodeURIComponent(value);
+	} catch {
+		return value;
+	}
+}
+
+/**
+ * Normalizes a link destination for accounting between inline rewriting and
+ * post-rewrite Marked destination inspection.
+ *
+ * @param {string} href
+ * @returns {string}
+ */
+function normalizeHrefForAccounting(href) {
+	return safeDecodeUri(href.trim());
+}
+
+/**
+ * Checks whether the character at `index` is preceded by an odd number of backslashes.
+ *
+ * @param {string} text
+ * @param {number} index
+ * @returns {boolean}
+ */
+function isEscaped(text, index) {
+	let slashes = 0;
+	for (let i = index - 1; i >= 0 && text[i] === '\\'; i--) {
+		slashes++;
+	}
+	return slashes % 2 === 1;
+}
+
+/**
+ * Scans an inline Markdown link destination starting at the opening `(` index,
+ * supporting angle-bracketed destinations (`<guide (v2).md>`), balanced
+ * parentheses (`guide (v2).md`), and optional link titles.
+ *
+ * @param {string} text
+ * @param {number} openParenIdx
+ * @returns {{ closeParenIdx: number; rawHref: string; titleSuffix: string } | null}
+ */
+function parseInlineLinkDestination(text, openParenIdx) {
+	let i = openParenIdx + 1;
+	while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+	if (i >= text.length || text[i] === '\n') return null;
+
+	let rawHref = '';
+	if (text[i] === '<') {
+		i++;
+		const start = i;
+		while (i < text.length && text[i] !== '>' && text[i] !== '\n') {
+			if (text[i] === '\\' && i + 1 < text.length) {
+				i += 2;
+				continue;
+			}
+			i++;
+		}
+		if (i >= text.length || text[i] !== '>') return null;
+		rawHref = text.slice(start, i);
+		i++;
+	} else {
+		const start = i;
+		let parenDepth = 0;
+		while (i < text.length) {
+			const ch = text[i];
+			if (ch === '\n' || ch === '\r') return null;
+			if (ch === '\\' && i + 1 < text.length) {
+				i += 2;
+				continue;
+			}
+			if (ch === '(') {
+				parenDepth++;
+				i++;
+				continue;
+			}
+			if (ch === ')') {
+				if (parenDepth === 0) break;
+				parenDepth--;
+				i++;
+				continue;
+			}
+			if (ch === ' ' || ch === '\t') {
+				if (parenDepth === 0) break;
+				// Spaces inside balanced parentheses (e.g. `guide (v2).md`)
+			}
+			i++;
+		}
+		rawHref = text.slice(start, i);
+		// Handle unbracketed paths containing spaces before balanced parens, e.g. `guide (v2).md`
+		if (
+			(text[i] === ' ' || text[i] === '\t') &&
+			!rawHref.toLowerCase().endsWith('.md') &&
+			!rawHref.includes('#')
+		) {
+			const rest = text.slice(i);
+			const parenMdMatch = rest.match(/^([^)\n]*\([^)\n]*\)[^)\n]*\.md(?:#[^\s)\n]*)?)(?=\s|\))/i);
+			if (parenMdMatch) {
+				rawHref += parenMdMatch[1];
+				i += parenMdMatch[1].length;
+			}
+		}
+	}
+
+	const titleStart = i;
+	// Parse optional whitespace + optional title until closing `)`.
+	while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+	if (i < text.length && text[i] === ')') {
+		return {
+			closeParenIdx: i,
+			rawHref: rawHref.trim(),
+			titleSuffix: text.slice(titleStart, i)
+		};
+	}
+
+	if (i < text.length && (text[i] === '"' || text[i] === "'" || text[i] === '(')) {
+		const quoteEnd = text[i] === '(' ? ')' : text[i];
+		i++;
+		while (i < text.length && text[i] !== quoteEnd) {
+			if (text[i] === '\n') return null;
+			if (text[i] === '\\' && i + 1 < text.length) {
+				i += 2;
+				continue;
+			}
+			i++;
+		}
+		if (i >= text.length || text[i] !== quoteEnd) return null;
+		i++;
+		while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+		if (i < text.length && text[i] === ')') {
+			return {
+				closeParenIdx: i,
+				rawHref: rawHref.trim(),
+				titleSuffix: text.slice(titleStart, i)
+			};
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Rewrites inline Markdown links in a non-code text segment while supporting
+ * nested brackets (such as image-wrapped links) and parenthesized destinations.
+ *
+ * @param {string} text
+ * @param {(full: string, label: string, rawHref: string, titleSuffix: string) => string} replacer
+ * @returns {string}
+ */
+function replaceInlineMarkdownLinks(text, replacer) {
+	let out = '';
+	let i = 0;
+
+	while (i < text.length) {
+		if (text[i] === '[' && !isEscaped(text, i)) {
+			// Skip images `![alt](src)` — images are never rewritten to page links.
+			if (i > 0 && text[i - 1] === '!' && !isEscaped(text, i - 1)) {
+				out += text[i];
+				i++;
+				continue;
+			}
+
+			// Find matching `]` allowing nested brackets (e.g. `[![alt](img.png)](doc.md)`).
+			let depth = 1;
+			let j = i + 1;
+			while (j < text.length && depth > 0) {
+				if (text[j] === '\\' && j + 1 < text.length) {
+					j += 2;
+					continue;
+				}
+				if (text[j] === '\n' && text[j + 1] === '\n') {
+					break;
+				}
+				if (text[j] === '[') depth++;
+				else if (text[j] === ']') depth--;
+				j++;
+			}
+
+			if (depth === 0 && text[j] === '(') {
+				const closeBracketIdx = j - 1;
+				const parsed = parseInlineLinkDestination(text, j);
+				if (parsed) {
+					const full = text.slice(i, parsed.closeParenIdx + 1);
+					const label = text.slice(i + 1, closeBracketIdx);
+					out += replacer(full, label, parsed.rawHref, parsed.titleSuffix);
+					i = parsed.closeParenIdx + 1;
+					continue;
+				}
+			}
+		}
+
+		out += text[i];
+		i++;
+	}
+
+	return out;
+}
+
+/**
+ * Collects all Markdown link, image, reference-definition, and raw HTML
+ * destinations using Marked's GFM lexer.
+ *
+ * @param {string} markdown
+ * @returns {Array<{ href: string; kind: 'link' | 'image' | 'reference_definition' | 'html' }>}
+ */
+function collectMarkedDestinations(markdown) {
+	const lexer = new Lexer({ gfm: true });
+	const tokens = lexer.lex(markdown);
+	/** @type {Array<{ href: string; kind: 'link' | 'image' | 'reference_definition' | 'html' }>} */
+	const destinations = [];
+	/** @type {Set<string>} */
+	const tokenHrefs = new Set();
+
+	/** @param {Record<string, any>} token */
+	const visit = (token) => {
+		if (!token || typeof token !== 'object') return;
+		if ((token.type === 'link' || token.type === 'image') && typeof token.href === 'string') {
+			const href = token.href.trim();
+			if (href.length > 0) {
+				destinations.push({ href, kind: token.type });
+				tokenHrefs.add(normalizeHrefForAccounting(href));
+			}
+		}
+		if (token.type === 'html' && typeof token.text === 'string') {
+			HTML_HREF_OR_SRC_RE.lastIndex = 0;
+			let match;
+			while ((match = HTML_HREF_OR_SRC_RE.exec(token.text)) !== null) {
+				const value = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+				if (value.length > 0) {
+					destinations.push({ href: value, kind: 'html' });
+				}
+			}
+		}
+		if (Array.isArray(token.tokens)) {
+			for (const child of token.tokens) visit(child);
+		}
+		if (token.type === 'list' && Array.isArray(token.items)) {
+			for (const item of token.items) {
+				if (Array.isArray(item.tokens)) {
+					for (const child of item.tokens) visit(child);
+				}
+			}
+		}
+		if (token.type === 'table') {
+			for (const cell of token.header ?? []) {
+				if (Array.isArray(cell.tokens)) {
+					for (const child of cell.tokens) visit(child);
+				}
+			}
+			for (const row of token.rows ?? []) {
+				for (const cell of row ?? []) {
+					if (Array.isArray(cell.tokens)) {
+						for (const child of cell.tokens) visit(child);
+					}
+				}
+			}
+		}
+	};
+
+	for (const token of tokens) {
+		visit(token);
+	}
+
+	if (tokens.links && typeof tokens.links === 'object') {
+		for (const def of Object.values(tokens.links)) {
+			if (def && typeof def.href === 'string') {
+				const href = def.href.trim();
+				if (href.length > 0 && !tokenHrefs.has(normalizeHrefForAccounting(href))) {
+					destinations.push({ href, kind: 'reference_definition' });
+				}
+			}
+		}
+	}
+
+	return destinations;
+}
+
+/**
  * Rewrites resolvable local Markdown links (`.md` and `#anchor` references) into
- * canonical `/knowledge/<slug>` and `/knowledge/<slug>#kb-<section-uuid>` paths.
+ * canonical `/knowledge/<slug>` and `/knowledge/<slug>#kb-<section-uuid>` paths,
+ * then inspects the rewritten document with Marked to report every remaining
+ * unrewritten local destination.
  *
  * @param {string} bodyMarkdown
  * @param {string} sourceKey
@@ -546,6 +827,14 @@ export function rewriteLocalMarkdownLinks(bodyMarkdown, sourceKey, targetIndex) 
 	const unresolvedLinks = [];
 	/** @type {Array<{ target: string; anchor: string }>} */
 	const ambiguousAnchors = [];
+	/** @type {Map<string, number>} */
+	const accountedCounts = new Map();
+
+	/** @param {string} href */
+	const markAccounted = (href) => {
+		const key = normalizeHrefForAccounting(href);
+		accountedCounts.set(key, (accountedCounts.get(key) ?? 0) + 1);
+	};
 
 	const currentDir = path.posix.dirname(sourceKey);
 	const segments = splitCodeAwareSegments(bodyMarkdown);
@@ -554,15 +843,7 @@ export function rewriteLocalMarkdownLinks(bodyMarkdown, sourceKey, targetIndex) 
 		.map((segment) => {
 			if (segment.isCode) return segment.text;
 
-			return segment.text.replace(MARKDOWN_LINK_RE, (full, bang, label, rawDest) => {
-				if (bang === '!') return full;
-
-				const trimmedDest = rawDest.trim();
-				// Separate optional Markdown link title: `(href "title")`
-				const spaceMatch = trimmedDest.match(/^(\S+)(\s+["'(].*)?$/);
-				const rawHref = (spaceMatch ? spaceMatch[1] : trimmedDest).replace(/^<|>$/g, '');
-				const titleSuffix = spaceMatch?.[2] ?? '';
-
+			return replaceInlineMarkdownLinks(segment.text, (full, label, rawHref, titleSuffix) => {
 				if (!rawHref || EXTERNAL_OR_SPECIAL_HREF_RE.test(rawHref)) {
 					return full;
 				}
@@ -572,23 +853,13 @@ export function rewriteLocalMarkdownLinks(bodyMarkdown, sourceKey, targetIndex) 
 				const rawAnchor = hashIdx === -1 ? '' : rawHref.slice(hashIdx + 1);
 				const cleanPathPart = rawPathPart.split('?')[0];
 
-				// Only rewrite same-page anchors or local .md links.
+				// Leave local non-Markdown targets unchanged here; Marked pass reports them.
 				if (cleanPathPart.length > 0 && !cleanPathPart.toLowerCase().endsWith('.md')) {
 					return full;
 				}
 
-				let decodedPath = cleanPathPart;
-				let decodedAnchor = rawAnchor;
-				try {
-					decodedPath = decodeURIComponent(cleanPathPart);
-				} catch {
-					// keep raw
-				}
-				try {
-					decodedAnchor = decodeURIComponent(rawAnchor);
-				} catch {
-					// keep raw
-				}
+				const decodedPath = safeDecodeUri(cleanPathPart);
+				const decodedAnchor = safeDecodeUri(rawAnchor);
 
 				let resolvedKey;
 				if (decodedPath.length === 0) {
@@ -602,12 +873,14 @@ export function rewriteLocalMarkdownLinks(bodyMarkdown, sourceKey, targetIndex) 
 
 				if (resolvedKey.startsWith('..') || resolvedKey === '.') {
 					unresolvedLinks.push({ target: rawHref, reason: 'escapes_root' });
+					markAccounted(rawHref);
 					return full;
 				}
 
 				const target = targetIndex.get(resolvedKey);
 				if (!target) {
 					unresolvedLinks.push({ target: rawHref, reason: 'missing_target' });
+					markAccounted(rawHref);
 					return full;
 				}
 
@@ -631,14 +904,43 @@ export function rewriteLocalMarkdownLinks(bodyMarkdown, sourceKey, targetIndex) 
 
 				if (matchingSections.length > 1) {
 					ambiguousAnchors.push({ target: rawHref, anchor: decodedAnchor });
+					markAccounted(rawHref);
 					return full;
 				}
 
 				unresolvedLinks.push({ target: rawHref, reason: 'missing_anchor' });
+				markAccounted(rawHref);
 				return full;
 			});
 		})
 		.join('');
+
+	// Report every local destination (reference definitions, image links,
+	// parenthesized targets, non-Markdown local targets) left unrewritten.
+	const markedDestinations = collectMarkedDestinations(rewrittenText);
+	for (const { href, kind } of markedDestinations) {
+		if (EXTERNAL_OR_SPECIAL_HREF_RE.test(href)) continue;
+
+		const key = normalizeHrefForAccounting(href);
+		const remaining = accountedCounts.get(key) ?? 0;
+		if (remaining > 0) {
+			accountedCounts.set(key, remaining - 1);
+			continue;
+		}
+
+		const cleanPath = href.split('#')[0].split('?')[0];
+		let reason;
+		if (kind === 'image') {
+			reason = 'local_image_target';
+		} else if (kind === 'reference_definition') {
+			reason = 'unrewritten_reference_link';
+		} else if (cleanPath.length > 0 && !cleanPath.toLowerCase().endsWith('.md')) {
+			reason = 'non_markdown_target';
+		} else {
+			reason = 'unrewritten_local_link';
+		}
+		unresolvedLinks.push({ target: href, reason });
+	}
 
 	return {
 		bodyMarkdown: rewrittenText,
@@ -646,6 +948,77 @@ export function rewriteLocalMarkdownLinks(bodyMarkdown, sourceKey, targetIndex) 
 		unresolvedLinks,
 		ambiguousAnchors
 	};
+}
+
+/**
+ * Pairs source sections with live database sections strictly by unique
+ * normalized heading (or unique preamble). Unmatched or ambiguous sections are
+ * never guessed by index or given fabricated UUIDs.
+ *
+ * @param {readonly { heading: string | null }[]} rawSections
+ * @param {readonly { id: string; heading: string | null }[]} dbSections
+ * @returns {{
+ *   sectionIds: string[];
+ *   targetSections: Array<{ id: string; heading: string | null }>;
+ * }}
+ */
+function pairImportedSectionsByUniqueHeading(rawSections, dbSections) {
+	/** @type {Map<string, number>} */
+	const rawHeadingCounts = new Map();
+	let rawPreambleCount = 0;
+
+	for (const sec of rawSections) {
+		if (sec.heading === null) {
+			rawPreambleCount++;
+			continue;
+		}
+		const key = normalizeKnowledgeSearchField(sec.heading);
+		if (key.length > 0) {
+			rawHeadingCounts.set(key, (rawHeadingCounts.get(key) ?? 0) + 1);
+		}
+	}
+
+	/** @type {Map<string, Array<{ id: string; heading: string | null }>>} */
+	const dbByHeading = new Map();
+	/** @type {Array<{ id: string; heading: string | null }>} */
+	const dbPreambles = [];
+
+	for (const sec of dbSections) {
+		if (sec.heading === null) {
+			dbPreambles.push(sec);
+			continue;
+		}
+		const key = normalizeKnowledgeSearchField(sec.heading);
+		if (key.length > 0) {
+			const list = dbByHeading.get(key) ?? [];
+			list.push(sec);
+			dbByHeading.set(key, list);
+		}
+	}
+
+	/** @type {string[]} */
+	const sectionIds = [];
+	/** @type {Array<{ id: string; heading: string | null }>} */
+	const targetSections = [];
+
+	for (const rawSec of rawSections) {
+		if (rawSec.heading === null) {
+			if (rawPreambleCount === 1 && dbPreambles.length === 1) {
+				sectionIds.push(dbPreambles[0].id);
+				targetSections.push({ id: dbPreambles[0].id, heading: null });
+			}
+			continue;
+		}
+		const key = normalizeKnowledgeSearchField(rawSec.heading);
+		if (!key) continue;
+		if (rawHeadingCounts.get(key) !== 1) continue;
+		const matches = dbByHeading.get(key);
+		if (!matches || matches.length !== 1) continue;
+		sectionIds.push(matches[0].id);
+		targetSections.push({ id: matches[0].id, heading: rawSec.heading });
+	}
+
+	return { sectionIds, targetSections };
 }
 
 /**
@@ -730,10 +1103,23 @@ export function planKnowledgeImport(input) {
 	const conflicts = [];
 	/** @type {Set<string>} */
 	const batchTitleKeys = new Set();
+	/** @type {Map<string, string>} */
+	const batchDigests = new Map();
 	/** @type {Set<string>} */
 	const takenSlugs = new Set([...KNOWLEDGE_RESERVED_SLUGS, ...dbSlugAliases.keys()]);
 	/** @type {Map<string, { slug: string; sections: Array<{ id: string; heading: string | null }> }>} */
 	const targetIndex = new Map();
+
+	const scannedSourceKeys = new Set(input.files.map((f) => f.sourceKey));
+	for (const prevKey of prevEntriesByKey.keys()) {
+		if (!scannedSourceKeys.has(prevKey)) {
+			conflicts.push({
+				sourceKey: prevKey,
+				code: 'manifest_missing_file',
+				message: 'Manifest entry is missing from the import root.'
+			});
+		}
+	}
 
 	if (dbState) {
 		for (const src of dbState.importSources) {
@@ -776,6 +1162,12 @@ export function planKnowledgeImport(input) {
 				message: titleCheck.error.issues[0]?.message ?? 'Invalid title'
 			});
 		}
+		if (body.includes('\u0000')) {
+			validationErrors.push({
+				field: 'body_markdown',
+				message: 'Body cannot contain NUL characters'
+			});
+		}
 		if (body.trim().length === 0) {
 			validationErrors.push({ field: 'body_markdown', message: 'Body cannot be blank' });
 		}
@@ -806,13 +1198,11 @@ export function planKnowledgeImport(input) {
 				slug = dbMatch.slug;
 				operationId = prevManifest?.operationId ?? generateUuid();
 				const rawSections = splitKnowledgeSections(body);
-				sectionIds = rawSections.map(
-					(_, idx) =>
-						dbMatch.sections?.[idx]?.id ?? prevManifest?.sectionIds?.[idx] ?? generateUuid()
-				);
+				const paired = pairImportedSectionsByUniqueHeading(rawSections, dbMatch.sections ?? []);
+				sectionIds = paired.sectionIds;
 				targetIndex.set(file.sourceKey, {
 					slug,
-					sections: rawSections.map((sec, idx) => ({ id: sectionIds[idx], heading: sec.heading }))
+					sections: paired.targetSections
 				});
 			} else {
 				status = 'conflict';
@@ -830,6 +1220,18 @@ export function planKnowledgeImport(input) {
 				message: `Source digest matches previously imported document at ${dbMoved.source_key}.`
 			});
 		} else {
+			const batchDupKey = batchDigests.get(file.sourceSha256);
+			if (batchDupKey) {
+				status = 'conflict';
+				conflicts.push({
+					sourceKey: file.sourceKey,
+					code: 'duplicate_digest',
+					message: `Source digest duplicates another file in this batch (${batchDupKey}).`
+				});
+			} else {
+				batchDigests.set(file.sourceSha256, file.sourceKey);
+			}
+
 			if (prevManifest && prevManifest.sourceSha256 !== file.sourceSha256) {
 				status = 'conflict';
 				conflicts.push({

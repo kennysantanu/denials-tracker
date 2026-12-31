@@ -1499,6 +1499,7 @@ export type Database = {
 					p_tags: string[];
 					p_sections: Json;
 					p_ip_address?: string | null;
+					p_page_id?: string | null;
 				};
 				Returns: Json;
 			};

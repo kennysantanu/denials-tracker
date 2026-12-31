@@ -160,6 +160,7 @@ export type ValidatedKnowledgeMutation =
 			source: KnowledgeInteractiveSource;
 			operationId?: string;
 			serviceClient?: KnowledgeDbClient;
+			pageId?: string;
 			title: string;
 			titleKey: string;
 			slugBase: string;
@@ -587,7 +588,7 @@ export async function resolveKnowledgeTitles(
 	const normalizedKeys = [
 		...new Set(parsed.map((raw) => normalizeKnowledgeTitleKey(raw)).filter((key) => key.length > 0))
 	];
-	if (normalizedKeys.length === 0) return {};
+	if (normalizedKeys.length === 0) return Object.create(null) as KnowledgeLinkMap;
 
 	return dbResolveKnowledgeTitles(reader.event.locals.supabase, normalizedKeys);
 }
@@ -741,6 +742,7 @@ export async function runKnowledgeMutation(
 				source: validatedInput.source,
 				operationId,
 				requestId,
+				pageId: validatedInput.pageId,
 				title: validatedInput.title,
 				titleKey: validatedInput.titleKey,
 				slugBase: validatedInput.slugBase,
@@ -809,10 +811,12 @@ export async function createKnowledgePage(
 	await requireWriteAccess(request.event, request.source);
 	const parsed = parseOrThrow(knowledgeDraftSchema, draft, 'Invalid Knowledge Base draft.');
 
+	const pageId = globalThis.crypto.randomUUID();
 	const prepared = prepareKnowledgePageContent({
 		title: parsed.title,
 		body_markdown: parsed.body_markdown,
-		tags: parsed.tags
+		tags: parsed.tags,
+		pageId
 	});
 	assertPreparedContentSafe(prepared);
 
@@ -821,6 +825,7 @@ export async function createKnowledgePage(
 		source: request.source,
 		operationId: request.operationId,
 		serviceClient: request.serviceClient,
+		pageId,
 		title: prepared.title,
 		titleKey: prepared.title_key,
 		slugBase: prepared.slug_base,

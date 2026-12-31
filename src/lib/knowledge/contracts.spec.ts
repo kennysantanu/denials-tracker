@@ -91,6 +91,14 @@ describe('tag normalization and draft schemas', () => {
 		expect(parsed.tags).toEqual(['aetna', 'appeals']);
 
 		expect(knowledgeBodySchema.safeParse('   \n\t ').success).toBe(false);
+		expect(knowledgeBodySchema.safeParse('Contains\u0000NUL byte').success).toBe(false);
+		expect(
+			knowledgeDraftSchema.safeParse({
+				title: 'Ok',
+				body_markdown: 'Body with \u0000 NUL',
+				tags: []
+			}).success
+		).toBe(false);
 		expect(knowledgeBodySchema.safeParse('a'.repeat(KNOWLEDGE_BODY_MAX_BYTES + 1)).success).toBe(
 			false
 		);

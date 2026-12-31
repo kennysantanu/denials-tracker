@@ -327,6 +327,7 @@ export const knowledgeTagsSchema = z
 
 export const knowledgeBodySchema = z
 	.string({ message: 'Body is required' })
+	.refine((v) => !v.includes('\u0000'), 'Body cannot contain NUL characters')
 	.transform((v) => normalizeLineEndings(v))
 	.refine((v) => v.trim().length > 0, 'Body cannot be blank')
 	.refine(

@@ -160,6 +160,62 @@ See [case](/record/42) and [auth](http://192.168.1.5:3000/authorizations/99).`
 		expect(res.ok).toBe(false);
 		expect(res.issues).toEqual([{ field: 'body_markdown', rule: 'local_record_link' }]);
 	});
+
+	it('catches PHI inside Markdown formatting (bold labels, table cells) and relative record links', () => {
+		const boldDob = lintKnowledgeContent({
+			title: 'Workflow',
+			tags: [],
+			body_markdown: '**DOB:** 01/02/1980'
+		});
+		expect(boldDob.ok).toBe(false);
+		expect(boldDob.issues).toEqual([{ field: 'body_markdown', rule: 'labeled_dob' }]);
+
+		const boldMrn = lintKnowledgeContent({
+			title: 'Workflow',
+			tags: [],
+			body_markdown: '**MRN**: A99812'
+		});
+		expect(boldMrn.ok).toBe(false);
+		expect(boldMrn.issues).toEqual([{ field: 'body_markdown', rule: 'labeled_patient_id' }]);
+
+		const tableDob = lintKnowledgeContent({
+			title: 'Workflow',
+			tags: [],
+			body_markdown: `| Field | Value |
+| --- | --- |
+| DOB | 01/02/1980 |`
+		});
+		expect(tableDob.ok).toBe(false);
+		expect(tableDob.issues).toEqual([{ field: 'body_markdown', rule: 'labeled_dob' }]);
+
+		const barePipeDob = lintKnowledgeContent({
+			title: 'Workflow',
+			tags: [],
+			body_markdown: '| DOB | 01/02/1980 |'
+		});
+		expect(barePipeDob.ok).toBe(false);
+		expect(barePipeDob.issues).toEqual([{ field: 'body_markdown', rule: 'labeled_dob' }]);
+
+		const relativeRecordLink = lintKnowledgeContent({
+			title: 'Workflow',
+			tags: [],
+			body_markdown: 'See [patient chart](../record/42) for details.'
+		});
+		expect(relativeRecordLink.ok).toBe(false);
+		expect(relativeRecordLink.issues).toEqual([
+			{ field: 'body_markdown', rule: 'local_record_link' }
+		]);
+
+		const relativePlainText = lintKnowledgeContent({
+			title: 'Workflow',
+			tags: [],
+			body_markdown: 'Open ../record/42 directly.'
+		});
+		expect(relativePlainText.ok).toBe(false);
+		expect(relativePlainText.issues).toEqual([
+			{ field: 'body_markdown', rule: 'local_record_link' }
+		]);
+	});
 });
 
 describe('prepareKnowledgePageContent', () => {

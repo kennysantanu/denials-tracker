@@ -1674,6 +1674,10 @@ GRANT EXECUTE ON FUNCTION public.resolve_knowledge_titles(text[])
 -- Trusted actor-bound mutation RPCs (SECURITY DEFINER, service_role only)
 -- ---------------------------------------------------------------------------
 
+DROP FUNCTION IF EXISTS public.create_knowledge_page(
+  uuid, text, uuid, uuid, text, text, text, text, text[], jsonb, text
+);
+
 CREATE OR REPLACE FUNCTION public.create_knowledge_page(
   p_actor_id uuid,
   p_source text,
@@ -1685,7 +1689,8 @@ CREATE OR REPLACE FUNCTION public.create_knowledge_page(
   p_body_markdown text,
   p_tags text[],
   p_sections jsonb,
-  p_ip_address text DEFAULT NULL
+  p_ip_address text DEFAULT NULL,
+  p_page_id uuid DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -1699,6 +1704,7 @@ DECLARE
   v_existing_rev public.knowledge_revisions%ROWTYPE;
   v_existing_page public.knowledge_pages%ROWTYPE;
   v_page_id uuid;
+  v_slug_base text;
   v_slug text;
   v_now timestamptz;
   v_revision_id uuid;
@@ -1803,8 +1809,20 @@ BEGIN
       USING ERRCODE = 'P0001', HINT = 'conflict', DETAIL = '{"code":"title_reserved"}';
   END IF;
 
-  v_page_id := pg_catalog.gen_random_uuid();
-  v_slug := knowledge_internal.allocate_slug(p_slug_base, NULL);
+  v_page_id := COALESCE(p_page_id, pg_catalog.gen_random_uuid());
+  IF p_page_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM public.knowledge_pages p WHERE p.id = v_page_id
+  ) THEN
+    RAISE EXCEPTION 'Planned page ID already exists'
+      USING ERRCODE = 'P0001', HINT = 'conflict', DETAIL = '{"code":"page_id_conflict"}';
+  END IF;
+
+  v_slug_base := pg_catalog.btrim(COALESCE(p_slug_base, ''));
+  IF v_slug_base = '' THEN
+    v_slug_base := 'page-' || v_page_id::text;
+  END IF;
+
+  v_slug := knowledge_internal.allocate_slug(v_slug_base, NULL);
   v_now := pg_catalog.clock_timestamp();
 
   INSERT INTO public.knowledge_pages (
@@ -1917,10 +1935,10 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.create_knowledge_page(
-  uuid, text, uuid, uuid, text, text, text, text, text[], jsonb, text
+  uuid, text, uuid, uuid, text, text, text, text, text[], jsonb, text, uuid
 ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.create_knowledge_page(
-  uuid, text, uuid, uuid, text, text, text, text, text[], jsonb, text
+  uuid, text, uuid, uuid, text, text, text, text, text[], jsonb, text, uuid
 ) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.replace_knowledge_page(

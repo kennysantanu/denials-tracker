@@ -19,6 +19,7 @@ import {
 	FAULT_FUNCTION_PREFIX,
 	FAULT_TRIGGER_PREFIX,
 	runTestDbSql,
+	runTestDbSqlScript,
 	sweepAuditFaultArtifacts
 } from './dbSql';
 
@@ -140,6 +141,7 @@ async function createPageViaRpc(
 		source?: 'ui' | 'api' | 'ai';
 		operationId?: string;
 		requestId?: string;
+		pageId?: string;
 		title: string;
 		body: string;
 		tags?: string[];
@@ -148,7 +150,8 @@ async function createPageViaRpc(
 	const prepared = prepareKnowledgePageContent({
 		title: opts.title,
 		body_markdown: opts.body,
-		tags: opts.tags ?? []
+		tags: opts.tags ?? [],
+		pageId: opts.pageId
 	});
 	return dbAdmin.rpc('create_knowledge_page', {
 		p_actor_id: opts.actorId,
@@ -161,7 +164,8 @@ async function createPageViaRpc(
 		p_body_markdown: prepared.body_markdown,
 		p_tags: prepared.tags,
 		p_sections: serializeSectionsForRpc(prepared.sections),
-		p_ip_address: '127.0.0.1'
+		p_ip_address: '127.0.0.1',
+		...(opts.pageId ? { p_page_id: opts.pageId } : {})
 	});
 }
 
@@ -211,8 +215,14 @@ test('migration seeds permission catalog, copies wiki.read grants, handles absen
 		'knowledge.write'
 	]);
 
-	// Verify wiki.read grant copy, absent Administrator idempotency, and ai_interactions CHECK inside rolled-back transactions.
-	const sqlProbe = runTestDbSql(`
+	// Exercise the REAL migration file inside a rolled-back transaction against a seeded
+	// pre-migration state: a role with only wiki.read, no system Administrator role,
+	// and a non-system role named Administrator.
+	const realMigrationSql = readFileSync(
+		path.resolve(process.cwd(), 'supabase/migrations/20261230000001_create_knowledge_base.sql'),
+		'utf8'
+	);
+	const sqlProbe = runTestDbSqlScript(`
 		BEGIN;
 		WITH r AS (
 			INSERT INTO public.roles (role_name, is_system) VALUES ('kb-upgrade-probe', false) RETURNING id
@@ -220,35 +230,45 @@ test('migration seeds permission catalog, copies wiki.read grants, handles absen
 		INSERT INTO public.role_permissions (role_id, permission_key)
 		SELECT id, 'wiki.read' FROM r;
 
-		INSERT INTO public.role_permissions (role_id, permission_key)
-		SELECT rp.role_id, 'knowledge.read'
-		FROM public.role_permissions rp
-		WHERE rp.permission_key = 'wiki.read'
-		ON CONFLICT DO NOTHING;
+		-- Simulate an environment without a system Administrator role (rename system role and strip its grants,
+		-- and add a non-system role named Administrator to verify is_system = true is required).
+		UPDATE public.roles
+		SET role_name = 'RenamedAdminProbe'
+		WHERE role_name = 'Administrator' AND is_system = true;
 
-		-- Simulate absent system Administrator role and re-run conditional seed.
-		UPDATE public.roles SET role_name = 'RenamedAdminProbe' WHERE role_name = 'Administrator' AND is_system = true;
-		INSERT INTO public.role_permissions (role_id, permission_key)
-		SELECT r.id, c.key
-		FROM public.roles r
-		CROSS JOIN public.permission_catalog c
-		WHERE r.role_name = 'Administrator'
-			AND r.is_system = true
-			AND c.key IN ('knowledge.read', 'knowledge.write', 'knowledge.manage')
-			AND c.is_active
-			AND c.deprecated_at IS NULL
-		ON CONFLICT DO NOTHING;
+		DELETE FROM public.role_permissions
+		WHERE role_id IN (SELECT id FROM public.roles WHERE role_name = 'RenamedAdminProbe')
+		  AND permission_key IN ('knowledge.read', 'knowledge.write', 'knowledge.manage', 'wiki.read');
+
+		INSERT INTO public.roles (role_name, is_system)
+		VALUES ('Administrator', false);
+
+		${realMigrationSql}
 
 		-- Verify ai_interactions accepts wiki_search_tool, knowledge_search_tool, and knowledge_write_tool.
 		INSERT INTO public.ai_interactions (interaction_type)
 		VALUES ('wiki_search_tool'), ('knowledge_search_tool'), ('knowledge_write_tool');
 
-		SELECT count(*) FROM public.role_permissions rp
-		JOIN public.roles r ON r.id = rp.role_id
-		WHERE r.role_name = 'kb-upgrade-probe' AND rp.permission_key = 'knowledge.read';
+		SELECT
+			(SELECT count(*) FROM public.role_permissions rp
+			 JOIN public.roles r ON r.id = rp.role_id
+			 WHERE r.role_name = 'kb-upgrade-probe' AND rp.permission_key = 'knowledge.read')
+			|| ',' ||
+			(SELECT count(*) FROM public.role_permissions rp
+			 JOIN public.roles r ON r.id = rp.role_id
+			 WHERE r.role_name = 'kb-upgrade-probe' AND rp.permission_key IN ('knowledge.write', 'knowledge.manage'))
+			|| ',' ||
+			(SELECT count(*) FROM public.role_permissions rp
+			 JOIN public.roles r ON r.id = rp.role_id
+			 WHERE r.role_name = 'RenamedAdminProbe' AND rp.permission_key IN ('knowledge.read', 'knowledge.write', 'knowledge.manage'))
+			|| ',' ||
+			(SELECT count(*) FROM public.role_permissions rp
+			 JOIN public.roles r ON r.id = rp.role_id
+			 WHERE r.role_name = 'Administrator' AND r.is_system = false
+			   AND rp.permission_key IN ('knowledge.read', 'knowledge.write', 'knowledge.manage'));
 		ROLLBACK;
 	`);
-	expect(lastSqlResultLine(sqlProbe)).toBe('1');
+	expect(lastSqlResultLine(sqlProbe)).toBe('1,0,0,0');
 });
 
 // ---------------------------------------------------------------------------
@@ -466,7 +486,53 @@ test('enforces table grants, private RPC denial, delegated/revoked grants, break
 			.order('revision_no');
 		expect(recoveryRevs.data?.map((r) => r.operation)).toEqual(['create', 'delete']);
 
-		// Search MUST NEVER return deleted pages, even for a recovery user.
+		// Deleted-page RLS visibility checks on rows that actually exist in the DB:
+		// 1) knowledge_aliases rows remain for deleted pages: hidden from ordinary readers, visible to recovery users.
+		const readerDeletedAliases = await reader.client
+			.from('knowledge_aliases')
+			.select('kind, key')
+			.eq('page_id', bgPage.page_id);
+		expect(readerDeletedAliases.error).toBeNull();
+		expect(readerDeletedAliases.data).toEqual([]);
+
+		const recoveryDeletedAliases = await recoveryNoWrite.client
+			.from('knowledge_aliases')
+			.select('kind, key')
+			.eq('page_id', bgPage.page_id);
+		expect(recoveryDeletedAliases.error).toBeNull();
+		expect(recoveryDeletedAliases.data?.map((a) => a.kind).sort()).toEqual(['slug', 'title']);
+
+		// 2) Insert a live section row on the deleted page via service_role so knowledge_sections RLS
+		//    and search_knowledge_sections's deleted_at filter are actually exercised on a present row.
+		const syntheticSectionId = randomUUID();
+		const synthInsert = await dbAdmin.from('knowledge_sections').insert({
+			id: syntheticSectionId,
+			page_id: bgPage.page_id,
+			ordinal: 0,
+			heading: 'BG Page',
+			content_markdown: '# BG Page\n\nAllowed via break-glass.',
+			title_search_text: 'bg ui allowed',
+			heading_search_text: 'bg page',
+			tag_search_text: '',
+			body_search_text: 'allowed via break glass'
+		});
+		expect(synthInsert.error).toBeNull();
+
+		const readerDeletedSections = await reader.client
+			.from('knowledge_sections')
+			.select('id')
+			.eq('page_id', bgPage.page_id);
+		expect(readerDeletedSections.error).toBeNull();
+		expect(readerDeletedSections.data).toEqual([]);
+
+		const recoveryDeletedSections = await recoveryNoWrite.client
+			.from('knowledge_sections')
+			.select('id')
+			.eq('page_id', bgPage.page_id);
+		expect(recoveryDeletedSections.error).toBeNull();
+		expect(recoveryDeletedSections.data).toEqual([]);
+
+		// Search MUST NEVER return deleted pages, even for a recovery user when a section row exists.
 		const q = prepareKnowledgeSearchQuery('BG UI Allowed');
 		const recoverySearch = await recoveryNoWrite.client.rpc('search_knowledge_sections', {
 			p_normalized_query: q.normalizedQuery,
@@ -476,6 +542,13 @@ test('enforces table grants, private RPC denial, delegated/revoked grants, break
 		});
 		expect(recoverySearch.error).toBeNull();
 		expect(recoverySearch.data?.some((r) => r.page_id === bgPage.page_id)).toBe(false);
+
+		// Remove the synthetic section row before testing restore.
+		const synthCleanup = await dbAdmin
+			.from('knowledge_sections')
+			.delete()
+			.eq('id', syntheticSectionId);
+		expect(synthCleanup.error).toBeNull();
 
 		// Explicit knowledge.manage + break_glass.admin can also perform recovery actions.
 		const deletedReceipt = recDelete.data as Record<string, string>;
@@ -487,16 +560,17 @@ test('enforces table grants, private RPC denial, delegated/revoked grants, break
 			.single();
 		expect(liveRev.error).toBeNull();
 
+		const liveManifest = liveRev.data!.section_manifest as Array<{
+			id: string;
+			ordinal: number;
+			heading: string | null;
+		}>;
 		const restoredPrep = prepareKnowledgePageContent({
 			title: liveRev.data!.title,
 			body_markdown: liveRev.data!.body_markdown,
 			tags: liveRev.data!.tags,
 			pageId: bgPage.page_id,
-			restoredSectionManifest: liveRev.data!.section_manifest as Array<{
-				id: string;
-				ordinal: number;
-				heading: string | null;
-			}>
+			restoredSectionManifest: liveManifest
 		});
 		const bgManageRestore = await dbAdmin.rpc('restore_knowledge_revision', {
 			p_actor_id: managePlusBg.userId,
@@ -515,6 +589,15 @@ test('enforces table grants, private RPC denial, delegated/revoked grants, break
 			p_ip_address: '127.0.0.1'
 		});
 		expect(bgManageRestore.error).toBeNull();
+
+		const restoredBgPage = await reader.client.rpc('get_knowledge_page_by_slug', {
+			p_slug: liveRev.data!.slug
+		});
+		expect(restoredBgPage.error).toBeNull();
+		const restoredBgSections = (restoredBgPage.data as Record<string, unknown>).sections as Array<{
+			id: string;
+		}>;
+		expect(restoredBgSections.map((s) => s.id)).toEqual(liveManifest.map((m) => m.id));
 	} finally {
 		purgeKnowledgePagesByIds(createdPageIds);
 		await cleanupTempIdentities(dbAdmin, identities);
@@ -610,20 +693,22 @@ test('enforces operation replay, title reservation and reclaim, version conflict
 		}>;
 		const stableHeadingId = sectionsBefore[1].id;
 
-		// Rename page keeping Stable Heading.
+		// Rename page keeping Stable Heading, and verify replace replay + read RPCs on PostgreSQL.
+		const uniqueTag = `kbtag-${run}`;
 		const renamePrep = prepareKnowledgePageContent({
 			title: renamedTitle,
 			body_markdown: 'Intro updated.\n\n## Stable Heading\n\nUpdated details.',
-			tags: ['appeals', 'updated'],
+			tags: ['appeals', uniqueTag],
 			pageId,
 			existingSections: sectionsBefore
 		});
 		expect(renamePrep.sections[1].id).toBe(stableHeadingId);
 
+		const renameOpId = randomUUID();
 		const renameRes = await dbAdmin.rpc('replace_knowledge_page', {
 			p_actor_id: actor.userId,
 			p_source: 'api',
-			p_operation_id: randomUUID(),
+			p_operation_id: renameOpId,
 			p_request_id: randomUUID(),
 			p_slug: String(receipt1.slug),
 			p_expected_updated_at: String(receipt1.updated_at),
@@ -638,6 +723,82 @@ test('enforces operation replay, title reservation and reclaim, version conflict
 		expect(renameRes.error).toBeNull();
 		const receipt2 = renameRes.data as Record<string, string>;
 		expect(receipt2.updated_at > String(receipt1.updated_at)).toBe(true);
+
+		// Exact replay of replace returns original receipt without adding revision rows.
+		const replaceReplay = await dbAdmin.rpc('replace_knowledge_page', {
+			p_actor_id: actor.userId,
+			p_source: 'api',
+			p_operation_id: renameOpId,
+			p_request_id: randomUUID(),
+			p_slug: String(receipt1.slug),
+			p_expected_updated_at: String(receipt1.updated_at),
+			p_title: renamePrep.title,
+			p_title_key: renamePrep.title_key,
+			p_slug_base: renamePrep.slug_base,
+			p_body_markdown: renamePrep.body_markdown,
+			p_tags: renamePrep.tags,
+			p_sections: serializeSectionsForRpc(renamePrep.sections),
+			p_ip_address: '127.0.0.1'
+		});
+		expect(replaceReplay.error).toBeNull();
+		expect((replaceReplay.data as Record<string, unknown>).replayed).toBe(true);
+		expect((replaceReplay.data as Record<string, unknown>).revision_id).toBe(receipt2.revision_id);
+
+		const revCountAfterReplaceReplay = await dbAdmin
+			.from('knowledge_revisions')
+			.select('id', { count: 'exact', head: true })
+			.eq('page_id', pageId);
+		expect(revCountAfterReplaceReplay.count).toBe(2);
+
+		// Execute list_knowledge_tags, suggest_knowledge_tags, suggest_knowledge_titles,
+		// and resolve_knowledge_titles directly on PostgreSQL.
+		const tagListRes = await actor.client.rpc('list_knowledge_tags', { p_limit: 500 });
+		expect(tagListRes.error).toBeNull();
+		expect(tagListRes.data?.some((r) => r.tag === uniqueTag && Number(r.page_count) === 1)).toBe(
+			true
+		);
+
+		const suggestTagsRes = await actor.client.rpc('suggest_knowledge_tags', {
+			p_prefix: `kbtag-${run.slice(0, 4)}`,
+			p_limit: 10
+		});
+		expect(suggestTagsRes.error).toBeNull();
+		expect(suggestTagsRes.data?.some((r) => r.tag === uniqueTag)).toBe(true);
+
+		const suggestTitlesRes = await actor.client.rpc('suggest_knowledge_titles', {
+			p_prefix: normalizeKnowledgeTitleKey(renamedTitle.slice(0, 14)),
+			p_limit: 10
+		});
+		expect(suggestTitlesRes.error).toBeNull();
+		expect(
+			suggestTitlesRes.data?.some(
+				(r) => r.page_id === pageId && r.title === renamedTitle && r.slug === receipt2.slug
+			)
+		).toBe(true);
+
+		const resolveTitlesRes = await actor.client.rpc('resolve_knowledge_titles', {
+			p_title_keys: [
+				normalizeKnowledgeTitleKey(origTitle),
+				normalizeKnowledgeTitleKey(renamedTitle),
+				`nonexistent-title-${run}`
+			]
+		});
+		expect(resolveTitlesRes.error).toBeNull();
+		expect(resolveTitlesRes.data).toHaveLength(2);
+		for (const expectedKey of [
+			normalizeKnowledgeTitleKey(origTitle),
+			normalizeKnowledgeTitleKey(renamedTitle)
+		]) {
+			expect(
+				resolveTitlesRes.data?.some(
+					(r) =>
+						r.title_key === expectedKey &&
+						r.page_id === pageId &&
+						r.title === renamedTitle &&
+						r.slug === receipt2.slug
+				)
+			).toBe(true);
+		}
 
 		// Historical slug still resolves with is_historical_slug = true.
 		const oldSlugLookup = await actor.client.rpc('get_knowledge_page_by_slug', {
@@ -707,11 +868,12 @@ test('enforces operation replay, title reservation and reclaim, version conflict
 		const receipt3 = reclaimRes.data as Record<string, string>;
 		expect(receipt3.slug).toBe(String(receipt1.slug));
 
-		// Delete page -> delete snapshot is ineligible as a restore target.
+		// Delete page -> verify delete replay and that delete snapshot is ineligible as a restore target.
+		const delOpId = randomUUID();
 		const delRes = await dbAdmin.rpc('delete_knowledge_page', {
 			p_actor_id: actor.userId,
 			p_source: 'ui',
-			p_operation_id: randomUUID(),
+			p_operation_id: delOpId,
 			p_request_id: randomUUID(),
 			p_slug: receipt3.slug,
 			p_expected_updated_at: receipt3.updated_at,
@@ -719,6 +881,25 @@ test('enforces operation replay, title reservation and reclaim, version conflict
 		});
 		expect(delRes.error).toBeNull();
 		const delReceipt = delRes.data as Record<string, string>;
+
+		const delReplay = await dbAdmin.rpc('delete_knowledge_page', {
+			p_actor_id: actor.userId,
+			p_source: 'ui',
+			p_operation_id: delOpId,
+			p_request_id: randomUUID(),
+			p_slug: receipt3.slug,
+			p_expected_updated_at: receipt3.updated_at,
+			p_ip_address: '127.0.0.1'
+		});
+		expect(delReplay.error).toBeNull();
+		expect((delReplay.data as Record<string, unknown>).replayed).toBe(true);
+		expect((delReplay.data as Record<string, unknown>).revision_id).toBe(delReceipt.revision_id);
+
+		const revCountAfterDelReplay = await dbAdmin
+			.from('knowledge_revisions')
+			.select('id', { count: 'exact', head: true })
+			.eq('page_id', pageId);
+		expect(revCountAfterDelReplay.count).toBe(4);
 
 		const restoreDelSnap = await dbAdmin.rpc('restore_knowledge_revision', {
 			p_actor_id: actor.userId,
@@ -737,6 +918,169 @@ test('enforces operation replay, title reservation and reclaim, version conflict
 			p_ip_address: '127.0.0.1'
 		});
 		expect(restoreDelSnap.error?.code).toBe('22023');
+
+		// Restore live revision 1 -> assert exact original section anchors and verify restore replay.
+		const rev1Row = await actor.client
+			.from('knowledge_revisions')
+			.select('*')
+			.eq('page_id', pageId)
+			.eq('revision_no', 1)
+			.single();
+		expect(rev1Row.error).toBeNull();
+
+		const rev1Manifest = rev1Row.data!.section_manifest as Array<{
+			id: string;
+			ordinal: number;
+			heading: string | null;
+		}>;
+		const restoreRev1Prep = prepareKnowledgePageContent({
+			title: rev1Row.data!.title,
+			body_markdown: rev1Row.data!.body_markdown,
+			tags: rev1Row.data!.tags,
+			pageId,
+			restoredSectionManifest: rev1Manifest
+		});
+		const restoreOpId = randomUUID();
+		const restoreLiveRes = await dbAdmin.rpc('restore_knowledge_revision', {
+			p_actor_id: actor.userId,
+			p_source: 'ui',
+			p_operation_id: restoreOpId,
+			p_request_id: randomUUID(),
+			p_page_id: pageId,
+			p_revision_id: rev1Row.data!.id,
+			p_expected_updated_at: delReceipt.updated_at,
+			p_title_key: restoreRev1Prep.title_key,
+			p_snapshot_title: rev1Row.data!.title,
+			p_snapshot_slug: rev1Row.data!.slug,
+			p_snapshot_body_markdown: rev1Row.data!.body_markdown,
+			p_snapshot_tags: rev1Row.data!.tags,
+			p_sections: serializeSectionsForRpc(restoreRev1Prep.sections),
+			p_ip_address: '127.0.0.1'
+		});
+		expect(restoreLiveRes.error).toBeNull();
+		const restoreReceipt = restoreLiveRes.data as Record<string, unknown>;
+		expect(restoreReceipt.replayed).toBe(false);
+		expect(restoreReceipt.restored_from_revision_id).toBe(rev1Row.data!.id);
+
+		const restoredLookup = await actor.client.rpc('get_knowledge_page_by_slug', {
+			p_slug: String(receipt1.slug)
+		});
+		expect(restoredLookup.error).toBeNull();
+		const restoredPage = restoredLookup.data as Record<string, unknown>;
+		expect(restoredPage.deleted_at).toBeNull();
+		const restoredSections = restoredPage.sections as Array<{ id: string; heading: string | null }>;
+		expect(restoredSections.map((s) => s.id)).toEqual(rev1Manifest.map((m) => m.id));
+		expect(restoredSections[1].id).toBe(stableHeadingId);
+
+		// Exact replay of restore returns the same receipt without adding a new revision.
+		const restoreReplay = await dbAdmin.rpc('restore_knowledge_revision', {
+			p_actor_id: actor.userId,
+			p_source: 'ui',
+			p_operation_id: restoreOpId,
+			p_request_id: randomUUID(),
+			p_page_id: pageId,
+			p_revision_id: rev1Row.data!.id,
+			p_expected_updated_at: delReceipt.updated_at,
+			p_title_key: restoreRev1Prep.title_key,
+			p_snapshot_title: rev1Row.data!.title,
+			p_snapshot_slug: rev1Row.data!.slug,
+			p_snapshot_body_markdown: rev1Row.data!.body_markdown,
+			p_snapshot_tags: rev1Row.data!.tags,
+			p_sections: serializeSectionsForRpc(restoreRev1Prep.sections),
+			p_ip_address: '127.0.0.1'
+		});
+		expect(restoreReplay.error).toBeNull();
+		expect((restoreReplay.data as Record<string, unknown>).replayed).toBe(true);
+		expect((restoreReplay.data as Record<string, unknown>).revision_id).toBe(
+			restoreReceipt.revision_id
+		);
+
+		const revCountAfterRestoreReplay = await dbAdmin
+			.from('knowledge_revisions')
+			.select('id', { count: 'exact', head: true })
+			.eq('page_id', pageId);
+		expect(revCountAfterRestoreReplay.count).toBe(5);
+
+		// Non-ASCII title create uses page-<page_id> fallback slug.
+		const nonAsciiPageId = randomUUID();
+		const cjkHex = [
+			'〇',
+			'一',
+			'二',
+			'三',
+			'四',
+			'五',
+			'六',
+			'七',
+			'八',
+			'九',
+			'あ',
+			'い',
+			'う',
+			'え',
+			'お',
+			'か'
+		];
+		const nonAsciiSuffix = [...run].map((ch) => cjkHex[parseInt(ch, 16)] ?? '漢').join('');
+		const nonAsciiCreate = await createPageViaRpc(dbAdmin, {
+			actorId: actor.userId,
+			pageId: nonAsciiPageId,
+			title: `日本語ガイド${nonAsciiSuffix}`,
+			body: '# 日本語\n\n手順書。'
+		});
+		expect(nonAsciiCreate.error).toBeNull();
+		const nonAsciiReceipt = nonAsciiCreate.data as Record<string, string>;
+		createdPageIds.push(nonAsciiReceipt.page_id);
+		expect(nonAsciiReceipt.page_id).toBe(nonAsciiPageId);
+		expect(nonAsciiReceipt.slug).toBe(`page-${nonAsciiPageId}`);
+
+		// Concurrent duplicate operation_id serializes cleanly: one creates, one replays.
+		const concOpId = randomUUID();
+		const concTitle = `Concurrent Op ${run}`;
+		const [concOpA, concOpB] = await Promise.all([
+			createPageViaRpc(dbAdmin, {
+				actorId: actor.userId,
+				operationId: concOpId,
+				title: concTitle,
+				body: 'Concurrent operation body.'
+			}),
+			createPageViaRpc(dbAdmin, {
+				actorId: actor.userId,
+				operationId: concOpId,
+				title: concTitle,
+				body: 'Concurrent operation body.'
+			})
+		]);
+		expect(concOpA.error).toBeNull();
+		expect(concOpB.error).toBeNull();
+		const concDataA = concOpA.data as Record<string, unknown>;
+		const concDataB = concOpB.data as Record<string, unknown>;
+		createdPageIds.push(String(concDataA.page_id));
+		expect(concDataA.page_id).toBe(concDataB.page_id);
+		expect(concDataA.revision_id).toBe(concDataB.revision_id);
+		expect([concDataA.replayed, concDataB.replayed].sort()).toEqual([false, true]);
+
+		// Concurrent duplicate title claim with distinct operation IDs: one wins, one gets title_reserved.
+		const raceTitle = `Concurrent Title ${run}`;
+		const [raceA, raceB] = await Promise.all([
+			createPageViaRpc(dbAdmin, {
+				actorId: actor.userId,
+				title: raceTitle,
+				body: 'Winner candidate A.'
+			}),
+			createPageViaRpc(dbAdmin, {
+				actorId: actor.userId,
+				title: raceTitle,
+				body: 'Winner candidate B.'
+			})
+		]);
+		const raceSuccesses = [raceA, raceB].filter((r) => r.error === null);
+		const raceFailures = [raceA, raceB].filter((r) => r.error !== null);
+		expect(raceSuccesses).toHaveLength(1);
+		expect(raceFailures).toHaveLength(1);
+		createdPageIds.push(String((raceSuccesses[0].data as Record<string, unknown>).page_id));
+		expect(raceFailures[0].error?.code).toBe('P0001');
+		expect(raceFailures[0].error?.details).toBe('{"code":"title_reserved"}');
 
 		// Verify maximum supported page (250 sections, ~250 KiB UTF-8) indexes cleanly into Postgres tsvector.
 		const largeSections: string[] = [];

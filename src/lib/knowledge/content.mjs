@@ -54,19 +54,19 @@ import { normalizeKnowledgeSearchField, normalizeKnowledgeTagsSearchText } from 
 // High-confidence PHI patterns. Never include matched text in reported findings.
 const SSN_DASHED_RE = /(?:^|[^\d-])\d{3}-\d{2}-\d{4}(?=$|[^\d-])/;
 const SSN_LABELED_RE =
-	/\b(?:ssn|social\s+security(?:\s+number)?)\b[\s:#=-]*\d{3}[\s-]?\d{2}[\s-]?\d{4}\b/i;
+	/\b(?:ssn|social\s+security(?:\s+number)?)\b[\s:#=|-]*\d{3}[\s-]?\d{2}[\s-]?\d{4}\b/i;
 
 const LABELED_PATIENT_ID_RE =
-	/\b(?:patient[\s_-]*id|pt[\s_-]*id|mrn|medical[\s_-]*record[\s_-]*(?:number|no\.?|#)|oa[\s_-]*pid)\b(?:[\s]*[:=#][\s]*|\s+#?)[a-z0-9_-]*\d[a-z0-9_-]*/i;
+	/\b(?:patient[\s_-]*id|pt[\s_-]*id|mrn|medical[\s_-]*record[\s_-]*(?:number|no\.?|#)|oa[\s_-]*pid)\b(?:[\s]*[:=#|][\s]*|\s+#?)[a-z0-9_-]*\d[a-z0-9_-]*/i;
 
 const LABELED_DOB_RE =
-	/\b(?:dob|d\.o\.b\.?|date\s+of\s+birth|birth\s*date)\b[\s:#=-]*(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2},?\s+\d{2,4})/i;
+	/\b(?:dob|d\.o\.b\.?|date\s+of\s+birth|birth\s*date)\b[\s:#=|-]*(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2},?\s+\d{2,4})/i;
 
 const LOCAL_RECORD_LINK_TEXT_RE =
-	/(?:^|[\s(<"']|https?:\/\/[^\s/]+)\/(?:record|patients?|denials?|authorizations|api\/v1\/(?:patients|denials|files))\/\d+(?:[/?#)\s>"']|$)/i;
+	/(?:^|[\s(<"']|https?:\/\/[^\s/]+)(?:(?:\.\.?\/)+|\/)(?:record|patients?|denials?|authorizations|api\/v1\/(?:patients|denials|files))\/\d+(?:[/?#)\s>"']|$)/i;
 
 const LOCAL_RECORD_DEST_RE =
-	/^(?:https?:\/\/[^/]+)?\/(?:record|patients?|denials?|authorizations|api\/v1\/(?:patients|denials|files))\/\d+(?:[/?#]|$)/i;
+	/(?:^|\/)(?:record|patients?|denials?|authorizations|api\/v1\/(?:patients|denials|files))\/\d+(?:[/?#]|$)/i;
 
 const LOCAL_RECORD_QUERY_RE =
 	/(?:^|[?&])(?:patientId|patient_id|denialId|denial_id|authorizationId|authorization_id)=\d+(?:&|#|$)/i;
@@ -172,15 +172,12 @@ export function extractVisibleTextFromTokens(tokens) {
 
 /**
  * Extracts all Markdown link, image, reference-definition, and raw HTML href/src
- * destinations from a Markdown body for PHI linting.
+ * destinations from lexed Marked tokens.
  *
- * @param {string} bodyMarkdown
+ * @param {any} tokens
  * @returns {string[]}
  */
-export function extractMarkdownDestinations(bodyMarkdown) {
-	const normalized = normalizeLineEndings(bodyMarkdown);
-	const lexer = new Lexer({ gfm: true });
-	const tokens = lexer.lex(normalized);
+function extractMarkdownDestinationsFromTokens(tokens) {
 	/** @type {string[]} */
 	const destinations = [];
 
@@ -237,6 +234,20 @@ export function extractMarkdownDestinations(bodyMarkdown) {
 	}
 
 	return destinations;
+}
+
+/**
+ * Extracts all Markdown link, image, reference-definition, and raw HTML href/src
+ * destinations from a Markdown body for PHI linting.
+ *
+ * @param {string} bodyMarkdown
+ * @returns {string[]}
+ */
+export function extractMarkdownDestinations(bodyMarkdown) {
+	const normalized = normalizeLineEndings(bodyMarkdown);
+	const lexer = new Lexer({ gfm: true });
+	const tokens = lexer.lex(normalized);
+	return extractMarkdownDestinationsFromTokens(tokens);
 }
 
 /**
@@ -488,9 +499,15 @@ export function lintKnowledgeContent(draft) {
 		lintTextField(tag, 'tags', seen, issues);
 	}
 
-	lintTextField(draft.body_markdown, 'body_markdown', seen, issues);
+	const normalizedBody = normalizeLineEndings(draft.body_markdown);
+	lintTextField(normalizedBody, 'body_markdown', seen, issues);
 
-	const destinations = extractMarkdownDestinations(draft.body_markdown);
+	const lexer = new Lexer({ gfm: true });
+	const tokens = lexer.lex(normalizedBody);
+	const visibleBodyText = extractVisibleTextFromTokens(tokens);
+	lintTextField(visibleBodyText, 'body_markdown', seen, issues);
+
+	const destinations = extractMarkdownDestinationsFromTokens(tokens);
 	for (const destination of destinations) {
 		lintDestination(destination, seen, issues);
 	}

@@ -9,7 +9,11 @@ import {
 	planKnowledgeImport,
 	rewriteLocalMarkdownLinks
 } from './knowledge-import-files.mjs';
-import { runKnowledgeImportCli } from './import-knowledge.mjs';
+import {
+	conflictReportPathFor,
+	loadConnectedDbState,
+	runKnowledgeImportCli
+} from './import-knowledge.mjs';
 
 function createTempDir(prefix = 'kb-import-test-') {
 	return mkdtempSync(path.join(tmpdir(), prefix));
@@ -284,16 +288,20 @@ test('runKnowledgeImportCli supports dry-run, apply, interruption/resume, and id
 							: table === 'knowledge_pages'
 								? pages
 								: sections;
+				const builder = {
+					order() {
+						return builder;
+					},
+					range(from, to) {
+						return Promise.resolve({ data: rows.slice(from, to + 1), error: null });
+					},
+					then(resolve) {
+						return Promise.resolve({ data: rows, error: null }).then(resolve);
+					}
+				};
 				return {
 					select() {
-						return {
-							order() {
-								return Promise.resolve({ data: rows, error: null });
-							},
-							then(resolve) {
-								return Promise.resolve({ data: rows, error: null }).then(resolve);
-							}
-						};
+						return builder;
 					}
 				};
 			},
@@ -420,7 +428,7 @@ test('runKnowledgeImportCli supports dry-run, apply, interruption/resume, and id
 	}
 });
 
-test('rewriteLocalMarkdownLinks leaves external links and images untouched', () => {
+test('rewriteLocalMarkdownLinks leaves external links and images untouched while reporting local image targets', () => {
 	const index = new Map([
 		['guide.md', { slug: 'guide', sections: [{ id: 'sec-1', heading: 'Intro' }] }]
 	]);
@@ -432,5 +440,318 @@ test('rewriteLocalMarkdownLinks leaves external links and images untouched', () 
 		'See [Web](https://example.com/guide.md), ![Diagram](./diagram.png), and [Local](/knowledge/guide#kb-sec-1).'
 	);
 	assert.equal(result.rewrittenLinks.length, 1);
-	assert.equal(result.unresolvedLinks.length, 0);
+	assert.deepEqual(result.unresolvedLinks, [
+		{ target: './diagram.png', reason: 'local_image_target' }
+	]);
+});
+
+test('B1: preserves byte-identical Markdown for link-free docs containing tables, Setext headings, and fenced code blocks', async () => {
+	const body = [
+		'Billing Overview',
+		'----------------',
+		'',
+		'| Payer | Limit |',
+		'| --- | --- |',
+		'| Medicare | 365 days |',
+		'| Aetna | 180 days |',
+		'',
+		'```sql',
+		'SELECT code, description',
+		'FROM payer_rules',
+		'WHERE active = true;',
+		'```',
+		'',
+		'Trailing paragraph with `inline code` and exact spacing.',
+		''
+	].join('\n');
+
+	const rewritten = rewriteLocalMarkdownLinks(body, 'overview.md', new Map());
+	assert.equal(rewritten.bodyMarkdown, body);
+	assert.equal(rewritten.unresolvedLinks.length, 0);
+
+	const root = createTempDir();
+	try {
+		writeDoc(root, 'overview.md', `---\ntitle: Billing Overview\n---\n\n${body}`);
+		const scan = await scanKnowledgeImportRoot(root);
+		const { manifest, preparedBySourceKey } = planKnowledgeImport({
+			files: scan.files,
+			skipped: scan.skipped
+		});
+		assert.equal(manifest.summary.planned, 1);
+		const prepared = preparedBySourceKey.get('overview.md');
+		assert.ok(prepared);
+		assert.equal(prepared.body_markdown, body);
+		assert.equal(prepared.sections.length, 1);
+		assert.equal(prepared.sections[0].heading, 'Billing Overview');
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('B2: preserves reviewed manifest on conflicts, writes a separate report, flags missing files, and fails two consecutive runs', async () => {
+	const root = createTempDir();
+	const workDir = createTempDir('kb-import-b2-');
+	const manifestPath = path.join(workDir, 'manifest.json');
+	const reportPath = conflictReportPathFor(manifestPath);
+
+	try {
+		writeDoc(root, 'a.md', '---\ntitle: Alpha\n---\n\n# Alpha\n\nOriginal content.\n');
+		writeDoc(root, 'b.md', '---\ntitle: Beta\n---\n\n# Beta\n\nOriginal beta.\n');
+
+		const dry1 = await runKnowledgeImportCli(
+			['--dry-run', '--root', root, '--manifest', manifestPath],
+			{},
+			{ log: () => {}, errorLog: () => {} }
+		);
+		assert.equal(dry1.exitCode, 0);
+		const reviewedBytes = readFileSync(manifestPath, 'utf8');
+
+		// Modify a.md and delete b.md from the import root.
+		writeDoc(root, 'a.md', '---\ntitle: Alpha\n---\n\n# Alpha\n\nChanged content.\n');
+		rmSync(path.join(root, 'b.md'));
+
+		const failRun1 = await runKnowledgeImportCli(
+			['--dry-run', '--root', root, '--manifest', manifestPath],
+			{},
+			{ log: () => {}, errorLog: () => {} }
+		);
+		assert.equal(failRun1.exitCode, 1);
+		assert.equal(failRun1.reportPath, reportPath);
+		assert.equal(readFileSync(manifestPath, 'utf8'), reviewedBytes);
+		assert.ok(failRun1.manifest.conflicts.some((c) => c.code === 'manifest_digest_mismatch'));
+		assert.ok(failRun1.manifest.conflicts.some((c) => c.code === 'manifest_missing_file'));
+
+		const savedReport = JSON.parse(readFileSync(reportPath, 'utf8'));
+		assert.ok(savedReport.conflicts.some((c) => c.code === 'manifest_digest_mismatch'));
+		assert.ok(savedReport.conflicts.some((c) => c.code === 'manifest_missing_file'));
+
+		// Second consecutive run must STILL fail and STILL keep the reviewed manifest intact.
+		const failRun2 = await runKnowledgeImportCli(
+			['--dry-run', '--root', root, '--manifest', manifestPath],
+			{},
+			{ log: () => {}, errorLog: () => {} }
+		);
+		assert.equal(failRun2.exitCode, 1);
+		assert.equal(readFileSync(manifestPath, 'utf8'), reviewedBytes);
+		assert.ok(failRun2.manifest.conflicts.some((c) => c.code === 'manifest_digest_mismatch'));
+		assert.ok(failRun2.manifest.conflicts.some((c) => c.code === 'manifest_missing_file'));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+		rmSync(workDir, { recursive: true, force: true });
+	}
+});
+
+test('S2: paginates all four connected preflight reads beyond the 1,000-row PostgREST cap', async () => {
+	const totalRows = 1250;
+	const importSources = Array.from({ length: totalRows }, (_, i) => {
+		const id = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
+		return {
+			source_key: `doc-${String(i + 1).padStart(4, '0')}.md`,
+			page_id: id,
+			source_sha256: String(i + 1).padStart(64, '0')
+		};
+	});
+	const pages = importSources.map((s, i) => ({
+		id: s.page_id,
+		slug: `doc-${i + 1}`
+	}));
+	const aliases = importSources.flatMap((s, i) => [
+		{ kind: 'title', key: `doc ${i + 1}`, page_id: s.page_id },
+		{ kind: 'slug', key: `doc-${i + 1}`, page_id: s.page_id }
+	]);
+	const sections = importSources.map((s, i) => ({
+		id: `10000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+		page_id: s.page_id,
+		ordinal: 0,
+		heading: `Heading ${i + 1}`
+	}));
+
+	const rangeCalls = new Map();
+	const fakeClient = {
+		from(table) {
+			const rows =
+				table === 'knowledge_import_sources'
+					? importSources
+					: table === 'knowledge_aliases'
+						? aliases
+						: table === 'knowledge_pages'
+							? pages
+							: sections;
+			const builder = {
+				order() {
+					return builder;
+				},
+				range(from, to) {
+					rangeCalls.set(table, (rangeCalls.get(table) ?? 0) + 1);
+					// Enforce a strict 1,000-row PostgREST server cap per request.
+					const cappedEnd = Math.min(to, from + 999);
+					return Promise.resolve({ data: rows.slice(from, cappedEnd + 1), error: null });
+				}
+			};
+			return { select: () => builder };
+		}
+	};
+
+	const state = await loadConnectedDbState(fakeClient);
+	assert.equal(state.importSources.length, totalRows);
+	assert.equal(state.titleAliases.size, totalRows);
+	assert.equal(state.slugAliases.size, totalRows);
+	assert.equal(state.importSources[totalRows - 1].slug, `doc-${totalRows}`);
+	assert.equal(state.importSources[totalRows - 1].sections[0].heading, `Heading ${totalRows}`);
+	assert.ok((rangeCalls.get('knowledge_import_sources') ?? 0) >= 3);
+	assert.ok((rangeCalls.get('knowledge_aliases') ?? 0) >= 6);
+	assert.ok((rangeCalls.get('knowledge_pages') ?? 0) >= 3);
+	assert.ok((rangeCalls.get('knowledge_sections') ?? 0) >= 3);
+});
+
+test('S3: pairs resumed sections by unique normalized heading and reports renamed or duplicated headings as unresolved', async () => {
+	const root = createTempDir();
+	try {
+		writeDoc(
+			root,
+			'medicare.md',
+			`---
+title: Medicare Guide
+---
+
+## Filing limits
+
+One year from date of service.
+
+## Appeal steps
+
+Submit redetermination.
+`
+		);
+		writeDoc(
+			root,
+			'aetna.md',
+			`---
+title: Aetna Guide
+---
+
+See [Limits](./medicare.md#filing-limits) and [Steps](./medicare.md#appeal-steps).
+`
+		);
+
+		const scan = await scanKnowledgeImportRoot(root);
+		const medicareFile = scan.files.find((f) => f.sourceKey === 'medicare.md');
+
+		// Staff inserted a new heading at index 0, kept Filing limits uniquely, and duplicated Appeal steps.
+		const staffBannerId = 'aaaaaaaa-0000-4000-8000-000000000001';
+		const trueFilingId = 'aaaaaaaa-0000-4000-8000-000000000002';
+		const dupStep1 = 'aaaaaaaa-0000-4000-8000-000000000003';
+		const dupStep2 = 'aaaaaaaa-0000-4000-8000-000000000004';
+
+		const { manifest, preparedBySourceKey } = planKnowledgeImport({
+			files: scan.files,
+			skipped: scan.skipped,
+			dbState: {
+				importSources: [
+					{
+						source_key: 'medicare.md',
+						page_id: 'bbbbbbbb-0000-4000-8000-000000000001',
+						source_sha256: medicareFile.sourceSha256,
+						slug: 'medicare-guide',
+						sections: [
+							{ id: staffBannerId, heading: 'Staff Banner' },
+							{ id: trueFilingId, heading: 'Filing Limits' },
+							{ id: dupStep1, heading: 'Appeal steps' },
+							{ id: dupStep2, heading: 'Appeal steps' }
+						]
+					}
+				],
+				titleAliases: new Map([['medicare guide', 'bbbbbbbb-0000-4000-8000-000000000001']]),
+				slugAliases: new Map([['medicare-guide', 'bbbbbbbb-0000-4000-8000-000000000001']])
+			}
+		});
+
+		const aetna = manifest.entries.find((e) => e.sourceKey === 'aetna.md');
+		const preparedAetna = preparedBySourceKey.get('aetna.md');
+		assert.ok(preparedAetna);
+		assert.ok(
+			preparedAetna.body_markdown.includes(`[Limits](/knowledge/medicare-guide#kb-${trueFilingId})`)
+		);
+		assert.ok(!preparedAetna.body_markdown.includes(staffBannerId));
+		// Duplicated heading in DB is not paired by index and must be reported as unresolved.
+		assert.ok(aetna.unresolvedLinks.some((u) => u.target === './medicare.md#appeal-steps'));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('S4: detects duplicate file digests within the same batch during dry-run', async () => {
+	const root = createTempDir();
+	try {
+		const identicalContent = '# Shared Procedure\n\nSame bytes in two files.\n';
+		writeDoc(root, 'copy-a.md', identicalContent);
+		writeDoc(root, 'copy-b.md', identicalContent);
+
+		const res = await runKnowledgeImportCli(
+			['--dry-run', '--root', root],
+			{},
+			{ log: () => {}, errorLog: () => {} }
+		);
+		assert.equal(res.exitCode, 1);
+		assert.ok(res.manifest.conflicts.some((c) => c.code === 'duplicate_digest'));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('S5: --apply fails unless --manifest is provided', async () => {
+	const root = createTempDir();
+	const errors = [];
+	try {
+		writeDoc(root, 'a.md', '---\ntitle: Alpha\n---\n\n# Alpha\n\nBody.\n');
+		const res = await runKnowledgeImportCli(
+			['--apply', '--root', root, '--actor', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+			{},
+			{
+				supabaseClient: {
+					rpc: async () => ({ data: true, error: null }),
+					from: () => ({ select: () => ({}) })
+				},
+				log: () => {},
+				errorLog: (line) => errors.push(line)
+			}
+		);
+		assert.equal(res.exitCode, 1);
+		assert.ok(errors.some((line) => line.includes('--manifest')));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('S8: collects and reports every unresolved local link target (reference definitions, image links, parenthesized .md, non-Markdown targets)', () => {
+	const index = new Map([
+		['guide (v2).md', { slug: 'guide-v2', sections: [{ id: 'sec-1', heading: 'Overview' }] }],
+		['target.md', { slug: 'target', sections: [] }]
+	]);
+
+	const md = [
+		'Resolved paren link: [V2](guide (v2).md#overview).',
+		'Missing paren link: [Missing V3](guide (v3).md).',
+		'Image-wrapped resolved link: [![Thumb](./thumb.png)](./target.md).',
+		'Image-wrapped missing link: [![Icon](./icon.svg)](./missing-target.md).',
+		'Local PDF: [Packet](./forms/appeal-packet.pdf).',
+		'Used reference link: [See Other][ref1].',
+		'',
+		'[ref1]: ./ref-target.md',
+		'[unused]: ./unused-ref.md',
+		''
+	].join('\n');
+
+	const result = rewriteLocalMarkdownLinks(md, 'index.md', index);
+	assert.ok(result.bodyMarkdown.includes('[V2](/knowledge/guide-v2#kb-sec-1)'));
+	assert.ok(result.bodyMarkdown.includes('[![Thumb](./thumb.png)](/knowledge/target)'));
+
+	const unresolvedTargets = result.unresolvedLinks.map((u) => u.target);
+	assert.ok(unresolvedTargets.includes('guide (v3).md'));
+	assert.ok(unresolvedTargets.includes('./thumb.png'));
+	assert.ok(unresolvedTargets.includes('./icon.svg'));
+	assert.ok(unresolvedTargets.includes('./missing-target.md'));
+	assert.ok(unresolvedTargets.includes('./forms/appeal-packet.pdf'));
+	assert.ok(unresolvedTargets.includes('./ref-target.md'));
+	assert.ok(unresolvedTargets.includes('./unused-ref.md'));
 });

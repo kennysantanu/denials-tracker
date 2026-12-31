@@ -13,6 +13,7 @@ vi.mock('$lib/server/appEvents', () => ({
 import { logAudit } from '$lib/server/audit';
 import {
 	KnowledgeServiceError,
+	formatCanonicalUtcToken,
 	mapKnowledgeRpcError,
 	type KnowledgeDbClient
 } from '$lib/server/db/knowledge';
@@ -21,6 +22,10 @@ import {
 	createKnowledgePage,
 	deleteKnowledgePage,
 	getKnowledgePage,
+	getKnowledgeRevision,
+	listDeletedKnowledgePages,
+	listKnowledgeHistory,
+	listKnowledgePages,
 	resolveKnowledgeTitles,
 	restoreKnowledgeRevision,
 	runKnowledgeMutation,
@@ -43,11 +48,15 @@ function createMockSupabase(options: {
 	permissions?: string[];
 	rpcHandlers?: Record<string, (args: Record<string, unknown>) => unknown>;
 	revisionRow?: Record<string, unknown> | null;
+	revisionRows?: Record<string, unknown>[];
+	pageRows?: Record<string, unknown>[];
+	pageListError?: unknown;
+	pageListStatus?: number;
 }) {
 	const permissions = options.permissions ?? [];
 	const rpcMock = vi.fn(async (fn: string, args: Record<string, unknown>) => {
 		const handler = options.rpcHandlers?.[fn];
-		if (!handler) return { data: null, error: null };
+		if (!handler) return { data: null, error: null, status: 200 };
 		return handler(args);
 	});
 
@@ -89,16 +98,38 @@ function createMockSupabase(options: {
 				})
 			};
 		}
-		if (table === 'knowledge_revisions') {
-			return {
-				select: () => ({
-					eq: () => ({
-						eq: () => ({
-							maybeSingle: async () => ({ data: options.revisionRow ?? null, error: null })
-						})
-					})
-				})
+		if (table === 'knowledge_pages') {
+			const chain = {
+				is: () => chain,
+				not: () => chain,
+				contains: () => chain,
+				or: () => chain,
+				order: () => chain,
+				limit: async () => {
+					if (options.pageListError instanceof Error) {
+						throw options.pageListError;
+					}
+					if (options.pageListError) {
+						return {
+							data: null,
+							error: options.pageListError,
+							status: options.pageListStatus ?? 500
+						};
+					}
+					return { data: options.pageRows ?? [], error: null, status: 200 };
+				}
 			};
+			return { select: () => chain };
+		}
+		if (table === 'knowledge_revisions') {
+			const revChain = {
+				eq: () => revChain,
+				lt: () => revChain,
+				order: () => revChain,
+				limit: async () => ({ data: options.revisionRows ?? [], error: null, status: 200 }),
+				maybeSingle: async () => ({ data: options.revisionRow ?? null, error: null, status: 200 })
+			};
+			return { select: () => revChain };
 		}
 		return {
 			select: () => ({})
@@ -116,6 +147,10 @@ function createMockEvent(options: {
 	permissions?: string[];
 	rpcHandlers?: Record<string, (args: Record<string, unknown>) => unknown>;
 	revisionRow?: Record<string, unknown> | null;
+	revisionRows?: Record<string, unknown>[];
+	pageRows?: Record<string, unknown>[];
+	pageListError?: unknown;
+	pageListStatus?: number;
 }) {
 	const supabase = createMockSupabase(options);
 	const userId =
@@ -180,7 +215,7 @@ describe('mapKnowledgeRpcError', () => {
 		expect(versionErr.canonical_path).toBe('/knowledge/aetna-appeals');
 	});
 
-	it('maps confirmed lock_timeout and statement_timeout to 503 database_timeout', () => {
+	it('maps confirmed lock_timeout, statement_timeout, and deadlock 40P01 to retryable 503 without ambiguousCommit', () => {
 		for (const code of ['55P03', '57014']) {
 			const mapped = mapKnowledgeRpcError({
 				name: 'PostgrestError',
@@ -193,6 +228,62 @@ describe('mapKnowledgeRpcError', () => {
 			expect(mapped.code).toBe('database_timeout');
 			expect(mapped.ambiguousCommit).toBeUndefined();
 		}
+
+		const deadlock = mapKnowledgeRpcError({
+			name: 'PostgrestError',
+			code: '40P01',
+			message: 'deadlock detected',
+			details: '',
+			hint: ''
+		} as PostgrestError);
+		expect(deadlock.status).toBe(503);
+		expect(deadlock.code).toBe('service_unavailable');
+		expect(deadlock.ambiguousCommit).toBeUndefined();
+	});
+
+	it('guards missing code on non-JSON gateway responses, marks 5xx writes as write_status_unknown, and maps read failures to 503', () => {
+		const writeGateway = mapKnowledgeRpcError(
+			{ message: '<html>502 Bad Gateway</html>' },
+			{ httpStatus: 502, isWrite: true }
+		);
+		expect(writeGateway.status).toBe(503);
+		expect(writeGateway.code).toBe('write_status_unknown');
+		expect(writeGateway.ambiguousCommit).toBe(true);
+
+		const readGateway = mapKnowledgeRpcError(
+			{ message: '<html>504 Gateway Timeout</html>' },
+			{ httpStatus: 504, isWrite: false }
+		);
+		expect(readGateway.status).toBe(503);
+		expect(readGateway.code).toBe('service_unavailable');
+		expect(readGateway.ambiguousCommit).toBeUndefined();
+
+		const readFetchError = mapKnowledgeRpcError(
+			{ message: 'TypeError: fetch failed', code: '' },
+			{ httpStatus: 0, isWrite: false }
+		);
+		expect(readFetchError.status).toBe(503);
+		expect(readFetchError.code).toBe('service_unavailable');
+	});
+});
+
+describe('formatCanonicalUtcToken', () => {
+	it('normalizes PostgREST timestamptz strings into canonical microsecond Z tokens', () => {
+		expect(formatCanonicalUtcToken('2026-12-30T15:00:00.123456+00:00')).toBe(
+			'2026-12-30T15:00:00.123456Z'
+		);
+		expect(formatCanonicalUtcToken('2026-12-30T15:00:00.12+00:00')).toBe(
+			'2026-12-30T15:00:00.120000Z'
+		);
+		expect(formatCanonicalUtcToken('2026-12-30T15:00:00+00:00')).toBe(
+			'2026-12-30T15:00:00.000000Z'
+		);
+		expect(formatCanonicalUtcToken('2026-12-30T07:00:00.000005-08:00')).toBe(
+			'2026-12-30T15:00:00.000005Z'
+		);
+		expect(formatCanonicalUtcToken('2026-12-30T15:00:00.123456Z')).toBe(
+			'2026-12-30T15:00:00.123456Z'
+		);
 	});
 });
 
@@ -450,6 +541,212 @@ describe('knowledge service authorization, auditing, and mutations', () => {
 			code: 'write_status_unknown',
 			ambiguousCommit: true
 		});
+	});
+
+	it('maps code-less 502 write responses to write_status_unknown and read fetch/502 errors to 503 service_unavailable', async () => {
+		const event = createMockEvent({
+			permissions: ['knowledge.read', 'knowledge.write'],
+			pageListError: new TypeError('fetch failed')
+		});
+
+		await expect(listKnowledgePages({ event, source: 'api' })).rejects.toMatchObject({
+			status: 503,
+			code: 'service_unavailable'
+		});
+
+		const read502Event = createMockEvent({
+			permissions: ['knowledge.read'],
+			pageListError: { message: '<html>502 Bad Gateway</html>' },
+			pageListStatus: 502
+		});
+		await expect(listKnowledgePages({ event: read502Event, source: 'api' })).rejects.toMatchObject({
+			status: 503,
+			code: 'service_unavailable'
+		});
+
+		const write502Client = createMockSupabase({
+			rpcHandlers: {
+				create_knowledge_page: () => ({
+					data: null,
+					error: { message: '<html>504 Gateway Timeout</html>' },
+					status: 504
+				})
+			}
+		});
+		await expect(
+			createKnowledgePage(
+				{ event, source: 'ui', serviceClient: write502Client },
+				{ title: 'Gateway Test', body_markdown: '# Gateway\n\nBody.', tags: [] }
+			)
+		).rejects.toMatchObject({
+			status: 503,
+			code: 'write_status_unknown',
+			ambiguousCommit: true
+		});
+	});
+
+	it('generates pageId and page-<pageId> slug base when creating a page with a non-ASCII title', async () => {
+		const event = createMockEvent({ permissions: ['knowledge.read', 'knowledge.write'] });
+		let capturedArgs: Record<string, unknown> | null = null;
+		const serviceClient = createMockSupabase({
+			rpcHandlers: {
+				create_knowledge_page: (args) => {
+					capturedArgs = args;
+					return {
+						data: {
+							replayed: false,
+							operation: 'create',
+							page_id: args.p_page_id,
+							revision_id: '44444444-4444-4444-8444-444444444444',
+							revision_no: 1,
+							title: args.p_title,
+							slug: args.p_slug_base,
+							path: `/knowledge/${String(args.p_slug_base)}`,
+							tags: args.p_tags,
+							created_at: '2026-12-30T15:00:00.000001Z',
+							updated_at: '2026-12-30T15:00:00.000001Z'
+						},
+						error: null,
+						status: 200
+					};
+				}
+			}
+		});
+
+		const result = await createKnowledgePage(
+			{ event, source: 'ui', serviceClient },
+			{ title: '日本語ガイド', body_markdown: '# 日本語\n\n手順書。', tags: [] }
+		);
+
+		expect(capturedArgs).not.toBeNull();
+		const pageId = String(capturedArgs!.p_page_id);
+		expect(pageId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+		expect(capturedArgs!.p_slug_base).toBe(`page-${pageId}`);
+		expect(result.slug).toBe(`page-${pageId}`);
+	});
+
+	it('returns canonical Z concurrency tokens from active list, deleted list, and revision history reads', async () => {
+		const event = createMockEvent({
+			permissions: ['knowledge.manage', 'knowledge.read', 'admin.read'],
+			pageRows: [
+				{
+					id: '33333333-3333-4333-8333-333333333333',
+					title: 'Aetna Appeals',
+					title_key: 'aetna appeals',
+					slug: 'aetna-appeals',
+					tags: ['aetna'],
+					created_at: '2026-12-30T15:00:00+00:00',
+					updated_at: '2026-12-30T15:00:01.12+00:00',
+					deleted_at: '2026-12-30T15:00:02.123456+00:00'
+				}
+			],
+			revisionRows: [
+				{
+					id: '44444444-4444-4444-8444-444444444444',
+					page_id: '33333333-3333-4333-8333-333333333333',
+					revision_no: 1,
+					operation: 'create',
+					source: 'ui',
+					actor_ref: '11111111-1111-4111-8111-111111111111',
+					request_id: '22222222-2222-4222-8222-222222222222',
+					operation_id: '66666666-6666-4666-8666-666666666666',
+					recorded_at: '2026-12-30T15:00:01.5+00:00',
+					title: 'Aetna Appeals',
+					slug: 'aetna-appeals',
+					tags: ['aetna'],
+					is_deleted: false,
+					restored_from_revision_id: null
+				}
+			],
+			revisionRow: {
+				id: '44444444-4444-4444-8444-444444444444',
+				page_id: '33333333-3333-4333-8333-333333333333',
+				revision_no: 1,
+				operation: 'create',
+				source: 'ui',
+				actor_ref: '11111111-1111-4111-8111-111111111111',
+				request_id: '22222222-2222-4222-8222-222222222222',
+				operation_id: '66666666-6666-4666-8666-666666666666',
+				recorded_at: '2026-12-30T15:00:01.5+00:00',
+				title: 'Aetna Appeals',
+				slug: 'aetna-appeals',
+				body_markdown: '# Aetna\n\nBody.',
+				tags: ['aetna'],
+				is_deleted: false,
+				section_manifest: [],
+				restored_from_revision_id: null
+			},
+			rpcHandlers: {
+				get_knowledge_page_by_slug: () => ({
+					data: {
+						id: '33333333-3333-4333-8333-333333333333',
+						title: 'Aetna Appeals',
+						title_key: 'aetna appeals',
+						slug: 'aetna-appeals',
+						body_markdown: '# Aetna\n\nBody.',
+						tags: ['aetna'],
+						created_at: '2026-12-30T15:00:00.000000Z',
+						updated_at: '2026-12-30T15:00:01.120000Z',
+						created_by: '11111111-1111-4111-8111-111111111111',
+						updated_by: '11111111-1111-4111-8111-111111111111',
+						deleted_at: null,
+						deleted_by: null,
+						is_historical_slug: false,
+						sections: []
+					},
+					error: null,
+					status: 200
+				})
+			}
+		});
+
+		const activeList = await listKnowledgePages({ event, source: 'api' });
+		expect(activeList.pages[0].created_at).toBe('2026-12-30T15:00:00.000000Z');
+		expect(activeList.pages[0].updated_at).toBe('2026-12-30T15:00:01.120000Z');
+
+		const deletedList = await listDeletedKnowledgePages({ event, source: 'api' });
+		expect(deletedList.pages[0].updated_at).toBe('2026-12-30T15:00:01.120000Z');
+		expect(deletedList.pages[0].deleted_at).toBe('2026-12-30T15:00:02.123456Z');
+
+		const history = await listKnowledgeHistory({ event, source: 'api' }, 'aetna-appeals');
+		expect(history.revisions[0].recorded_at).toBe('2026-12-30T15:00:01.500000Z');
+
+		const rev = await getKnowledgeRevision(
+			{ event, source: 'api' },
+			'33333333-3333-4333-8333-333333333333',
+			'44444444-4444-4444-8444-444444444444'
+		);
+		expect(rev.recorded_at).toBe('2026-12-30T15:00:01.500000Z');
+	});
+
+	it('returns a null-prototype link map from resolveKnowledgeTitles so Object.prototype keys do not collide', async () => {
+		const event = createMockEvent({
+			permissions: ['knowledge.read'],
+			rpcHandlers: {
+				resolve_knowledge_titles: () => ({
+					data: [
+						{
+							title_key: 'aetna',
+							page_id: '33333333-3333-4333-8333-333333333333',
+							title: 'Aetna',
+							slug: 'aetna'
+						}
+					],
+					error: null,
+					status: 200
+				})
+			}
+		});
+
+		const linkMap = await resolveKnowledgeTitles({ event, source: 'ui' }, ['Aetna', 'constructor']);
+		expect(Object.getPrototypeOf(linkMap)).toBeNull();
+		expect(linkMap['aetna']?.slug).toBe('aetna');
+		expect(linkMap['constructor']).toBeUndefined();
+		expect(linkMap['toString']).toBeUndefined();
+
+		const emptyMap = await resolveKnowledgeTitles({ event, source: 'ui' }, []);
+		expect(Object.getPrototypeOf(emptyMap)).toBeNull();
+		expect(emptyMap['constructor']).toBeUndefined();
 	});
 });
 
