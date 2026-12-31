@@ -5,16 +5,18 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { toastSuccess } from '$lib/toast';
 	import { parseReopenReason, REOPEN_REASON_MAX_LENGTH } from '$lib/denial/reopenReason';
+	import { knowledgeLinkAutocomplete } from '$lib/components/ui/knowledgeLinkAutocomplete';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import X from '@lucide/svelte/icons/x';
 
 	interface Props {
 		denial: { id: number };
+		enableKnowledgeLinks?: boolean;
 		onclose: () => void;
 		onsuccess?: (denialId: number) => void | Promise<void>;
 	}
 
-	let { denial, onclose, onsuccess }: Props = $props();
+	let { denial, enableKnowledgeLinks = true, onclose, onsuccess }: Props = $props();
 
 	let reason = $state('');
 	let submitting = $state(false);
@@ -120,6 +122,7 @@
 					maxlength={REOPEN_REASON_MAX_LENGTH}
 					aria-invalid={errorMessage ? 'true' : undefined}
 					bind:value={reason}
+					use:knowledgeLinkAutocomplete={{ enabled: enableKnowledgeLinks }}
 					class="textarea w-full"
 				></textarea>
 			</div>

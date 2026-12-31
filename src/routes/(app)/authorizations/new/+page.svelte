@@ -13,6 +13,10 @@
 	);
 	let canCreatePatient = $derived(canCreatePatientInline(effectivePermissions));
 	let canManageFacs = $derived(canManageFacilities(effectivePermissions));
+	let canReadKnowledge = $derived(
+		effectivePermissions['knowledge.read'] === true ||
+			effectivePermissions['break_glass.admin'] === true
+	);
 
 	let serverErrors = $derived(
 		((form as { form?: { errors?: AuthorizationFormErrors } } | null)?.form?.errors ??
@@ -63,6 +67,7 @@
 		insurancesLoadFailed={data.insurancesLoadFailed}
 		{canCreatePatient}
 		canManageFacilities={canManageFacs}
+		enableKnowledgeLinks={canReadKnowledge}
 		errors={serverErrors}
 		formError={serverFormError}
 		cancelHref={data.returnTo}

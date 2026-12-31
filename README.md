@@ -17,6 +17,7 @@ Designed and built from the ground up with a security-first architecture: PHI is
 - **Denial lifecycle** — Create, update, and resolve denials; attach notes and supporting documents; track open and closed claims
 - **File attachments** — Documents attached to denials are served exclusively via signed URLs — no public bucket exposure
 - **Reports** — Filterable denial reporting views
+- **Knowledge Base** — Operational workflows, procedures, and reference pages with rename-safe `[[Page Title]]` links from denial and authorization notes, revision recovery, and session JSON API — see [Knowledge Base operations guide](docs/knowledge-base.md)
 - **Labels & Insurance management** — Configurable payer lists and custom labels for categorizing denials
 
 ### Security & Compliance

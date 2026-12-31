@@ -27,6 +27,9 @@ export const KNOWLEDGE_SEARCH_DEFAULT_LIMIT = 20;
 export const KNOWLEDGE_SEARCH_MAX_LIMIT = 50;
 export const KNOWLEDGE_RESOLVE_MAX_TITLES = 100;
 export const KNOWLEDGE_REQUEST_MAX_BYTES = 320 * 1024;
+export const KNOWLEDGE_SUGGEST_REQUEST_MAX_BYTES = 8 * 1024;
+export const KNOWLEDGE_FORM_MAX_BYTES = 1024 * 1024;
+export const KNOWLEDGE_ACTION_FORM_MAX_BYTES = 16 * 1024;
 
 export const KNOWLEDGE_SOURCES = /** @type {const} */ (['ui', 'api', 'ai', 'import']);
 export const KNOWLEDGE_OPERATIONS = /** @type {const} */ ([

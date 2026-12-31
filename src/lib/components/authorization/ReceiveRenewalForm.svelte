@@ -11,6 +11,7 @@
 	import { authorizationFieldsSchema } from '$lib/schemas/authorization';
 	import { toastError, toastSuccess } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
+	import { knowledgeLinkAutocomplete } from '$lib/components/ui/knowledgeLinkAutocomplete';
 	import type { AuthorizationFormErrors } from './AuthorizationForm.svelte';
 	import RenewalStatusBadge from './RenewalStatusBadge.svelte';
 
@@ -25,6 +26,7 @@
 		insurances,
 		facilitiesLoadFailed = false,
 		insurancesLoadFailed = false,
+		enableKnowledgeLinks = true,
 		action = '?/receive',
 		initialValues,
 		errors: externalErrors = {},
@@ -39,6 +41,7 @@
 		insurances: { id: number; name: string }[];
 		facilitiesLoadFailed?: boolean;
 		insurancesLoadFailed?: boolean;
+		enableKnowledgeLinks?: boolean;
 		action?: string;
 		initialValues?: ReceiveRenewalValues;
 		errors?: ReceiveRenewalErrors;
@@ -547,6 +550,7 @@
 					rows="3"
 					bind:value={values.notes}
 					class="textarea text-sm"
+					use:knowledgeLinkAutocomplete={{ enabled: enableKnowledgeLinks }}
 					aria-invalid={mergedErrors.notes?.[0] ? 'true' : undefined}
 					aria-describedby={mergedErrors.notes?.[0] ? 'receive-notes-error' : undefined}
 				></textarea>

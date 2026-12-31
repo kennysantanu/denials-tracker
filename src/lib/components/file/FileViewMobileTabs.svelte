@@ -20,6 +20,7 @@
 		canCreateDenial: boolean;
 		canCreatePatient: boolean;
 		canCreateNote: boolean;
+		canReadKnowledge?: boolean;
 		siblings: FileViewSibling[];
 		relatedClaims: RelatedClaims;
 	}
@@ -33,6 +34,7 @@
 		canCreateDenial,
 		canCreatePatient,
 		canCreateNote,
+		canReadKnowledge = true,
 		siblings,
 		relatedClaims
 	}: Props = $props();
@@ -122,7 +124,13 @@
 		{#if fileRecord}
 			<FileInfoPanel {fileName} {fileRecord} {canEdit} {canDelete} />
 		{/if}
-		<FileAddDenialForm {fileName} {canCreateDenial} {canCreatePatient} {canCreateNote} />
+		<FileAddDenialForm
+			{fileName}
+			{canCreateDenial}
+			{canCreatePatient}
+			{canCreateNote}
+			{canReadKnowledge}
+		/>
 		<FileRelatedClaims {relatedClaims} />
 	</div>
 </div>

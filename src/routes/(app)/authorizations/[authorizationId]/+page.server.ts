@@ -14,10 +14,16 @@ import {
 import { requireAuthorizationAccess } from '$lib/server/authorizationAccess';
 import { recordAuditFailure } from '$lib/server/auditHealth';
 import { logAuthorizationReadAudit } from '$lib/server/authorizationAudit';
+import { authorize } from '$lib/server/authz';
 import { clinicToday } from '$lib/server/clinicDate';
 import { getAuthorization, mapAuthorizationRpcError } from '$lib/server/db/authorizations';
 import { getFacilities } from '$lib/server/db/facilities';
 import { getInsurances } from '$lib/server/db/insurances';
+import {
+	extractPlainTextKnowledgeLinkTitles,
+	type NoteKnowledgeLinkMap
+} from '$lib/renderNoteMarkdown';
+import { resolveKnowledgeTitles } from '$lib/server/knowledge/service';
 import type { Actions, PageServerLoad } from './$types';
 
 function parseAuthorizationIdParam(raw: string): number {
@@ -97,6 +103,21 @@ export const load: PageServerLoad = async (event) => {
 			? initialModeParam
 			: null;
 
+	// Resolve Knowledge Base [[Title]] links in authorization notes after authorization read succeeds.
+	let knowledgeLinks: NoteKnowledgeLinkMap = {};
+	const linkKeys = extractPlainTextKnowledgeLinkTitles(authorization.notes ?? '');
+	if (linkKeys.length > 0) {
+		const kbAuth = await authorize(event, 'knowledge.read');
+		if (kbAuth.allowed) {
+			try {
+				const resolved = await resolveKnowledgeTitles({ event, source: 'ui' }, linkKeys);
+				knowledgeLinks = Object.assign({}, resolved);
+			} catch {
+				knowledgeLinks = {};
+			}
+		}
+	}
+
 	return {
 		authorization,
 		history,
@@ -107,6 +128,7 @@ export const load: PageServerLoad = async (event) => {
 		facilitiesLoadFailed,
 		insurancesLoadFailed,
 		optionsLoadError,
+		knowledgeLinks,
 		returnTo: sanitizeReturnTo(event.url.searchParams.get('returnTo')),
 		initialMode
 	};

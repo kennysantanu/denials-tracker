@@ -6,6 +6,7 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { toastSuccess } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
+	import { knowledgeLinkAutocomplete } from '$lib/components/ui/knowledgeLinkAutocomplete';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import X from '@lucide/svelte/icons/x';
 
@@ -21,11 +22,12 @@
 
 	interface Props {
 		denial: DenialSummary;
+		enableKnowledgeLinks?: boolean;
 		onclose: () => void;
 		onsuccess?: (denialId: number) => void | Promise<void>;
 	}
 
-	let { denial, onclose, onsuccess }: Props = $props();
+	let { denial, enableKnowledgeLinks = true, onclose, onsuccess }: Props = $props();
 
 	const MAX_PAID_AMOUNT = 999_999_999_999.99;
 
@@ -259,6 +261,7 @@
 						rows="2"
 						placeholder="EOB reference or reason"
 						bind:value={note}
+						use:knowledgeLinkAutocomplete={{ enabled: enableKnowledgeLinks }}
 						class="textarea w-full"
 					></textarea>
 				</div>

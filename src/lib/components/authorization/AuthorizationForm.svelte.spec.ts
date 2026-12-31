@@ -1,4 +1,4 @@
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import '../../../routes/layout.css';
@@ -142,5 +142,44 @@ describe('AuthorizationForm.svelte', () => {
 		await expect.element(page.getByLabelText('Start date')).toHaveValue('2026-12-31');
 		await expect.element(page.getByLabelText('End date')).toHaveValue('2026-12-01');
 		await expect.element(page.getByLabelText('Notes')).toHaveValue('Retained note text');
+	});
+
+	it('attaches [[ knowledge link autocomplete to the authorization notes textarea', async () => {
+		const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValue(
+			new Response(
+				JSON.stringify({
+					suggestions: [
+						{
+							title: 'Prior Authorization',
+							slug: 'prior-authorization',
+							path: '/knowledge/prior-authorization'
+						}
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			)
+		);
+
+		try {
+			render(AuthorizationForm, {
+				mode: 'create',
+				action: '?/create',
+				facilities,
+				insurances,
+				canCreatePatient: true
+			});
+
+			const notes = page.getByLabelText('Notes');
+			await notes.click();
+			await userEvent.type(notes, 'Follow [[[[Pri');
+
+			await expect
+				.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+				.toBeVisible();
+			await userEvent.keyboard('{Enter}');
+			await expect.element(notes).toHaveValue('Follow [[Prior Authorization]]');
+		} finally {
+			fetchSpy.mockRestore();
+		}
 	});
 });

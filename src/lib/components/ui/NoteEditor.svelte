@@ -4,6 +4,7 @@
 	import type { DateStatus } from '$lib/server/db/files';
 	import FilesCalendar from '$lib/components/FilesCalendar.svelte';
 	import type { Attachment } from 'svelte/attachments';
+	import { knowledgeLinkAutocomplete } from '$lib/components/ui/knowledgeLinkAutocomplete';
 	import Undo2 from '@lucide/svelte/icons/undo-2';
 	import X from '@lucide/svelte/icons/x';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
@@ -41,6 +42,8 @@
 		addName?: string;
 		/** Whether to show the "Attach Existing Files" picker (default: true) */
 		allowExistingFiles?: boolean;
+		/** Enable Knowledge Base [[Title]] autocomplete on the textarea (default: true) */
+		enableKnowledgeLinks?: boolean;
 	}
 
 	let {
@@ -56,7 +59,8 @@
 		existingName = 'existing_files',
 		removeName = 'remove_files',
 		addName = 'add_files',
-		allowExistingFiles = true
+		allowExistingFiles = true,
+		enableKnowledgeLinks = true
 	}: Props = $props();
 
 	// File picker state
@@ -237,6 +241,7 @@
 		rows="1"
 		{placeholder}
 		bind:value
+		use:knowledgeLinkAutocomplete={{ enabled: enableKnowledgeLinks }}
 		{@attach autoresize}
 		class="w-full resize-none overflow-hidden rounded border border-surface-300 px-3 py-2 text-sm placeholder:text-surface-400 focus:border-primary-500 focus:ring-1 focus:ring-primary-500 focus:outline-none disabled:bg-surface-50 disabled:text-surface-400"
 	></textarea>

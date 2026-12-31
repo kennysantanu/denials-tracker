@@ -26,6 +26,7 @@ import {
 	listDeletedKnowledgePages,
 	listKnowledgeHistory,
 	listKnowledgePages,
+	replaceKnowledgePage,
 	resolveKnowledgeTitles,
 	restoreKnowledgeRevision,
 	runKnowledgeMutation,
@@ -391,6 +392,61 @@ describe('knowledge service authorization, auditing, and mutations', () => {
 			{ expected_updated_at: '2026-12-30T15:00:00.000001Z' }
 		);
 		expect(deleted.operation).toBe('delete');
+	});
+
+	it('refuses create and replace for a read-only user without dispatching any RPC', async () => {
+		const readOnlyEvent = createMockEvent({ permissions: ['knowledge.read'] });
+		const serviceClient = createMockSupabase({});
+
+		await expect(
+			createKnowledgePage(
+				{ event: readOnlyEvent, source: 'ui', serviceClient },
+				{ title: 'Read Only Attempt', body_markdown: 'Body.', tags: [] }
+			)
+		).rejects.toMatchObject({ status: 403 });
+		expect(serviceClient.rpc).not.toHaveBeenCalled();
+
+		await expect(
+			replaceKnowledgePage(
+				{ event: readOnlyEvent, source: 'api', serviceClient },
+				'aetna-appeals',
+				{
+					title: 'Read Only Replace',
+					body_markdown: 'Body.',
+					tags: [],
+					expected_updated_at: '2026-12-30T15:00:00.000001Z'
+				}
+			)
+		).rejects.toMatchObject({ status: 403 });
+		expect(serviceClient.rpc).not.toHaveBeenCalled();
+	});
+
+	it('rejects delete and restore when caller lacks explicit knowledge.manage without dispatching any RPC', async () => {
+		const writerAndAdmin = createMockEvent({
+			permissions: ['knowledge.read', 'knowledge.write', 'admin.read']
+		});
+		const breakGlassOnly = createMockEvent({
+			permissions: ['break_glass.admin']
+		});
+		const serviceClient = createMockSupabase({});
+		const pageId = '33333333-3333-4333-8333-333333333333';
+		const revId = '44444444-4444-4444-8444-444444444444';
+
+		for (const event of [writerAndAdmin, breakGlassOnly]) {
+			await expect(
+				deleteKnowledgePage({ event, source: 'ui', serviceClient }, 'aetna-appeals', {
+					expected_updated_at: '2026-12-30T15:00:00.000001Z'
+				})
+			).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+
+			await expect(
+				restoreKnowledgeRevision({ event, source: 'ui', serviceClient }, pageId, revId, {
+					expected_updated_at: '2026-12-30T15:00:00.000001Z'
+				})
+			).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+		}
+
+		expect(serviceClient.rpc).not.toHaveBeenCalled();
 	});
 
 	it('rejects PHI content before dispatching to RPC and returns safe rule codes', async () => {

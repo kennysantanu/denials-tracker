@@ -4,6 +4,7 @@
 	import { resolve } from '$app/paths';
 	import { toastSuccess, toastError } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
+	import { knowledgeLinkAutocomplete } from '$lib/components/ui/knowledgeLinkAutocomplete';
 
 	interface PatientMatch {
 		id: number;
@@ -24,9 +25,16 @@
 		canCreateDenial: boolean;
 		canCreatePatient: boolean;
 		canCreateNote: boolean;
+		canReadKnowledge?: boolean;
 	}
 
-	let { fileName, canCreateDenial, canCreatePatient, canCreateNote }: Props = $props();
+	let {
+		fileName,
+		canCreateDenial,
+		canCreatePatient,
+		canCreateNote,
+		canReadKnowledge = true
+	}: Props = $props();
 
 	type Mode = 'search' | 'newPatient' | 'details';
 
@@ -470,7 +478,13 @@
 								<input type="hidden" name="existing_files" value={fileName} />
 								<label class="label">
 									<span class="label-text text-xs">Note *</span>
-									<textarea name="note" rows="3" required class="textarea" bind:value={existingNote}
+									<textarea
+										name="note"
+										rows="3"
+										required
+										class="textarea"
+										bind:value={existingNote}
+										use:knowledgeLinkAutocomplete={{ enabled: canReadKnowledge }}
 									></textarea>
 								</label>
 								<div class="flex gap-2">
@@ -538,7 +552,13 @@
 								</div>
 								<label class="label">
 									<span class="label-text text-xs">Note *</span>
-									<textarea name="initial_note" rows="2" required class="textarea" bind:value={note}
+									<textarea
+										name="initial_note"
+										rows="2"
+										required
+										class="textarea"
+										bind:value={note}
+										use:knowledgeLinkAutocomplete={{ enabled: canReadKnowledge }}
 									></textarea>
 								</label>
 								{#if exactDuplicate}

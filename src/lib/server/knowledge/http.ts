@@ -1,5 +1,8 @@
 import { isHttpError, json } from '@sveltejs/kit';
-import { KNOWLEDGE_REQUEST_MAX_BYTES } from '$lib/knowledge/contracts.mjs';
+import {
+	KNOWLEDGE_FORM_MAX_BYTES,
+	KNOWLEDGE_REQUEST_MAX_BYTES
+} from '$lib/knowledge/contracts.mjs';
 import { KnowledgeServiceError } from '$lib/server/db/knowledge';
 
 export const KNOWLEDGE_NO_STORE_HEADERS = {
@@ -140,16 +143,10 @@ export function assertMatchingOriginIfSupplied(request: Request, expectedOrigin:
 	}
 }
 
-/**
- * Reads and parses a JSON request body while enforcing a hard UTF-8 byte ceiling
- * before parsing.
- */
-export async function readBoundedJsonBody(
+async function readBoundedBytes(
 	request: Request,
-	maxBytes = KNOWLEDGE_REQUEST_MAX_BYTES
-): Promise<unknown> {
-	assertJsonContentType(request);
-
+	maxBytes: number
+): Promise<Uint8Array<ArrayBuffer> | null> {
 	const contentLength = request.headers.get('content-length');
 	if (contentLength !== null) {
 		const declared = Number(contentLength);
@@ -163,7 +160,7 @@ export async function readBoundedJsonBody(
 	}
 
 	if (!request.body) {
-		throw new KnowledgeServiceError(400, 'validation_error', 'Request body is required.');
+		return null;
 	}
 
 	const reader = request.body.getReader();
@@ -197,6 +194,24 @@ export async function readBoundedJsonBody(
 		offset += chunk.byteLength;
 	}
 
+	return merged;
+}
+
+/**
+ * Reads and parses a JSON request body while enforcing a hard UTF-8 byte ceiling
+ * before parsing.
+ */
+export async function readBoundedJsonBody(
+	request: Request,
+	maxBytes = KNOWLEDGE_REQUEST_MAX_BYTES
+): Promise<unknown> {
+	assertJsonContentType(request);
+
+	const merged = await readBoundedBytes(request, maxBytes);
+	if (!merged) {
+		throw new KnowledgeServiceError(400, 'validation_error', 'Request body is required.');
+	}
+
 	const rawText = new TextDecoder('utf-8', { fatal: false }).decode(merged);
 	if (rawText.trim().length === 0) {
 		throw new KnowledgeServiceError(400, 'validation_error', 'Request body is required.');
@@ -206,5 +221,32 @@ export async function readBoundedJsonBody(
 		return JSON.parse(rawText);
 	} catch {
 		throw new KnowledgeServiceError(400, 'validation_error', 'Request body must be valid JSON.');
+	}
+}
+
+/**
+ * Reads and parses a native HTML form submission while enforcing a hard byte
+ * ceiling before parsing.
+ */
+export async function readBoundedFormData(
+	request: Request,
+	maxBytes = KNOWLEDGE_FORM_MAX_BYTES
+): Promise<FormData> {
+	const merged = await readBoundedBytes(request, maxBytes);
+	if (!merged || merged.byteLength === 0) {
+		return new FormData();
+	}
+
+	const contentType = request.headers.get('content-type');
+	const boundedRequest = new Request('http://localhost', {
+		method: 'POST',
+		headers: contentType ? { 'content-type': contentType } : undefined,
+		body: merged
+	});
+
+	try {
+		return await boundedRequest.formData();
+	} catch {
+		throw new KnowledgeServiceError(400, 'validation_error', 'Invalid form submission.');
 	}
 }

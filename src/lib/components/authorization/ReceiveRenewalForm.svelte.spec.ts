@@ -1,4 +1,4 @@
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import '../../../routes/layout.css';
@@ -349,5 +349,42 @@ describe('ReceiveRenewalForm.svelte', () => {
 
 		await refreshBtn.click();
 		expect(mockInvalidateAll).toHaveBeenCalledTimes(1);
+	});
+
+	it('attaches [[ knowledge link autocomplete to the renewal receipt notes textarea', async () => {
+		const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValue(
+			new Response(
+				JSON.stringify({
+					suggestions: [
+						{
+							title: 'Prior Authorization',
+							slug: 'prior-authorization',
+							path: '/knowledge/prior-authorization'
+						}
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			)
+		);
+
+		try {
+			render(ReceiveRenewalForm, {
+				authorization: { ...authorization, notes: '' },
+				facilities,
+				insurances
+			});
+
+			const notes = page.getByLabelText('Notes');
+			await notes.click();
+			await userEvent.type(notes, 'Renewal per [[[[Pri');
+
+			await expect
+				.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+				.toBeVisible();
+			await userEvent.keyboard('{Enter}');
+			await expect.element(notes).toHaveValue('Renewal per [[Prior Authorization]]');
+		} finally {
+			fetchSpy.mockRestore();
+		}
 	});
 });

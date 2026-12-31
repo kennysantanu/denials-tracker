@@ -332,4 +332,53 @@ describe('CloseDenialAsPaidModal.svelte', () => {
 		await cancelBtn.click();
 		expect(onclose).toHaveBeenCalledTimes(2);
 	});
+
+	it('supports [[ knowledge autocomplete in the note input and closes suggestions on Escape without dismissing the modal', async () => {
+		const fetchSpy = vi.spyOn(window, 'fetch').mockImplementation(
+			async () =>
+				new Response(
+					JSON.stringify({
+						suggestions: [
+							{
+								title: 'Payment Posting',
+								slug: 'payment-posting',
+								path: '/knowledge/payment-posting'
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				)
+		);
+		const onclose = vi.fn();
+
+		try {
+			render(CloseDenialAsPaidModal, {
+				denial: baseDenial,
+				onclose
+			});
+
+			const noteInput = page.getByLabelText('Note');
+			await noteInput.click();
+			await userEvent.type(noteInput, 'Paid per [[[[Pay');
+
+			await expect
+				.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+				.toBeVisible();
+
+			await userEvent.keyboard('{Escape}');
+			await expect
+				.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+				.not.toBeInTheDocument();
+			expect(onclose).not.toHaveBeenCalled();
+
+			await userEvent.type(noteInput, 'm');
+			await expect
+				.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+				.toBeVisible();
+			await userEvent.keyboard('{Enter}');
+			await expect.element(noteInput).toHaveValue('Paid per [[Payment Posting]]');
+		} finally {
+			fetchSpy.mockRestore();
+		}
+	});
 });

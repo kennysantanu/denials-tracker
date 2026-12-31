@@ -24,6 +24,8 @@
 	} from '$lib/components/authorization/ReceiveRenewalForm.svelte';
 	import { toastError, toastSuccess } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
+	import { renderPlainTextWithKnowledgeLinks } from '$lib/renderNoteMarkdown';
+	import { knowledgeLinkAutocomplete } from '$lib/components/ui/knowledgeLinkAutocomplete';
 
 	type CorrectionErrors = {
 		auth_number?: string[];
@@ -42,6 +44,15 @@
 		canReceiveRenewal(effectivePermissions) && canRecordRenewalApproval(data.authorization)
 	);
 	let canManageFacs = $derived(canManageFacilities(effectivePermissions));
+	let canReadKnowledge = $derived(
+		effectivePermissions['knowledge.read'] === true ||
+			effectivePermissions['break_glass.admin'] === true
+	);
+	let renderedAuthorizationNotes = $derived(
+		data.authorization.notes
+			? renderPlainTextWithKnowledgeLinks(data.authorization.notes, data.knowledgeLinks)
+			: ''
+	);
 
 	let isEditing = $state(
 		untrack(() => data.initialMode === 'edit' || data.initialMode === 'correct')
@@ -390,6 +401,7 @@
 			insurances={data.insurances}
 			facilitiesLoadFailed={data.facilitiesLoadFailed}
 			insurancesLoadFailed={data.insurancesLoadFailed}
+			enableKnowledgeLinks={canReadKnowledge}
 			action={formAction('receive', 'receive')}
 			initialValues={serverReceiveValues}
 			errors={serverReceiveErrors}
@@ -417,6 +429,7 @@
 					name: data.authorization.insurance_name
 				}}
 				canManageFacilities={canManageFacs}
+				enableKnowledgeLinks={canReadKnowledge}
 				authorizationId={data.authorization.id}
 				expectedUpdatedAt={data.authorization.updated_at}
 				patientSummary={{
@@ -533,6 +546,7 @@
 						rows="3"
 						bind:value={corrNotes}
 						class="textarea text-sm"
+						use:knowledgeLinkAutocomplete={{ enabled: canReadKnowledge }}
 						aria-invalid={corrErrors.notes?.[0] ? 'true' : undefined}
 					></textarea>
 					{#if corrErrors.notes?.[0]}
@@ -675,9 +689,16 @@
 			<div class="sm:col-span-2 lg:col-span-3">
 				<dt class="text-xs font-medium tracking-wide text-surface-500 uppercase">Notes</dt>
 				<dd
-					class="mt-1 rounded-base border border-surface-100 bg-surface-50 p-3 text-sm whitespace-pre-wrap text-surface-800"
+					class="mt-1 rounded-base border border-surface-100 bg-surface-50 p-3 text-sm text-surface-800"
 				>
-					{data.authorization.notes ?? 'No notes recorded.'}
+					{#if data.authorization.notes}
+						<div
+							data-testid="authorization-notes"
+							class="whitespace-pre-wrap break-words [&_a.knowledge-link]:font-medium [&_a.knowledge-link]:text-primary-700 [&_a.knowledge-link]:underline [&_a.knowledge-link]:hover:text-primary-800"
+						>{@html renderedAuthorizationNotes}</div>
+					{:else}
+						No notes recorded.
+					{/if}
 				</dd>
 			</div>
 		</dl>
