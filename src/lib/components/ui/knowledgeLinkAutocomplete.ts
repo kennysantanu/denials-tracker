@@ -387,6 +387,7 @@ export function knowledgeLinkAutocomplete(
 		}
 
 		if (event.key === 'Enter') {
+			if (event.isComposing) return;
 			const selected = suggestions[activeIndex >= 0 ? activeIndex : 0];
 			if (selected) {
 				event.preventDefault();

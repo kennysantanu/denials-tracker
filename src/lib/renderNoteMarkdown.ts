@@ -1,7 +1,14 @@
-import { Marked, type Token, type TokenizerAndRendererExtension, type Tokens } from 'marked';
+import {
+	Marked,
+	type Links,
+	type Token,
+	type TokenizerAndRendererExtension,
+	type Tokens
+} from 'marked';
 import sanitizeHtml from 'sanitize-html';
 import {
 	KNOWLEDGE_RESOLVE_MAX_TITLES,
+	KNOWLEDGE_TITLE_KEY_MAX_LENGTH,
 	KNOWLEDGE_TITLE_MAX_LENGTH,
 	hasDisallowedTitleCharacters,
 	knowledgePagePath,
@@ -56,11 +63,94 @@ const KNOWLEDGE_LINK_MATCH_RE = /^\[\[([^\r\n]+?)\]\]/;
 const HTML_OPEN_ANCHOR_RE = /<a\b[^>]*>/gi;
 const HTML_CLOSE_ANCHOR_RE = /<\/a\s*>/gi;
 
+const plainMarkdownProbe = new Marked({ gfm: true, breaks: true });
+
 interface KnowledgeLinkToken {
 	type: 'knowledgeLink';
 	raw: string;
 	label: string;
 	key: string;
+}
+
+type PlainTextSegment =
+	| { type: 'text'; raw: string }
+	| { type: 'knowledgeLink'; raw: string; label: string; key: string };
+
+function isMarkdownLinkAtStart(src: string, links: Links | undefined): boolean {
+	const probeLexer = new plainMarkdownProbe.Lexer(plainMarkdownProbe.defaults);
+	if (links) {
+		Object.assign(probeLexer.tokens.links, links);
+	}
+	const tokens = probeLexer.inlineTokens(src);
+	return tokens.length > 0 && tokens[0].type === 'link';
+}
+
+function parseKnowledgeTokenCandidate(
+	raw: string,
+	inner: string
+): { raw: string; label: string; key: string } | null {
+	const trimmed = inner.trim();
+	if (
+		trimmed.length === 0 ||
+		trimmed.length > KNOWLEDGE_TITLE_MAX_LENGTH ||
+		hasDisallowedTitleCharacters(trimmed)
+	) {
+		return null;
+	}
+
+	const key = normalizeKnowledgeTitleKey(trimmed);
+	if (!key || key.length > KNOWLEDGE_TITLE_KEY_MAX_LENGTH) {
+		return null;
+	}
+
+	return { raw, label: trimmed, key };
+}
+
+function scanPlainTextKnowledgeTokens(text: string): PlainTextSegment[] {
+	const normalized = normalizeLineEndings(text);
+	if (!normalized.includes('[[')) {
+		return normalized.length > 0 ? [{ type: 'text', raw: normalized }] : [];
+	}
+
+	const segments: PlainTextSegment[] = [];
+	let cursor = 0;
+	let plainStart = 0;
+
+	while (cursor < normalized.length) {
+		const idx = normalized.indexOf('[[', cursor);
+		if (idx === -1) break;
+
+		// Skip triple-or-more opening brackets so `[[[foo]]]` stays literal.
+		if ((idx > 0 && normalized[idx - 1] === '[') || normalized[idx + 2] === '[') {
+			cursor = idx + 1;
+			continue;
+		}
+
+		const match = KNOWLEDGE_LINK_MATCH_RE.exec(normalized.slice(idx));
+		if (!match) {
+			cursor = idx + 2;
+			continue;
+		}
+
+		const parsed = parseKnowledgeTokenCandidate(match[0], match[1]);
+		if (!parsed) {
+			cursor = idx + 2;
+			continue;
+		}
+
+		if (idx > plainStart) {
+			segments.push({ type: 'text', raw: normalized.slice(plainStart, idx) });
+		}
+		segments.push({ type: 'knowledgeLink', ...parsed });
+		cursor = idx + match[0].length;
+		plainStart = cursor;
+	}
+
+	if (plainStart < normalized.length) {
+		segments.push({ type: 'text', raw: normalized.slice(plainStart) });
+	}
+
+	return segments;
 }
 
 function escapeHtml(text: string): string {
@@ -106,24 +196,25 @@ function createKnowledgeMarked(linkMap: NoteKnowledgeLinkMap | null): Marked {
 			const match = KNOWLEDGE_LINK_MATCH_RE.exec(src);
 			if (!match) return undefined;
 
-			const inner = match[1];
-			const trimmed = inner.trim();
+			// Decline when `[[...]]` is followed by a valid Markdown inline `(...)`
+			// or reference `[ref]` link tail so existing links like `[[1]](https://...)`
+			// are parsed by Marked's link/reflink tokenizers.
+			const rest = src.slice(match[0].length);
 			if (
-				trimmed.length === 0 ||
-				trimmed.length > KNOWLEDGE_TITLE_MAX_LENGTH ||
-				hasDisallowedTitleCharacters(trimmed)
+				(rest.startsWith('(') || rest.startsWith('[')) &&
+				isMarkdownLinkAtStart(src, this.lexer.tokens.links)
 			) {
 				return undefined;
 			}
 
-			const key = normalizeKnowledgeTitleKey(trimmed);
-			if (!key) return undefined;
+			const parsed = parseKnowledgeTokenCandidate(match[0], match[1]);
+			if (!parsed) return undefined;
 
 			return {
 				type: 'knowledgeLink',
-				raw: match[0],
-				label: trimmed,
-				key
+				raw: parsed.raw,
+				label: parsed.label,
+				key: parsed.key
 			};
 		},
 		renderer(rawToken) {
@@ -403,16 +494,115 @@ function sanitizeRenderedHtml(
 	});
 }
 
+/**
+ * Extracts unique normalized `[[Title]]` keys from plain text (such as
+ * authorization notes) using the same scanner as `renderPlainTextWithKnowledgeLinks`.
+ */
+export function extractPlainTextKnowledgeLinkTitles(
+	text: string,
+	maxKeys = KNOWLEDGE_RESOLVE_MAX_TITLES
+): string[] {
+	if (!text || !text.includes('[[')) return [];
+
+	const keys: string[] = [];
+	const seen = new Set<string>();
+
+	for (const segment of scanPlainTextKnowledgeTokens(text)) {
+		if (keys.length >= maxKeys) break;
+		if (segment.type !== 'knowledgeLink') continue;
+		if (seen.has(segment.key)) continue;
+		seen.add(segment.key);
+		keys.push(segment.key);
+	}
+
+	return keys;
+}
+
+/**
+ * Renders plain text with all HTML escaped and line breaks/whitespace preserved,
+ * turning only resolved `[[Page Title]]` tokens into safe Knowledge Base links.
+ */
+export function renderPlainTextWithKnowledgeLinks(
+	text: string,
+	linkMap?: NoteKnowledgeLinkMap
+): string {
+	if (!text) return '';
+
+	const segments = scanPlainTextKnowledgeTokens(text);
+	const parts: string[] = [];
+
+	for (const segment of segments) {
+		if (segment.type === 'text') {
+			parts.push(escapeHtml(segment.raw));
+			continue;
+		}
+
+		const target = linkMap ? lookupLinkTarget(linkMap, segment.key) : null;
+		if (!target) {
+			parts.push(escapeHtml(segment.raw));
+			continue;
+		}
+
+		const slugCheck = knowledgeSlugSchema.safeParse(target.slug);
+		if (!slugCheck.success) {
+			parts.push(escapeHtml(segment.raw));
+			continue;
+		}
+
+		const href = knowledgePagePath(slugCheck.data);
+		parts.push(
+			`<a href="${href}" rel="noopener noreferrer" class="knowledge-link">${escapeHtml(segment.label)}</a>`
+		);
+	}
+
+	return sanitizeHtml(parts.join(''), {
+		allowedTags: ['a'],
+		allowedAttributes: {
+			a: ['href', 'rel', 'class']
+		},
+		allowedClasses: {
+			a: ['knowledge-link']
+		},
+		allowedSchemes: [],
+		allowProtocolRelative: false,
+		disallowedTagsMode: 'discard',
+		transformTags: {
+			a: (_tagName, attribs) => {
+				const href = typeof attribs.href === 'string' ? attribs.href.trim() : '';
+				const nextAttribs: Record<string, string> = {};
+				if (href && KNOWLEDGE_PATH_RE.test(href)) {
+					nextAttribs.href = href;
+					nextAttribs.rel = 'noopener noreferrer';
+					if (attribs.class === 'knowledge-link') {
+						nextAttribs.class = 'knowledge-link';
+					}
+				} else {
+					nextAttribs.rel = 'noopener noreferrer';
+				}
+				return {
+					tagName: 'a',
+					attribs: nextAttribs
+				};
+			}
+		}
+	});
+}
+
 function renderMarkdownInternal(
 	markdown: string,
 	linkMap: NoteKnowledgeLinkMap | undefined,
-	options: { allowTables?: boolean } = {}
+	options: { allowTables?: boolean; referenceLinks?: Links } = {}
 ): string {
 	const normalized = normalizeLineEndings(markdown);
 
 	if (!linkMap) {
 		const plainInstance = new Marked({ gfm: true, breaks: true });
-		const raw = plainInstance.parse(normalized, { async: false }) as string;
+		const lexer = new plainInstance.Lexer(plainInstance.defaults);
+		if (options.referenceLinks) {
+			Object.assign(lexer.tokens.links, options.referenceLinks);
+		}
+		const tokens = lexer.lex(normalized);
+		const raw = plainInstance.parser(tokens);
 		return sanitizeRenderedHtml(raw, {
 			allowKnowledgePaths: false,
 			allowTables: options.allowTables
@@ -420,7 +610,11 @@ function renderMarkdownInternal(
 	}
 
 	const kbInstance = createKnowledgeMarked(linkMap);
-	const tokens = kbInstance.lexer(normalized);
+	const lexer = new kbInstance.Lexer(kbInstance.defaults);
+	if (options.referenceLinks) {
+		Object.assign(lexer.tokens.links, options.referenceLinks);
+	}
+	const tokens = lexer.lex(normalized);
 	stripKnowledgeLinksInsideAnchors(tokens);
 	const raw = kbInstance.parser(tokens);
 
@@ -440,29 +634,52 @@ export function renderNoteMarkdown(markdown: string, linkMap?: NoteKnowledgeLink
 }
 
 /**
+ * Renders full Knowledge Base Markdown (such as revision snapshots) with the
+ * Knowledge Base table allowance and `[[Page Title]]` link resolution.
+ */
+export function renderKnowledgeMarkdown(
+	markdown: string,
+	linkMap: NoteKnowledgeLinkMap = Object.create(null)
+): string {
+	return renderMarkdownInternal(markdown, linkMap, { allowTables: true });
+}
+
+/**
  * Renders a Knowledge Base page from its prepared sections, wrapping each
  * sanitized section in a renderer-generated `id="kb-<uuid>"` anchor while
- * rejecting any user-authored `id` attributes.
+ * rejecting any user-authored `id` attributes. Collects reference-style link
+ * definitions across the full document so `[text][ref]` resolves even when its
+ * `[ref]: url` definition sits under another heading.
  */
 export function renderKnowledgeSections(
 	sections: readonly KnowledgeRenderSection[],
-	linkMap: NoteKnowledgeLinkMap = Object.create(null)
+	linkMap: NoteKnowledgeLinkMap = Object.create(null),
+	fullBodyMarkdown?: string
 ): string {
 	const allowedSectionIds = new Set<string>();
 	const renderedParts: string[] = [];
+
+	const combinedSource =
+		typeof fullBodyMarkdown === 'string'
+			? normalizeLineEndings(fullBodyMarkdown)
+			: sections.map((section) => normalizeLineEndings(section.content_markdown)).join('\n\n');
+	const documentLinks = plainMarkdownProbe.lexer(combinedSource).links;
 
 	for (const section of sections) {
 		// Sanitize section Markdown first with no `id` or `<section>` allowed, so
 		// author-supplied HTML cannot spoof renderer-generated `kb-<uuid>` anchors.
 		const innerHtml = renderMarkdownInternal(section.content_markdown, linkMap, {
-			allowTables: true
+			allowTables: true,
+			referenceLinks: documentLinks
 		});
 
 		const validId = knowledgeUuidSchema.safeParse(section.id);
 		if (validId.success) {
 			const anchorId = `kb-${validId.data}`;
 			allowedSectionIds.add(anchorId);
-			renderedParts.push(`<section id="${anchorId}" class="kb-section scroll-mt-6">${innerHtml}</section>`);
+			renderedParts.push(
+				`<section id="${anchorId}" class="kb-section scroll-mt-6">${innerHtml}</section>`
+			);
 		} else {
 			renderedParts.push(innerHtml);
 		}

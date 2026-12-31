@@ -375,7 +375,7 @@ async function requireWriteAccess(
 	return userId;
 }
 
-async function requireRecoveryAccess(
+export async function requireKnowledgeRecoveryAccess(
 	event: RequestEvent,
 	resourceId?: string | null
 ): Promise<string> {
@@ -391,6 +391,8 @@ async function requireRecoveryAccess(
 	});
 	return userId;
 }
+
+const requireRecoveryAccess = requireKnowledgeRecoveryAccess;
 
 function buildReadAuditDetails(
 	reader: KnowledgeReader,

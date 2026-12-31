@@ -107,6 +107,22 @@ describe('KnowledgeEditor.svelte', () => {
 		await expect
 			.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
 			.toBeVisible();
+
+		// Enter during IME composition must be ignored rather than selecting a suggestion.
+		const bodyEl = body.element() as HTMLTextAreaElement;
+		bodyEl.dispatchEvent(
+			new KeyboardEvent('keydown', {
+				key: 'Enter',
+				isComposing: true,
+				bubbles: true,
+				cancelable: true
+			})
+		);
+		await expect.element(body).toHaveValue('See [[Ae');
+		await expect
+			.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+			.toBeVisible();
+
 		await userEvent.keyboard('{ArrowDown}{Enter}');
 		await expect.element(body).toHaveValue('See [[Medicare Timely Filing]]');
 

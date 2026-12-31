@@ -180,7 +180,7 @@ export async function buildKnowledgePreview(
 		keys.length > 0
 			? await resolveKnowledgeTitles({ event, source: 'ui' }, keys)
 			: Object.create(null);
-	const html = renderKnowledgeSections(prepared.sections, linkMap);
+	const html = renderKnowledgeSections(prepared.sections, linkMap, prepared.body_markdown);
 
 	return {
 		title: prepared.title,

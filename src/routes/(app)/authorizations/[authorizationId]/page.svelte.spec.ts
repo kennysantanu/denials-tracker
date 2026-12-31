@@ -64,7 +64,7 @@ const baseAuthorization = {
 	end_date: '2027-02-28',
 	renew_on: '2027-02-10',
 	request_method: 'Online',
-	notes: 'Line one\nSee [[Prior Authorization]] and [[Missing Page]].',
+	notes: 'Status: <pending>\n\n\n    #1 *star* _under_\nSee [[Prior Authorization]] and [[Missing Page]].',
 	is_closed: true,
 	renewal_requested_at: null,
 	renewal_received_at: null,
@@ -87,7 +87,7 @@ beforeEach(() => {
 });
 
 describe('/authorizations/[authorizationId] +page.svelte', () => {
-	it('renders resolved [[Title]] links in authorization notes, preserves unresolved links literally, and attaches autocomplete to closed-record correction', async () => {
+	it('renders plain-text authorization notes preserving whitespace and special characters while linking resolved [[Title]] tokens', async () => {
 		const fetchSpy = vi.spyOn(window, 'fetch').mockImplementation(
 			async () =>
 				new Response(
@@ -129,11 +129,18 @@ describe('/authorizations/[authorizationId] +page.svelte', () => {
 				form: null
 			});
 
-			const link = container.querySelector('a.knowledge-link') as HTMLAnchorElement | null;
+			const notesBox = container.querySelector('[data-testid="authorization-notes"]') as HTMLElement | null;
+			expect(notesBox).not.toBeNull();
+			expect(notesBox!.className).toContain('whitespace-pre-wrap');
+			expect(notesBox!.querySelector('p, h1, h2, em, strong, code, pre')).toBeNull();
+			expect(notesBox!.textContent).toBe(
+				'Status: <pending>\n\n\n    #1 *star* _under_\nSee Prior Authorization and [[Missing Page]].'
+			);
+
+			const link = notesBox!.querySelector('a.knowledge-link') as HTMLAnchorElement | null;
 			expect(link).not.toBeNull();
 			expect(link!.getAttribute('href')).toBe('/knowledge/prior-authorization');
 			expect(link!.textContent).toBe('Prior Authorization');
-			expect(container.textContent).toContain('[[Missing Page]]');
 
 			const corrSection = page.getByTestId('historical-correction-section');
 			const corrNotes = corrSection.getByLabelText('Notes');
@@ -149,8 +156,50 @@ describe('/authorizations/[authorizationId] +page.svelte', () => {
 			await expect
 				.element(corrNotes)
 				.toHaveValue(
-					'Line one\nSee [[Prior Authorization]] and [[Missing Page]]. [[Prior Authorization]]'
+					'Status: <pending>\n\n\n    #1 *star* _under_\nSee [[Prior Authorization]] and [[Missing Page]]. [[Prior Authorization]]'
 				);
+		} finally {
+			fetchSpy.mockRestore();
+		}
+	});
+
+	it('disables knowledge autocomplete when knowledge.read is absent from effectivePermissions', async () => {
+		mockPageData.effectivePermissions = {
+			'authorization.read': true,
+			'authorization.update': true,
+			'patient.read': true,
+			'insurance.read': true
+		};
+		const fetchSpy = vi.spyOn(window, 'fetch');
+
+		try {
+			render(AuthorizationDetailPage, {
+				data: {
+					authorization: baseAuthorization,
+					history: [],
+					historyTotal: 0,
+					today: '2026-12-30',
+					facilities: [],
+					insurances: [],
+					facilitiesLoadFailed: false,
+					insurancesLoadFailed: false,
+					optionsLoadError: null,
+					knowledgeLinks: {},
+					returnTo: '/authorizations',
+					initialMode: 'correct'
+				} as any,
+				form: null
+			});
+
+			const corrSection = page.getByTestId('historical-correction-section');
+			const corrNotes = corrSection.getByLabelText('Notes');
+			const textareaEl = corrNotes.element() as HTMLTextAreaElement;
+			textareaEl.focus();
+			textareaEl.setSelectionRange(textareaEl.value.length, textareaEl.value.length);
+			await userEvent.type(corrNotes, ' [[[[Pri');
+
+			await new Promise((r) => setTimeout(r, 220));
+			expect(fetchSpy).not.toHaveBeenCalled();
 		} finally {
 			fetchSpy.mockRestore();
 		}

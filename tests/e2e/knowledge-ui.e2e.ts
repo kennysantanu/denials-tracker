@@ -323,6 +323,25 @@ test.describe('Knowledge Base staff UI, JSON API, and note links', () => {
 				});
 				expect(badOrigin.status()).toBe(403);
 
+				const badFormOriginTitle = `Cross Origin Rejected ${tagPrefix}`;
+				const badFormOrigin = await apiCtx.request.post('/knowledge/new?/save', {
+					headers: {
+						origin: 'http://evil.example'
+					},
+					form: {
+						title: badFormOriginTitle,
+						tags: tagPrefix,
+						body_markdown: 'Should be rejected by native form Origin check.'
+					}
+				});
+				expect(badFormOrigin.status()).toBe(403);
+				const { data: badOriginRows, error: badOriginCheckErr } = await dbAdmin
+					.from('knowledge_pages')
+					.select('id')
+					.eq('title', badFormOriginTitle);
+				if (badOriginCheckErr) throw badOriginCheckErr;
+				expect(badOriginRows ?? []).toHaveLength(0);
+
 				const badMime = await apiCtx.request.post('/api/v1/knowledge', {
 					headers: { 'content-type': 'text/plain', origin },
 					data: 'not json'
@@ -445,39 +464,38 @@ test.describe('Knowledge Base staff UI, JSON API, and note links', () => {
 				await expect(p.getByText('[[Unresolved Guide]]')).toBeVisible();
 
 				// Seed facility, insurance, and authorization with [[titleA]] in notes
-				const { data: fac } = await dbAdmin
+				const { data: fac, error: facErr } = await dbAdmin
 					.from('facilities')
 					.insert({ name: `KB Fac ${randomUUID().slice(0, 8)}` })
 					.select('id')
 					.single();
-				createdFacilityId = fac?.id ?? null;
+				if (facErr) throw facErr;
+				createdFacilityId = fac.id;
 
-				const { data: ins } = await dbAdmin
+				const { data: ins, error: insErr } = await dbAdmin
 					.from('insurances')
 					.insert({ name: `KB Ins ${randomUUID().slice(0, 8)}` })
 					.select('id')
 					.single();
-				createdInsuranceId = ins?.id ?? null;
+				if (insErr) throw insErr;
+				createdInsuranceId = ins.id;
 
-				if (createdFacilityId && createdInsuranceId) {
-					const { data: authRow } = await dbAdmin
-						.from('authorizations')
-						.insert({
-							patient_id: testPatient.id,
-							facility_id: createdFacilityId,
-							insurance_id: createdInsuranceId,
-							notes: `Auth note linking [[${titleA}]].`
-						})
-						.select('id')
-						.single();
-					createdAuthId = authRow?.id ?? null;
+				const { data: authRow, error: authErr } = await dbAdmin
+					.from('authorizations')
+					.insert({
+						patient_id: testPatient.id,
+						facility_id: createdFacilityId,
+						insurance_id: createdInsuranceId,
+						notes: `Auth note linking [[${titleA}]].`
+					})
+					.select('id')
+					.single();
+				if (authErr) throw authErr;
+				createdAuthId = authRow.id;
 
-					if (createdAuthId) {
-						await p.goto(`/authorizations/${createdAuthId}`);
-						const authLink = p.locator(`a.knowledge-link[href="/knowledge/${canonicalSlug}"]`);
-						await expect(authLink).toHaveText(titleA);
-					}
-				}
+				await p.goto(`/authorizations/${createdAuthId}`);
+				const authLink = p.locator(`a.knowledge-link[href="/knowledge/${canonicalSlug}"]`);
+				await expect(authLink).toHaveText(titleA);
 			} finally {
 				await ctx.close();
 			}
@@ -492,11 +510,9 @@ test.describe('Knowledge Base staff UI, JSON API, and note links', () => {
 				await expect(p.locator('a.knowledge-link')).toHaveCount(0);
 				await expect(p.getByText(`Follow [[${titleA}]]`)).toBeVisible();
 
-				if (createdAuthId) {
-					await p.goto(`/authorizations/${createdAuthId}`);
-					await expect(p.locator('a.knowledge-link')).toHaveCount(0);
-					await expect(p.getByText(`Auth note linking [[${titleA}]].`)).toBeVisible();
-				}
+				await p.goto(`/authorizations/${createdAuthId}`);
+				await expect(p.locator('a.knowledge-link')).toHaveCount(0);
+				await expect(p.getByText(`Auth note linking [[${titleA}]].`)).toBeVisible();
 			} finally {
 				await noKbCtx.close();
 			}

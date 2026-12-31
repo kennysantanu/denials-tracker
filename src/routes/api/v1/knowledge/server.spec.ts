@@ -480,5 +480,18 @@ describe('/api/v1/knowledge/suggestions POST', () => {
 			})
 		);
 		expect(badType.status).toBe(415);
+
+		const oversized = await suggest(
+			makeEvent('http://localhost/api/v1/knowledge/suggestions', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ kind: 'title', prefix: 'a'.repeat(9 * 1024) })
+			})
+		);
+		expect(oversized.status).toBe(413);
+		expect(await oversized.json()).toMatchObject({
+			error: { code: 'payload_too_large' }
+		});
+		expect(mocks.suggestKnowledge).toHaveBeenCalledTimes(2);
 	});
 });

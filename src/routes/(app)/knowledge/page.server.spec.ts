@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 	listDeletedKnowledgePages: vi.fn(),
 	listKnowledgeHistory: vi.fn(),
 	getKnowledgeRevision: vi.fn(),
+	requireKnowledgeRecoveryAccess: vi.fn(),
 	createKnowledgePage: vi.fn(),
 	replaceKnowledgePage: vi.fn(),
 	deleteKnowledgePage: vi.fn(),
@@ -33,6 +34,8 @@ vi.mock('$lib/server/knowledge/service', () => ({
 	listDeletedKnowledgePages: (...args: unknown[]) => mocks.listDeletedKnowledgePages(...args),
 	listKnowledgeHistory: (...args: unknown[]) => mocks.listKnowledgeHistory(...args),
 	getKnowledgeRevision: (...args: unknown[]) => mocks.getKnowledgeRevision(...args),
+	requireKnowledgeRecoveryAccess: (...args: unknown[]) =>
+		mocks.requireKnowledgeRecoveryAccess(...args),
 	createKnowledgePage: (...args: unknown[]) => mocks.createKnowledgePage(...args),
 	replaceKnowledgePage: (...args: unknown[]) => mocks.replaceKnowledgePage(...args),
 	deleteKnowledgePage: (...args: unknown[]) => mocks.deleteKnowledgePage(...args),
@@ -54,24 +57,34 @@ function makeEvent(
 		params?: Record<string, string>;
 		formData?: Record<string, string | string[]>;
 		method?: string;
+		request?: Request;
 	} = {}
 ) {
 	const url = new URL(urlStr);
-	const fd = new FormData();
-	for (const [k, v] of Object.entries(options.formData ?? {})) {
-		if (Array.isArray(v)) {
-			for (const entry of v) fd.append(k, entry);
-		} else {
-			fd.set(k, v);
+	let request: Request;
+	if (options.request) {
+		request = options.request;
+	} else if (options.formData) {
+		const params = new URLSearchParams();
+		for (const [k, v] of Object.entries(options.formData)) {
+			if (Array.isArray(v)) {
+				for (const entry of v) params.append(k, entry);
+			} else {
+				params.set(k, v);
+			}
 		}
+		request = new Request(url, {
+			method: options.method ?? 'POST',
+			headers: { 'content-type': 'application/x-www-form-urlencoded' },
+			body: params.toString()
+		});
+	} else {
+		request = new Request(url, { method: options.method ?? 'GET' });
 	}
 	return {
 		url,
 		params: options.params ?? {},
-		request: {
-			method: options.method ?? (options.formData ? 'POST' : 'GET'),
-			formData: async () => fd
-		},
+		request,
 		locals: {
 			getUser: vi
 				.fn()
@@ -113,6 +126,7 @@ const SAMPLE_PAGE = {
 beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.requirePermission.mockResolvedValue({ allowed: true });
+	mocks.requireKnowledgeRecoveryAccess.mockResolvedValue('user-1');
 	mocks.listKnowledgeTags.mockResolvedValue({ tags: [{ tag: 'aetna', page_count: 2 }] });
 	mocks.canManageKnowledge.mockResolvedValue(false);
 	mocks.resolveKnowledgeTitles.mockResolvedValue(Object.create(null));
@@ -270,6 +284,86 @@ describe('/knowledge/new load and actions', () => {
 		);
 		expect(conflict.data.draft.body_markdown).toBe('Duplicate title.');
 	});
+
+	it('checks auth and permission before reading the form body and enforces the KB form size cap', async () => {
+		const readGuard = vi.fn();
+		const makeUnreadRequest = () => {
+			const req = new Request('http://localhost/knowledge/new?/save', {
+				method: 'POST',
+				headers: { 'content-type': 'application/x-www-form-urlencoded' },
+				body: new ReadableStream(
+					{
+						pull() {
+							readGuard();
+							throw new Error('body should not be read');
+						}
+					},
+					{ highWaterMark: 0 }
+				),
+				// @ts-expect-error duplex is required by Node fetch for streaming bodies
+				duplex: 'half'
+			});
+			return req;
+		};
+
+		const unauthPreviewReq = makeUnreadRequest();
+		await expect(
+			newActions.preview(
+				makeEvent('http://localhost/knowledge/new?/preview', {
+					user: null,
+					request: unauthPreviewReq
+				})
+			)
+		).rejects.toMatchObject({ status: 303 });
+		const unauthSaveReq = makeUnreadRequest();
+		await expect(
+			newActions.save(
+				makeEvent('http://localhost/knowledge/new?/save', {
+					user: null,
+					request: unauthSaveReq
+				})
+			)
+		).rejects.toMatchObject({ status: 303 });
+		expect(readGuard).not.toHaveBeenCalled();
+		expect(unauthPreviewReq.bodyUsed).toBe(false);
+		expect(unauthSaveReq.bodyUsed).toBe(false);
+
+		mocks.requirePermission.mockImplementation(async (_event: unknown, key: string) => {
+			if (key === 'knowledge.write') {
+				kitError(403, 'Forbidden: missing permission "knowledge.write"');
+			}
+			return { allowed: true };
+		});
+		const forbiddenSaveReq = makeUnreadRequest();
+		await expect(
+			newActions.save(
+				makeEvent('http://localhost/knowledge/new?/save', {
+					request: forbiddenSaveReq
+				})
+			)
+		).rejects.toMatchObject({ status: 403 });
+		expect(readGuard).not.toHaveBeenCalled();
+		expect(forbiddenSaveReq.bodyUsed).toBe(false);
+		expect(mocks.createKnowledgePage).not.toHaveBeenCalled();
+
+		mocks.requirePermission.mockResolvedValue({ allowed: true });
+		const oversized = (await newActions.save(
+			makeEvent('http://localhost/knowledge/new?/save', {
+				request: new Request('http://localhost/knowledge/new?/save', {
+					method: 'POST',
+					headers: {
+						'content-type': 'application/x-www-form-urlencoded',
+						'content-length': String(2 * 1024 * 1024)
+					},
+					body: 'title=Huge&body_markdown=x'
+				})
+			})
+		)) as any;
+		expect(oversized.status).toBe(413);
+		expect(oversized.data.code).toBe('payload_too_large');
+		expect(oversized.data.draft).toBeUndefined();
+		expect(mocks.createKnowledgePage).not.toHaveBeenCalled();
+	});
 });
 
 describe('/knowledge/[slug] view and edit routes', () => {
@@ -320,6 +414,11 @@ describe('/knowledge/[slug] view and edit routes', () => {
 		expect(viewData.canManage).toBe(true);
 		expect(viewData.renderedHtml).toContain(`id="kb-${SECTION_ID}"`);
 		expect(viewData.renderedHtml).toContain('href="/knowledge/medicare-timely-filing"');
+		expect(viewData.page).not.toHaveProperty('title_key');
+		expect(viewData.page).not.toHaveProperty('created_by');
+		expect(viewData.page).not.toHaveProperty('updated_by');
+		expect(viewData.page).not.toHaveProperty('deleted_by');
+		expect(viewData.page).not.toHaveProperty('body_markdown');
 	});
 
 	it('redirects historical slug on edit GET only, preserves POST load, and surfaces 409 version_conflict with draft', async () => {
@@ -378,6 +477,88 @@ describe('/knowledge/[slug] view and edit routes', () => {
 		expect(stale.data.draft.body_markdown).toBe('Unsaved edits');
 		expect(stale.data.draft.expected_updated_at).toBe(SAMPLE_PAGE.updated_at);
 	});
+
+	it('authorizes edit actions before reading the form body and enforces the KB form size cap', async () => {
+		const readGuard = vi.fn();
+		const makeUnreadRequest = () =>
+			new Request('http://localhost/knowledge/aetna-appeals/edit?/save', {
+				method: 'POST',
+				headers: { 'content-type': 'application/x-www-form-urlencoded' },
+				body: new ReadableStream(
+					{
+						pull() {
+							readGuard();
+							throw new Error('body should not be read');
+						}
+					},
+					{ highWaterMark: 0 }
+				),
+				// @ts-expect-error duplex is required by Node fetch for streaming bodies
+				duplex: 'half'
+			});
+
+		const unauthEditPreviewReq = makeUnreadRequest();
+		await expect(
+			editActions.preview(
+				makeEvent('http://localhost/knowledge/aetna-appeals/edit?/preview', {
+					user: null,
+					params: { slug: 'aetna-appeals' },
+					request: unauthEditPreviewReq
+				})
+			)
+		).rejects.toMatchObject({ status: 303 });
+		const unauthEditSaveReq = makeUnreadRequest();
+		await expect(
+			editActions.save(
+				makeEvent('http://localhost/knowledge/aetna-appeals/edit?/save', {
+					user: null,
+					params: { slug: 'aetna-appeals' },
+					request: unauthEditSaveReq
+				})
+			)
+		).rejects.toMatchObject({ status: 303 });
+		expect(readGuard).not.toHaveBeenCalled();
+		expect(unauthEditPreviewReq.bodyUsed).toBe(false);
+		expect(unauthEditSaveReq.bodyUsed).toBe(false);
+
+		mocks.requirePermission.mockImplementation(async (_event: unknown, key: string) => {
+			if (key === 'knowledge.write') {
+				kitError(403, 'Forbidden: missing permission "knowledge.write"');
+			}
+			return { allowed: true };
+		});
+		const forbiddenEditSaveReq = makeUnreadRequest();
+		await expect(
+			editActions.save(
+				makeEvent('http://localhost/knowledge/aetna-appeals/edit?/save', {
+					params: { slug: 'aetna-appeals' },
+					request: forbiddenEditSaveReq
+				})
+			)
+		).rejects.toMatchObject({ status: 403 });
+		expect(readGuard).not.toHaveBeenCalled();
+		expect(forbiddenEditSaveReq.bodyUsed).toBe(false);
+		expect(mocks.replaceKnowledgePage).not.toHaveBeenCalled();
+
+		mocks.requirePermission.mockResolvedValue({ allowed: true });
+		const oversized = (await editActions.save(
+			makeEvent('http://localhost/knowledge/aetna-appeals/edit?/save', {
+				params: { slug: 'aetna-appeals' },
+				request: new Request('http://localhost/knowledge/aetna-appeals/edit?/save', {
+					method: 'POST',
+					headers: {
+						'content-type': 'application/x-www-form-urlencoded',
+						'content-length': String(2 * 1024 * 1024)
+					},
+					body: 'title=Huge&body_markdown=x'
+				})
+			})
+		)) as any;
+		expect(oversized.status).toBe(413);
+		expect(oversized.data.code).toBe('payload_too_large');
+		expect(oversized.data.draft).toBeUndefined();
+		expect(mocks.replaceKnowledgePage).not.toHaveBeenCalled();
+	});
 });
 
 describe('/knowledge/[slug]/history and /knowledge/history recovery routes', () => {
@@ -417,7 +598,7 @@ describe('/knowledge/[slug]/history and /knowledge/history recovery routes', () 
 			recorded_at: SAMPLE_PAGE.created_at,
 			title: SAMPLE_PAGE.title,
 			slug: SAMPLE_PAGE.slug,
-			body_markdown: 'Snapshot body.',
+			body_markdown: 'Snapshot body.\n\n| Col | Val |\n| --- | --- |\n| A | 1 |',
 			tags: SAMPLE_PAGE.tags,
 			is_deleted: false,
 			section_manifest: [],
@@ -433,6 +614,8 @@ describe('/knowledge/[slug]/history and /knowledge/history recovery routes', () 
 		expect(historyData.revisions).toHaveLength(1);
 		expect(historyData.selectedRevision?.id).toBe(REV_ID);
 		expect(historyData.selectedRevisionHtml).toContain('Snapshot body.');
+		expect(historyData.selectedRevisionHtml).toContain('<table>');
+		expect(historyData.selectedRevisionHtml).toContain('<td>A</td>');
 
 		mocks.listDeletedKnowledgePages.mockResolvedValue({
 			pages: [{ ...SAMPLE_PAGE, deleted_at: '2026-12-30T16:00:00.000000Z' }],
@@ -534,16 +717,79 @@ describe('/knowledge/[slug]/history and /knowledge/history recovery routes', () 
 			location: '/knowledge/aetna-appeals'
 		});
 
-		mocks.deleteKnowledgePage.mockRejectedValueOnce(
+		const readGuard = vi.fn();
+		const makeUnreadRequest = () =>
+			new Request('http://localhost/knowledge/aetna-appeals/history?/delete', {
+				method: 'POST',
+				headers: { 'content-type': 'application/x-www-form-urlencoded' },
+				body: new ReadableStream(
+					{
+						pull() {
+							readGuard();
+							throw new Error('body should not be read');
+						}
+					},
+					{ highWaterMark: 0 }
+				),
+				// @ts-expect-error duplex is required by Node fetch for streaming bodies
+				duplex: 'half'
+			});
+
+		const unauthDeleteReq = makeUnreadRequest();
+		await expect(
+			historyActions.delete(
+				makeEvent('http://localhost/knowledge/aetna-appeals/history?/delete', {
+					user: null,
+					params: { slug: 'aetna-appeals' },
+					request: unauthDeleteReq
+				})
+			)
+		).rejects.toMatchObject({ status: 303 });
+		const unauthRestoreReq = makeUnreadRequest();
+		await expect(
+			historyActions.restore(
+				makeEvent('http://localhost/knowledge/aetna-appeals/history?/restore', {
+					user: null,
+					params: { slug: 'aetna-appeals' },
+					request: unauthRestoreReq
+				})
+			)
+		).rejects.toMatchObject({ status: 303 });
+		expect(readGuard).not.toHaveBeenCalled();
+		expect(unauthDeleteReq.bodyUsed).toBe(false);
+		expect(unauthRestoreReq.bodyUsed).toBe(false);
+
+		mocks.requireKnowledgeRecoveryAccess.mockRejectedValueOnce(
 			new KnowledgeServiceError(403, 'forbidden', 'Denied')
 		);
+		const forbiddenDeleteReq = makeUnreadRequest();
 		await expect(
 			historyActions.delete(
 				makeEvent('http://localhost/knowledge/aetna-appeals/history?/delete', {
 					params: { slug: 'aetna-appeals' },
-					formData: { expected_updated_at: SAMPLE_PAGE.updated_at }
+					request: forbiddenDeleteReq
 				})
 			)
 		).rejects.toMatchObject({ status: 403 });
+		expect(readGuard).not.toHaveBeenCalled();
+		expect(forbiddenDeleteReq.bodyUsed).toBe(false);
+		expect(mocks.deleteKnowledgePage).toHaveBeenCalledTimes(1);
+
+		const oversizedDelete = (await historyActions.delete(
+			makeEvent('http://localhost/knowledge/aetna-appeals/history?/delete', {
+				params: { slug: 'aetna-appeals' },
+				request: new Request('http://localhost/knowledge/aetna-appeals/history?/delete', {
+					method: 'POST',
+					headers: {
+						'content-type': 'application/x-www-form-urlencoded',
+						'content-length': String(64 * 1024)
+					},
+					body: 'expected_updated_at=x'
+				})
+			})
+		)) as any;
+		expect(oversizedDelete.status).toBe(413);
+		expect(oversizedDelete.data.code).toBe('payload_too_large');
+		expect(mocks.deleteKnowledgePage).toHaveBeenCalledTimes(1);
 	});
 });

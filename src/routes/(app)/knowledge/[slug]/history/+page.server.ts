@@ -1,13 +1,15 @@
 import { redirect } from '@sveltejs/kit';
+import { KNOWLEDGE_ACTION_FORM_MAX_BYTES } from '$lib/knowledge/contracts.mjs';
 import {
 	extractKnowledgeLinkTitles,
-	renderNoteMarkdown
+	renderKnowledgeMarkdown
 } from '$lib/renderNoteMarkdown';
 import { KnowledgeServiceError } from '$lib/server/db/knowledge';
 import {
 	deleteKnowledgePage,
 	getKnowledgeRevision,
 	listKnowledgeHistory,
+	requireKnowledgeRecoveryAccess,
 	resolveKnowledgeTitles,
 	restoreKnowledgeRevision
 } from '$lib/server/knowledge/service';
@@ -16,6 +18,7 @@ import {
 	requireStaffUser,
 	rethrowKnowledgeLoadError
 } from '$lib/server/knowledge/forms';
+import { readBoundedFormData } from '$lib/server/knowledge/http';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async (event) => {
@@ -51,7 +54,7 @@ export const load: PageServerLoad = async (event) => {
 				const keys = extractKnowledgeLinkTitles(selectedRevision.body_markdown);
 				const linkMap =
 					keys.length > 0 ? await resolveKnowledgeTitles(reader, keys) : Object.create(null);
-				selectedRevisionHtml = renderNoteMarkdown(selectedRevision.body_markdown, linkMap);
+				selectedRevisionHtml = renderKnowledgeMarkdown(selectedRevision.body_markdown, linkMap);
 			} catch (revErr) {
 				if (revErr instanceof KnowledgeServiceError && (revErr.status === 400 || revErr.status === 404)) {
 					selectedRevisionError = revErr.message;
@@ -78,14 +81,15 @@ export const load: PageServerLoad = async (event) => {
 
 export const actions: Actions = {
 	delete: async (event) => {
-		const formData = await event.request.formData();
-		const expectedUpdatedAt =
-			typeof formData.get('expected_updated_at') === 'string'
-				? (formData.get('expected_updated_at') as string)
-				: '';
-
 		try {
 			await requireStaffUser(event);
+			await requireKnowledgeRecoveryAccess(event);
+			const formData = await readBoundedFormData(event.request, KNOWLEDGE_ACTION_FORM_MAX_BYTES);
+			const expectedUpdatedAt =
+				typeof formData.get('expected_updated_at') === 'string'
+					? (formData.get('expected_updated_at') as string)
+					: '';
+
 			const receipt = await deleteKnowledgePage(
 				{ event, source: 'ui', endpoint: '/knowledge/[slug]/history' },
 				event.params.slug,
@@ -98,22 +102,25 @@ export const actions: Actions = {
 	},
 
 	restore: async (event) => {
-		const formData = await event.request.formData();
-		const revisionId =
-			typeof formData.get('revision_id') === 'string'
-				? (formData.get('revision_id') as string).trim()
-				: '';
-		const expectedUpdatedAt =
-			typeof formData.get('expected_updated_at') === 'string'
-				? (formData.get('expected_updated_at') as string)
-				: '';
-		let pageId =
-			typeof formData.get('page_id') === 'string'
-				? (formData.get('page_id') as string).trim()
-				: '';
+		let revisionId: string | undefined;
 
 		try {
 			await requireStaffUser(event);
+			await requireKnowledgeRecoveryAccess(event);
+			const formData = await readBoundedFormData(event.request, KNOWLEDGE_ACTION_FORM_MAX_BYTES);
+			revisionId =
+				typeof formData.get('revision_id') === 'string'
+					? (formData.get('revision_id') as string).trim()
+					: '';
+			const expectedUpdatedAt =
+				typeof formData.get('expected_updated_at') === 'string'
+					? (formData.get('expected_updated_at') as string)
+					: '';
+			let pageId =
+				typeof formData.get('page_id') === 'string'
+					? (formData.get('page_id') as string).trim()
+					: '';
+
 			if (!pageId) {
 				const history = await listKnowledgeHistory(
 					{ event, source: 'ui', endpoint: '/knowledge/[slug]/history' },
@@ -131,7 +138,10 @@ export const actions: Actions = {
 			);
 			redirect(303, receipt.path);
 		} catch (err) {
-			return knowledgeActionFail(err, { action: 'restore', revision_id: revisionId });
+			return knowledgeActionFail(
+				err,
+				revisionId !== undefined ? { action: 'restore', revision_id: revisionId } : { action: 'restore' }
+			);
 		}
 	}
 };

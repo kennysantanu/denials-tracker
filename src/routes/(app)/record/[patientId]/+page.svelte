@@ -125,9 +125,7 @@
 	let canUpdatePatient = $derived(hasEffectivePermission('patient.update'));
 	let canUploadFile = $derived(hasEffectivePermission('file.upload'));
 	let canDeleteFile = $derived(hasEffectivePermission('file.delete'));
-	let canReadKnowledge = $derived(
-		hasEffectivePermission('knowledge.read') || !('knowledge.read' in data.effectivePermissions)
-	);
+	let canReadKnowledge = $derived(hasEffectivePermission('knowledge.read'));
 	let knowledgeLinks = $derived(data.knowledgeLinks ?? {});
 	let savedOfficeAllyPid = $derived(data.patient.oa_pid?.trim() || null);
 	let officeAllyUrl = $derived(

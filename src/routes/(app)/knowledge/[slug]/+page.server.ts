@@ -28,10 +28,26 @@ export const load: PageServerLoad = async (event) => {
 			canManageKnowledge(reader)
 		]);
 
-		const renderedHtml = renderKnowledgeSections(lookup.page.sections, linkMap);
+		const renderedHtml = renderKnowledgeSections(
+			lookup.page.sections,
+			linkMap,
+			lookup.page.body_markdown
+		);
 
 		return {
-			page: lookup.page,
+			page: {
+				id: lookup.page.id,
+				title: lookup.page.title,
+				slug: lookup.page.slug,
+				path: lookup.page.path,
+				tags: lookup.page.tags,
+				updated_at: lookup.page.updated_at,
+				sections: lookup.page.sections.map((section) => ({
+					id: section.id,
+					ordinal: section.ordinal,
+					heading: section.heading
+				}))
+			},
 			renderedHtml,
 			canManage
 		};

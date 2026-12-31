@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
 	extractKnowledgeLinkTitles,
 	extractKnowledgeLinkTitlesFromMany,
+	extractPlainTextKnowledgeLinkTitles,
+	renderKnowledgeMarkdown,
 	renderKnowledgeSections,
 	renderNoteMarkdown,
+	renderPlainTextWithKnowledgeLinks,
 	type NoteKnowledgeLinkMap
 } from './renderNoteMarkdown';
 
@@ -218,5 +221,130 @@ describe('renderNoteMarkdown', () => {
 
 		const capped = extractKnowledgeLinkTitles('[[One]] [[Two]] [[Three]]', 2);
 		expect(capped).toEqual(['one', 'two']);
+	});
+
+	it('treats NFKC-expanded keys exceeding the 240-character key cap as literal text', () => {
+		// 120 U+FB03 ligatures fit within the 120-char title length, but NFKC expands to 360 chars ('ffi' x 120).
+		const oversizedLigatureTitle = 'ﬃ'.repeat(120);
+		const markdown = `Check [[${oversizedLigatureTitle}]] and [[Aetna Appeals]].`;
+		const linkMap: NoteKnowledgeLinkMap = {
+			'aetna appeals': { slug: 'aetna-appeals' }
+		};
+
+		expect(extractKnowledgeLinkTitles(markdown)).toEqual(['aetna appeals']);
+		const html = renderNoteMarkdown(markdown, linkMap);
+		expect(html).toContain(`[[${oversizedLigatureTitle}]]`);
+		expect(html).toContain('href="/knowledge/aetna-appeals"');
+
+		expect(extractPlainTextKnowledgeLinkTitles(markdown)).toEqual(['aetna appeals']);
+		const plainHtml = renderPlainTextWithKnowledgeLinks(markdown, linkMap);
+		expect(plainHtml).toContain(`[[${oversizedLigatureTitle}]]`);
+		expect(plainHtml).toContain('href="/knowledge/aetna-appeals"');
+	});
+
+	it('preserves existing [[1]](url) and [[1]][ref] Markdown links instead of consuming [[1]] as a KB token', () => {
+		const linkMap: NoteKnowledgeLinkMap = {
+			'1': { slug: 'page-one' }
+		};
+
+		const inlineMd =
+			'Ref [[1]](https://example.com/a_(b) "cite"), [[1]] (note), and standalone [[1]].';
+		expect(extractKnowledgeLinkTitles(inlineMd)).toEqual(['1']);
+		const inlineHtml = renderNoteMarkdown(inlineMd, linkMap);
+		expect(inlineHtml).toContain(
+			'<a href="https://example.com/a_(b)" rel="noopener noreferrer">[1]</a>'
+		);
+		expect(inlineHtml).toContain(
+			'<a href="/knowledge/page-one" rel="noopener noreferrer" class="knowledge-link">1</a> (note)'
+		);
+		expect(inlineHtml).toContain(
+			'standalone <a href="/knowledge/page-one" rel="noopener noreferrer" class="knowledge-link">1</a>.'
+		);
+
+		const onlyMarkdownLink = 'Citation [[1]](https://example.com)';
+		expect(extractKnowledgeLinkTitles(onlyMarkdownLink)).toEqual([]);
+
+		const refMd = 'Citation [[1]][ref]\n\n[ref]: https://portal.example/docs';
+		expect(extractKnowledgeLinkTitles(refMd)).toEqual([]);
+		const refHtml = renderNoteMarkdown(refMd, linkMap);
+		expect(refHtml).toContain(
+			'<a href="https://portal.example/docs" rel="noopener noreferrer">[1]</a>'
+		);
+		expect(refHtml).not.toContain('/knowledge/page-one');
+	});
+
+	it('resolves reference-style links across headings in renderKnowledgeSections and allows tables in renderKnowledgeMarkdown', () => {
+		const sec1 = '11111111-1111-4111-8111-111111111111';
+		const sec2 = '22222222-2222-4222-8222-222222222222';
+		const sections = [
+			{
+				id: sec1,
+				ordinal: 0,
+				heading: 'Overview',
+				content_markdown: '## Overview\n\nOpen [Portal][p] and [[1]][p].'
+			},
+			{
+				id: sec2,
+				ordinal: 1,
+				heading: 'References',
+				content_markdown: '## References\n\n[p]: https://portal.example/login'
+			}
+		];
+
+		const html = renderKnowledgeSections(sections, { '1': { slug: 'page-one' } });
+		expect(html).toContain(
+			'<a href="https://portal.example/login" rel="noopener noreferrer">Portal</a>'
+		);
+		expect(html).toContain(
+			'<a href="https://portal.example/login" rel="noopener noreferrer">[1]</a>'
+		);
+		expect(html).not.toContain('/knowledge/page-one');
+
+		const tableHtml = renderKnowledgeMarkdown(
+			'| Payer | Days |\n| --- | --- |\n| Aetna | 180 |\n\nSee [[Aetna Appeals]].',
+			{ 'aetna appeals': { slug: 'aetna-appeals' } }
+		);
+		expect(tableHtml).toContain('<table>');
+		expect(tableHtml).toContain('<td>Aetna</td>');
+		expect(tableHtml).toContain('href="/knowledge/aetna-appeals"');
+	});
+
+	it('renders plain text with whitespace/escapes preserved and links only resolved [[Title]] tokens', () => {
+		const text = [
+			'Status: <pending>',
+			'',
+			'',
+			'    #1 *keep* _literal_ `[[Prior Authorization]]`',
+			'See [[Prior Authorization]] and [[Missing Page]] and [[<script>alert(1)</script>]].'
+		].join('\n');
+
+		const keys = extractPlainTextKnowledgeLinkTitles(text);
+		expect(keys).toEqual([
+			'prior authorization',
+			'missing page',
+			'<script>alert(1)</script>'
+		]);
+
+		const html = renderPlainTextWithKnowledgeLinks(text, {
+			'prior authorization': { slug: 'prior-authorization' },
+			'<script>alert(1)</script>': { slug: 'safe-slug' },
+			'bad slug': { slug: 'javascript:alert(1)' }
+		});
+
+		expect(html).toContain('Status: &lt;pending&gt;\n\n\n    #1 *keep* _literal_ `');
+		expect(html).toContain(
+			'<a href="/knowledge/prior-authorization" rel="noopener noreferrer" class="knowledge-link">Prior Authorization</a>'
+		);
+		expect(html).toContain('[[Missing Page]]');
+		expect(html).toContain(
+			'<a href="/knowledge/safe-slug" rel="noopener noreferrer" class="knowledge-link">&lt;script&gt;alert(1)&lt;/script&gt;</a>'
+		);
+		expect(html).not.toContain('<p>');
+		expect(html).not.toContain('<h1>');
+		expect(html).not.toContain('<em>');
+		expect(html).not.toContain('<script');
+
+		const noLinksHtml = renderPlainTextWithKnowledgeLinks('Keep <pending> & [[Prior Authorization]]');
+		expect(noLinksHtml).toBe('Keep &lt;pending&gt; &amp; [[Prior Authorization]]');
 	});
 });

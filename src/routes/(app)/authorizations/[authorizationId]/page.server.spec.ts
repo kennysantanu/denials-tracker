@@ -250,7 +250,7 @@ describe('/authorizations/[authorizationId] load', () => {
 					end_date: '2027-02-28',
 					renew_on: '2027-02-10',
 					request_method: 'Online',
-					notes: 'Follow [[Prior Authorization]] and [[Missing Page]].',
+					notes: '    Indented [[Prior Authorization]]\n\nFollow [[Missing Page]].',
 					is_closed: false,
 					renewal_requested_at: null,
 					renewal_received_at: null,

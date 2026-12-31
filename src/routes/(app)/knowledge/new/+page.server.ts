@@ -1,4 +1,5 @@
 import { redirect, type RequestEvent } from '@sveltejs/kit';
+import { KNOWLEDGE_FORM_MAX_BYTES } from '$lib/knowledge/contracts.mjs';
 import { requirePermission } from '$lib/server/authz';
 import { createKnowledgePage } from '$lib/server/knowledge/service';
 import {
@@ -6,8 +7,10 @@ import {
 	knowledgeActionFail,
 	readDraftFromFormData,
 	requireStaffUser,
-	rethrowKnowledgeLoadError
+	rethrowKnowledgeLoadError,
+	type KnowledgeEditorDraft
 } from '$lib/server/knowledge/forms';
+import { readBoundedFormData } from '$lib/server/knowledge/http';
 import type { Actions, PageServerLoad } from './$types';
 
 async function requireCreateAccess(event: RequestEvent) {
@@ -27,15 +30,18 @@ export const load: PageServerLoad = async (event) => {
 
 export const actions: Actions = {
 	preview: async (event) => {
-		const formData = await event.request.formData();
-		const { draft, parsedTags } = readDraftFromFormData(formData, false);
+		let draft: KnowledgeEditorDraft | undefined;
 
 		try {
 			await requireCreateAccess(event);
+			const formData = await readBoundedFormData(event.request, KNOWLEDGE_FORM_MAX_BYTES);
+			const parsed = readDraftFromFormData(formData, false);
+			draft = parsed.draft;
+
 			const preview = await buildKnowledgePreview(event, {
 				title: draft.title,
 				body_markdown: draft.body_markdown,
-				tags: parsedTags
+				tags: parsed.parsedTags
 			});
 
 			return {
@@ -43,27 +49,30 @@ export const actions: Actions = {
 				draft
 			};
 		} catch (err) {
-			return knowledgeActionFail(err, { draft });
+			return knowledgeActionFail(err, draft ? { draft } : undefined);
 		}
 	},
 
 	save: async (event) => {
-		const formData = await event.request.formData();
-		const { draft, parsedTags } = readDraftFromFormData(formData, false);
+		let draft: KnowledgeEditorDraft | undefined;
 
 		try {
-			await requireStaffUser(event);
+			await requireCreateAccess(event);
+			const formData = await readBoundedFormData(event.request, KNOWLEDGE_FORM_MAX_BYTES);
+			const parsed = readDraftFromFormData(formData, false);
+			draft = parsed.draft;
+
 			const receipt = await createKnowledgePage(
 				{ event, source: 'ui', endpoint: '/knowledge/new' },
 				{
 					title: draft.title,
 					body_markdown: draft.body_markdown,
-					tags: parsedTags
+					tags: parsed.parsedTags
 				}
 			);
 			redirect(303, receipt.path);
 		} catch (err) {
-			return knowledgeActionFail(err, { draft });
+			return knowledgeActionFail(err, draft ? { draft } : undefined);
 		}
 	}
 };

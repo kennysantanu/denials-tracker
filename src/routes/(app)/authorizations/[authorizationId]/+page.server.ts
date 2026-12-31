@@ -20,7 +20,7 @@ import { getAuthorization, mapAuthorizationRpcError } from '$lib/server/db/autho
 import { getFacilities } from '$lib/server/db/facilities';
 import { getInsurances } from '$lib/server/db/insurances';
 import {
-	extractKnowledgeLinkTitles,
+	extractPlainTextKnowledgeLinkTitles,
 	type NoteKnowledgeLinkMap
 } from '$lib/renderNoteMarkdown';
 import { resolveKnowledgeTitles } from '$lib/server/knowledge/service';
@@ -105,7 +105,7 @@ export const load: PageServerLoad = async (event) => {
 
 	// Resolve Knowledge Base [[Title]] links in authorization notes after authorization read succeeds.
 	let knowledgeLinks: NoteKnowledgeLinkMap = {};
-	const linkKeys = extractKnowledgeLinkTitles(authorization.notes ?? '');
+	const linkKeys = extractPlainTextKnowledgeLinkTitles(authorization.notes ?? '');
 	if (linkKeys.length > 0) {
 		const kbAuth = await authorize(event, 'knowledge.read');
 		if (kbAuth.allowed) {

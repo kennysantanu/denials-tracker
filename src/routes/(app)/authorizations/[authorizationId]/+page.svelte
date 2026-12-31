@@ -24,7 +24,7 @@
 	} from '$lib/components/authorization/ReceiveRenewalForm.svelte';
 	import { toastError, toastSuccess } from '$lib/toast';
 	import { formatDate } from '$lib/utils';
-	import { renderNoteMarkdown } from '$lib/renderNoteMarkdown';
+	import { renderPlainTextWithKnowledgeLinks } from '$lib/renderNoteMarkdown';
 	import { knowledgeLinkAutocomplete } from '$lib/components/ui/knowledgeLinkAutocomplete';
 
 	type CorrectionErrors = {
@@ -46,12 +46,11 @@
 	let canManageFacs = $derived(canManageFacilities(effectivePermissions));
 	let canReadKnowledge = $derived(
 		effectivePermissions['knowledge.read'] === true ||
-			effectivePermissions['break_glass.admin'] === true ||
-			!('knowledge.read' in effectivePermissions)
+			effectivePermissions['break_glass.admin'] === true
 	);
 	let renderedAuthorizationNotes = $derived(
 		data.authorization.notes
-			? renderNoteMarkdown(data.authorization.notes, data.knowledgeLinks ?? {})
+			? renderPlainTextWithKnowledgeLinks(data.authorization.notes, data.knowledgeLinks)
 			: ''
 	);
 
@@ -694,10 +693,9 @@
 				>
 					{#if data.authorization.notes}
 						<div
-							class="prose prose-sm max-w-none break-words text-surface-800 [&>:first-child]:mt-0 [&>:last-child]:mb-0"
-						>
-							{@html renderedAuthorizationNotes}
-						</div>
+							data-testid="authorization-notes"
+							class="whitespace-pre-wrap break-words [&_a.knowledge-link]:font-medium [&_a.knowledge-link]:text-primary-700 [&_a.knowledge-link]:underline [&_a.knowledge-link]:hover:text-primary-800"
+						>{@html renderedAuthorizationNotes}</div>
 					{:else}
 						No notes recorded.
 					{/if}

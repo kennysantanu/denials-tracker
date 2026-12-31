@@ -35,8 +35,7 @@
 
 	let canUseKnowledgeLinks = $derived(
 		effectivePermissions['knowledge.read'] === true ||
-			effectivePermissions['break_glass.admin'] === true ||
-			!('knowledge.read' in effectivePermissions)
+			effectivePermissions['break_glass.admin'] === true
 	);
 
 	function escapeHtml(str: string): string {

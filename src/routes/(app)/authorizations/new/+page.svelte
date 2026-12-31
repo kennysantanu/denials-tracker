@@ -15,8 +15,7 @@
 	let canManageFacs = $derived(canManageFacilities(effectivePermissions));
 	let canReadKnowledge = $derived(
 		effectivePermissions['knowledge.read'] === true ||
-			effectivePermissions['break_glass.admin'] === true ||
-			!('knowledge.read' in effectivePermissions)
+			effectivePermissions['break_glass.admin'] === true
 	);
 
 	let serverErrors = $derived(

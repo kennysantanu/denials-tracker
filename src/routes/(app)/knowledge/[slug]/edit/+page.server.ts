@@ -1,4 +1,5 @@
 import { redirect, type RequestEvent } from '@sveltejs/kit';
+import { KNOWLEDGE_FORM_MAX_BYTES } from '$lib/knowledge/contracts.mjs';
 import { requirePermission } from '$lib/server/authz';
 import { getKnowledgePage, replaceKnowledgePage } from '$lib/server/knowledge/service';
 import {
@@ -6,8 +7,10 @@ import {
 	knowledgeActionFail,
 	readDraftFromFormData,
 	requireStaffUser,
-	rethrowKnowledgeLoadError
+	rethrowKnowledgeLoadError,
+	type KnowledgeEditorDraft
 } from '$lib/server/knowledge/forms';
+import { readBoundedFormData } from '$lib/server/knowledge/http';
 import type { Actions, PageServerLoad } from './$types';
 
 async function requireEditAccess(event: RequestEvent) {
@@ -27,7 +30,15 @@ export const load: PageServerLoad = async (event) => {
 			redirect(302, `${lookup.page.path}/edit`);
 		}
 		return {
-			page: lookup.page
+			page: {
+				id: lookup.page.id,
+				title: lookup.page.title,
+				slug: lookup.page.slug,
+				path: lookup.page.path,
+				body_markdown: lookup.page.body_markdown,
+				tags: lookup.page.tags,
+				updated_at: lookup.page.updated_at
+			}
 		};
 	} catch (err) {
 		rethrowKnowledgeLoadError(err, event.url);
@@ -36,15 +47,18 @@ export const load: PageServerLoad = async (event) => {
 
 export const actions: Actions = {
 	preview: async (event) => {
-		const formData = await event.request.formData();
-		const { draft, parsedTags } = readDraftFromFormData(formData, true);
+		let draft: KnowledgeEditorDraft | undefined;
 
 		try {
 			await requireEditAccess(event);
+			const formData = await readBoundedFormData(event.request, KNOWLEDGE_FORM_MAX_BYTES);
+			const parsed = readDraftFromFormData(formData, true);
+			draft = parsed.draft;
+
 			const preview = await buildKnowledgePreview(event, {
 				title: draft.title,
 				body_markdown: draft.body_markdown,
-				tags: parsedTags
+				tags: parsed.parsedTags
 			});
 
 			return {
@@ -52,29 +66,32 @@ export const actions: Actions = {
 				draft
 			};
 		} catch (err) {
-			return knowledgeActionFail(err, { draft });
+			return knowledgeActionFail(err, draft ? { draft } : undefined);
 		}
 	},
 
 	save: async (event) => {
-		const formData = await event.request.formData();
-		const { draft, parsedTags, expectedUpdatedAt } = readDraftFromFormData(formData, true);
+		let draft: KnowledgeEditorDraft | undefined;
 
 		try {
-			await requireStaffUser(event);
+			await requireEditAccess(event);
+			const formData = await readBoundedFormData(event.request, KNOWLEDGE_FORM_MAX_BYTES);
+			const parsed = readDraftFromFormData(formData, true);
+			draft = parsed.draft;
+
 			const receipt = await replaceKnowledgePage(
 				{ event, source: 'ui', endpoint: '/knowledge/[slug]/edit' },
 				event.params.slug,
 				{
 					title: draft.title,
 					body_markdown: draft.body_markdown,
-					tags: parsedTags,
-					expected_updated_at: expectedUpdatedAt
+					tags: parsed.parsedTags,
+					expected_updated_at: parsed.expectedUpdatedAt
 				}
 			);
 			redirect(303, receipt.path);
 		} catch (err) {
-			return knowledgeActionFail(err, { draft });
+			return knowledgeActionFail(err, draft ? { draft } : undefined);
 		}
 	}
 };
