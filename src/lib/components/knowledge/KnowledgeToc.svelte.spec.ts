@@ -80,12 +80,39 @@ describe('KnowledgeToc.svelte', () => {
 		setup();
 		const disclosure = page.getByTestId('kb-toc-mobile');
 		await expect.element(page.getByTestId('kb-toc')).not.toBeVisible();
+		const details = disclosure.element() as HTMLDetailsElement;
+		const summary = details.querySelector('summary')!;
+		expect(summary.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+		expect(details.open).toBe(false);
+
 		await disclosure.getByText('On this page').click();
-		await expect
-			.element(disclosure.getByRole('link', { name: 'Section two' }))
-			.toHaveAttribute('href', `#kb-${sections[1].id}`);
-		await expect
-			.element(disclosure.getByRole('button', { name: 'Copy link to Section two' }))
-			.toBeVisible();
+		expect(details.open).toBe(true);
+		const link = disclosure.getByRole('link', { name: 'Section two' });
+		await expect.element(link).toHaveAttribute('href', `#kb-${sections[1].id}`);
+		const copy = disclosure.getByRole('button', { name: 'Copy link to Section two' });
+		await expect.element(copy).toBeVisible();
+		expect(getComputedStyle(copy.element()).opacity).toBe('1');
+		expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
+
+		await link.click();
+		await expect.element(link).toHaveAttribute('aria-current', 'location');
+	});
+
+	it('reveals desktop copy controls on hover and keyboard focus', async () => {
+		setup();
+		const rail = page.getByTestId('kb-toc');
+		const copy = rail.getByRole('button', { name: 'Copy link to Section two' });
+		await expect.element(copy).toBeInTheDocument();
+		const opacity = () => getComputedStyle(copy.element()).opacity;
+
+		await rail.getByRole('heading', { name: 'On this page' }).hover();
+		await expect.poll(opacity).toBe('0');
+		await rail.getByRole('link', { name: 'Section two' }).hover();
+		await expect.poll(opacity).toBe('1');
+		await rail.getByRole('heading', { name: 'On this page' }).hover();
+		await expect.poll(opacity).toBe('0');
+
+		(copy.element() as HTMLButtonElement).focus();
+		await expect.poll(opacity).toBe('1');
 	});
 });

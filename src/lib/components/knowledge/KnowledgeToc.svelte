@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import KnowledgeCopyLink from './KnowledgeCopyLink.svelte';
 
 	interface Props {
@@ -91,39 +92,60 @@
 	}
 </script>
 
-{#snippet links()}
-	<ul>
+{#snippet links(touch: boolean)}
+	<ul class="border-l border-surface-200">
 		{#each sections as section (section.id)}
-			<li class="flex items-start gap-1">
+			{@const active = activeId === section.id}
+			<!-- The accent bar covers the guide line drawn by the list. -->
+			<li
+				class={[
+					'group/row relative flex items-start rounded-r-base transition-colors motion-reduce:transition-none',
+					active
+						? 'preset-tonal-primary before:absolute before:inset-y-0 before:-left-px before:w-0.5 before:bg-primary-500'
+						: 'hover:bg-surface-100/50'
+				]}
+			>
 				<a
 					href="#kb-{section.id}"
-					aria-current={activeId === section.id ? 'location' : undefined}
+					aria-current={active ? 'location' : undefined}
 					onclick={() => follow(section.id)}
-					class="min-w-0 flex-1 rounded-base px-3 py-1.5 text-sm break-words {activeId ===
-					section.id
-						? 'preset-tonal-primary font-semibold text-primary-700'
-						: 'text-surface-700 hover:bg-surface-100'}"
+					class={[
+						'min-w-0 flex-1 rounded-r-base pl-4 text-sm break-words focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-500',
+						touch ? 'py-3' : 'py-1.5',
+						active ? 'text-primary-700' : 'text-surface-700 hover:text-surface-900'
+					]}
 				>
 					{section.heading}
 				</a>
+				<!-- With a mouse, the rail shows this only for the row in use. Touch always shows it. -->
 				<KnowledgeCopyLink
 					path="{path}#kb-{section.id}"
 					label="Copy link to {section.heading}"
 					iconOnly
-					class="mt-0.5 shrink-0 rounded-base p-1.5 text-surface-500 hover:bg-surface-100 hover:text-primary-700"
+					class="shrink-0 rounded-base hover:text-primary-700 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-500 {active
+						? 'text-surface-600'
+						: 'text-surface-400'} {touch
+						? 'p-3.5'
+						: 'p-2 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 motion-reduce:transition-none pointer-fine:opacity-0 any-pointer-coarse:opacity-100'}"
 				/>
 			</li>
 		{/each}
 	</ul>
 {/snippet}
 
-<div bind:this={root}>
-	<details class="card border border-surface-200 bg-white lg:hidden" data-testid="kb-toc-mobile">
-		<summary class="cursor-pointer px-4 py-2.5 text-sm font-medium text-surface-800">
-			On this page
+<div bind:this={root} class="min-w-0">
+	<details class="group/toc border-y border-surface-200 lg:hidden" data-testid="kb-toc-mobile">
+		<summary
+			class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 text-xs font-semibold tracking-wide text-surface-600 uppercase hover:text-surface-900 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-500 [&::-webkit-details-marker]:hidden"
+		>
+			<span>On this page</span>
+			<ChevronDown
+				class="mr-3.5 h-4 w-4 shrink-0 transition-transform group-open/toc:rotate-180 motion-reduce:transition-none"
+				aria-hidden="true"
+			/>
 		</summary>
-		<nav aria-label="On this page" class="border-t border-surface-200 p-2">
-			{@render links()}
+		<nav aria-label="On this page" class="pt-1 pb-4 pl-1">
+			{@render links(true)}
 		</nav>
 	</details>
 
@@ -134,10 +156,10 @@
 	>
 		<h2
 			id="kb-toc-heading"
-			class="mb-1 px-3 text-xs font-semibold tracking-wide text-surface-500 uppercase"
+			class="mb-2 text-xs font-semibold tracking-wide text-surface-600 uppercase"
 		>
 			On this page
 		</h2>
-		{@render links()}
+		{@render links(false)}
 	</nav>
 </div>
