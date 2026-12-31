@@ -642,6 +642,222 @@ export type Database = {
 				};
 				Relationships: [];
 			};
+			knowledge_aliases: {
+				Row: {
+					created_at: string;
+					is_current: boolean;
+					key: string;
+					kind: string;
+					page_id: string;
+				};
+				Insert: {
+					created_at?: string;
+					is_current?: boolean;
+					key: string;
+					kind: string;
+					page_id: string;
+				};
+				Update: {
+					created_at?: string;
+					is_current?: boolean;
+					key?: string;
+					kind?: string;
+					page_id?: string;
+				};
+				Relationships: [
+					{
+						foreignKeyName: 'knowledge_aliases_page_id_fkey';
+						columns: ['page_id'];
+						referencedRelation: 'knowledge_pages';
+						referencedColumns: ['id'];
+					}
+				];
+			};
+			knowledge_import_sources: {
+				Row: {
+					imported_at: string;
+					page_id: string;
+					source_key: string;
+					source_sha256: string;
+					source_updated_on: string | null;
+				};
+				Insert: {
+					imported_at?: string;
+					page_id: string;
+					source_key: string;
+					source_sha256: string;
+					source_updated_on?: string | null;
+				};
+				Update: {
+					imported_at?: string;
+					page_id?: string;
+					source_key?: string;
+					source_sha256?: string;
+					source_updated_on?: string | null;
+				};
+				Relationships: [
+					{
+						foreignKeyName: 'knowledge_import_sources_page_id_fkey';
+						columns: ['page_id'];
+						referencedRelation: 'knowledge_pages';
+						referencedColumns: ['id'];
+					}
+				];
+			};
+			knowledge_pages: {
+				Row: {
+					body_markdown: string;
+					created_at: string;
+					created_by: string;
+					deleted_at: string | null;
+					deleted_by: string | null;
+					id: string;
+					slug: string;
+					tags: string[];
+					title: string;
+					title_key: string;
+					updated_at: string;
+					updated_by: string;
+				};
+				Insert: {
+					body_markdown: string;
+					created_at?: string;
+					created_by: string;
+					deleted_at?: string | null;
+					deleted_by?: string | null;
+					id?: string;
+					slug: string;
+					tags?: string[];
+					title: string;
+					title_key: string;
+					updated_at?: string;
+					updated_by: string;
+				};
+				Update: {
+					body_markdown?: string;
+					created_at?: string;
+					created_by?: string;
+					deleted_at?: string | null;
+					deleted_by?: string | null;
+					id?: string;
+					slug?: string;
+					tags?: string[];
+					title?: string;
+					title_key?: string;
+					updated_at?: string;
+					updated_by?: string;
+				};
+				Relationships: [];
+			};
+			knowledge_revisions: {
+				Row: {
+					actor_ref: string;
+					body_markdown: string;
+					id: string;
+					is_deleted: boolean;
+					operation: string;
+					operation_id: string;
+					page_id: string;
+					recorded_at: string;
+					request_id: string;
+					restored_from_revision_id: string | null;
+					revision_no: number;
+					section_manifest: Json;
+					slug: string;
+					source: string;
+					tags: string[];
+					title: string;
+				};
+				Insert: {
+					actor_ref: string;
+					body_markdown: string;
+					id?: string;
+					is_deleted: boolean;
+					operation: string;
+					operation_id: string;
+					page_id: string;
+					recorded_at: string;
+					request_id: string;
+					restored_from_revision_id?: string | null;
+					revision_no: number;
+					section_manifest: Json;
+					slug: string;
+					source: string;
+					tags?: string[];
+					title: string;
+				};
+				Update: {
+					actor_ref?: string;
+					body_markdown?: string;
+					id?: string;
+					is_deleted?: boolean;
+					operation?: string;
+					operation_id?: string;
+					page_id?: string;
+					recorded_at?: string;
+					request_id?: string;
+					restored_from_revision_id?: string | null;
+					revision_no?: number;
+					section_manifest?: Json;
+					slug?: string;
+					source?: string;
+					tags?: string[];
+					title?: string;
+				};
+				Relationships: [
+					{
+						foreignKeyName: 'knowledge_revisions_page_id_fkey';
+						columns: ['page_id'];
+						referencedRelation: 'knowledge_pages';
+						referencedColumns: ['id'];
+					}
+				];
+			};
+			knowledge_sections: {
+				Row: {
+					body_search_text: string;
+					content_markdown: string;
+					heading: string | null;
+					heading_search_text: string;
+					id: string;
+					ordinal: number;
+					page_id: string;
+					search_english: unknown;
+					search_simple: unknown;
+					tag_search_text: string;
+					title_search_text: string;
+				};
+				Insert: {
+					body_search_text: string;
+					content_markdown: string;
+					heading?: string | null;
+					heading_search_text: string;
+					id?: string;
+					ordinal: number;
+					page_id: string;
+					tag_search_text: string;
+					title_search_text: string;
+				};
+				Update: {
+					body_search_text?: string;
+					content_markdown?: string;
+					heading?: string | null;
+					heading_search_text?: string;
+					id?: string;
+					ordinal?: number;
+					page_id?: string;
+					tag_search_text?: string;
+					title_search_text?: string;
+				};
+				Relationships: [
+					{
+						foreignKeyName: 'knowledge_sections_page_id_fkey';
+						columns: ['page_id'];
+						referencedRelation: 'knowledge_pages';
+						referencedColumns: ['id'];
+					}
+				];
+			};
 			labels: {
 				Row: {
 					bg_color: string;
@@ -1270,6 +1486,22 @@ export type Database = {
 				};
 				Returns: number;
 			};
+			create_knowledge_page: {
+				Args: {
+					p_actor_id: string;
+					p_source: string;
+					p_operation_id: string;
+					p_request_id: string;
+					p_title: string;
+					p_title_key: string;
+					p_slug_base: string;
+					p_body_markdown: string;
+					p_tags: string[];
+					p_sections: Json;
+					p_ip_address?: string | null;
+				};
+				Returns: Json;
+			};
 			current_user_has_permission: {
 				Args: { perm_key: string };
 				Returns: boolean;
@@ -1283,12 +1515,49 @@ export type Database = {
 				};
 				Returns: number;
 			};
+			delete_knowledge_page: {
+				Args: {
+					p_actor_id: string;
+					p_source: string;
+					p_operation_id: string;
+					p_request_id: string;
+					p_slug: string;
+					p_expected_updated_at: string;
+					p_ip_address?: string | null;
+				};
+				Returns: Json;
+			};
 			get_authorization_detail: {
 				Args: {
 					p_id: number;
 					p_today: string;
 				};
 				Returns: Json | null;
+			};
+			get_knowledge_page_by_slug: {
+				Args: {
+					p_slug: string;
+					p_include_deleted?: boolean;
+				};
+				Returns: Json | null;
+			};
+			import_knowledge_page: {
+				Args: {
+					p_actor_id: string;
+					p_operation_id: string;
+					p_request_id: string;
+					p_source_key: string;
+					p_source_sha256: string;
+					p_source_updated_on: string | null;
+					p_page_id: string;
+					p_title: string;
+					p_title_key: string;
+					p_slug: string;
+					p_body_markdown: string;
+					p_tags: string[];
+					p_sections: Json;
+				};
+				Returns: Json;
 			};
 			list_authorization_renewals: {
 				Args: {
@@ -1304,6 +1573,15 @@ export type Database = {
 					p_no_date_offset?: number;
 				};
 				Returns: Json;
+			};
+			list_knowledge_tags: {
+				Args: {
+					p_limit?: number;
+				};
+				Returns: {
+					tag: string;
+					page_count: number;
+				}[];
 			};
 			print_authorization_renewals: {
 				Args: {
@@ -1341,6 +1619,24 @@ export type Database = {
 				Args: { p_denial_id: number; p_label_ids?: number[] };
 				Returns: undefined;
 			};
+			replace_knowledge_page: {
+				Args: {
+					p_actor_id: string;
+					p_source: string;
+					p_operation_id: string;
+					p_request_id: string;
+					p_slug: string;
+					p_expected_updated_at: string;
+					p_title: string;
+					p_title_key: string;
+					p_slug_base: string;
+					p_body_markdown: string;
+					p_tags: string[];
+					p_sections: Json;
+					p_ip_address?: string | null;
+				};
+				Returns: Json;
+			};
 			replace_role_permissions: {
 				Args: {
 					p_role_id: number;
@@ -1368,6 +1664,36 @@ export type Database = {
 				};
 				Returns: number;
 			};
+			resolve_knowledge_titles: {
+				Args: {
+					p_title_keys: string[];
+				};
+				Returns: {
+					title_key: string;
+					page_id: string;
+					title: string;
+					slug: string;
+				}[];
+			};
+			restore_knowledge_revision: {
+				Args: {
+					p_actor_id: string;
+					p_source: string;
+					p_operation_id: string;
+					p_request_id: string;
+					p_page_id: string;
+					p_revision_id: string;
+					p_expected_updated_at: string;
+					p_title_key: string;
+					p_snapshot_title: string;
+					p_snapshot_slug: string;
+					p_snapshot_body_markdown: string;
+					p_snapshot_tags: string[];
+					p_sections: Json;
+					p_ip_address?: string | null;
+				};
+				Returns: Json;
+			};
 			search_authorizations: {
 				Args: {
 					p_sort?: string | null;
@@ -1387,6 +1713,33 @@ export type Database = {
 				};
 				Returns: Json;
 			};
+			search_knowledge_sections: {
+				Args: {
+					p_normalized_query: string;
+					p_terms: string[];
+					p_code_phrases?: string[];
+					p_tag?: string | null;
+					p_limit?: number;
+				};
+				Returns: {
+					section_id: string;
+					page_id: string;
+					ordinal: number;
+					title: string;
+					title_key: string;
+					slug: string;
+					heading: string | null;
+					content_markdown: string;
+					tags: string[];
+					updated_at: string;
+					exact_title_match: boolean;
+					exact_heading_match: boolean;
+					code_phrase_match: boolean;
+					matched_term_count: number;
+					exact_term_count: number;
+					rank_score: number;
+				}[];
+			};
 			set_authorization_closed: {
 				Args: {
 					p_id: number;
@@ -1396,6 +1749,33 @@ export type Database = {
 					p_user_agent?: string | null;
 				};
 				Returns: number;
+			};
+			suggest_knowledge_tags: {
+				Args: {
+					p_prefix?: string;
+					p_limit?: number;
+				};
+				Returns: {
+					tag: string;
+					page_count: number;
+				}[];
+			};
+			suggest_knowledge_titles: {
+				Args: {
+					p_prefix?: string;
+					p_limit?: number;
+				};
+				Returns: {
+					page_id: string;
+					title: string;
+					slug: string;
+				}[];
+			};
+			verify_knowledge_import_actor: {
+				Args: {
+					p_actor_id: string;
+				};
+				Returns: boolean;
 			};
 			undo_authorization_request: {
 				Args: {
