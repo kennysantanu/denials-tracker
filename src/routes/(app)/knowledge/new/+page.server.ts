@@ -1,5 +1,6 @@
 import { redirect, type RequestEvent } from '@sveltejs/kit';
-import { KNOWLEDGE_FORM_MAX_BYTES } from '$lib/knowledge/contracts.mjs';
+import { lintKnowledgeContent } from '$lib/knowledge/content.mjs';
+import { KNOWLEDGE_FORM_MAX_BYTES, knowledgeTitleSchema } from '$lib/knowledge/contracts.mjs';
 import { requirePermission } from '$lib/server/authz';
 import { createKnowledgePage } from '$lib/server/knowledge/service';
 import {
@@ -19,10 +20,28 @@ async function requireCreateAccess(event: RequestEvent) {
 	await requirePermission(event, 'knowledge.write', { resourceType: 'knowledge_page' });
 }
 
+/** Accepts a suggested title from a missing-page link, or drops it with a safe notice. */
+function readTitlePrefill(url: URL): { prefillTitle: string | null; prefillError: string | null } {
+	const raw = url.searchParams.get('title');
+	if (raw === null || raw.trim() === '') return { prefillTitle: null, prefillError: null };
+
+	const parsed = knowledgeTitleSchema.safeParse(raw);
+	if (
+		!parsed.success ||
+		!lintKnowledgeContent({ title: parsed.data, body_markdown: '', tags: [] }).ok
+	) {
+		return {
+			prefillTitle: null,
+			prefillError: 'The suggested title cannot be used. Enter a title for this page.'
+		};
+	}
+	return { prefillTitle: parsed.data, prefillError: null };
+}
+
 export const load: PageServerLoad = async (event) => {
 	try {
 		await requireCreateAccess(event);
-		return {};
+		return readTitlePrefill(event.url);
 	} catch (err) {
 		rethrowKnowledgeLoadError(err, event.url);
 	}

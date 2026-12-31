@@ -14,7 +14,13 @@ export const load: PageServerLoad = async (event) => {
 		);
 
 		return {
-			pages: list.pages,
+			pages: list.pages.map((page) => ({
+				id: page.id,
+				title: page.title,
+				path: page.path,
+				tags: page.tags,
+				deleted_at: page.deleted_at ?? null
+			})),
 			next_cursor: list.next_cursor,
 			cursor
 		};

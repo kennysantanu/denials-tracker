@@ -13,6 +13,7 @@ import {
 	hasDisallowedTitleCharacters,
 	knowledgePagePath,
 	knowledgeSlugSchema,
+	knowledgeTitleSchema,
 	knowledgeUuidSchema,
 	normalizeKnowledgeTitleKey,
 	normalizeLineEndings
@@ -32,6 +33,29 @@ export interface KnowledgeRenderSection {
 	heading: string | null;
 	content_markdown: string;
 }
+
+export interface KnowledgeSectionRenderOptions {
+	/**
+	 * Offers a create link for unresolved `[[Page Title]]` tokens. Pass only for a
+	 * reader allowed to create pages, with the exact keys a successful resolver
+	 * lookup covered; keys outside the set stay literal.
+	 */
+	createLinks?: { checkedKeys: ReadonlySet<string> };
+}
+
+/**
+ * Render-local record of generated create links. A generated anchor carries a
+ * random marker that the first sanitize pass consumes, so authored HTML or
+ * Markdown cannot reuse an allowed URL.
+ */
+interface CreateLinkRegistry {
+	checkedKeys: ReadonlySet<string>;
+	allowedHrefs: Set<string>;
+	markers: Map<string, string>;
+}
+
+const CREATE_MARKER_ATTRIBUTE = 'data-kb-create';
+const CREATE_LINK_CLASS = 'knowledge-link knowledge-link-missing';
 
 const ALLOWED_SCHEMES = ['http', 'https', 'mailto'];
 const BASE_ALLOWED_TAGS = [
@@ -172,7 +196,29 @@ function lookupLinkTarget(
 	return target;
 }
 
-function createKnowledgeMarked(linkMap: NoteKnowledgeLinkMap | null): Marked {
+function renderCreateLink(token: KnowledgeLinkToken, registry: CreateLinkRegistry): string | null {
+	if (!registry.checkedKeys.has(token.key)) return null;
+	const title = knowledgeTitleSchema.safeParse(token.label);
+	if (!title.success) return null;
+
+	let href: string;
+	try {
+		href = `/knowledge/new?title=${encodeURIComponent(title.data)}`;
+	} catch {
+		// Lone surrogates cannot be encoded.
+		return null;
+	}
+
+	const marker = crypto.randomUUID();
+	registry.allowedHrefs.add(href);
+	registry.markers.set(marker, href);
+	return `<a href="${escapeHtml(href)}" class="${CREATE_LINK_CLASS}" ${CREATE_MARKER_ATTRIBUTE}="${marker}">${escapeHtml(token.label)}</a>`;
+}
+
+function createKnowledgeMarked(
+	linkMap: NoteKnowledgeLinkMap | null,
+	createLinks?: CreateLinkRegistry
+): Marked {
 	const instance = new Marked({ gfm: true, breaks: true });
 
 	const knowledgeLinkExtension: TokenizerAndRendererExtension = {
@@ -222,7 +268,10 @@ function createKnowledgeMarked(linkMap: NoteKnowledgeLinkMap | null): Marked {
 			if (!linkMap) return escapeHtml(token.raw);
 
 			const target = lookupLinkTarget(linkMap, token.key);
-			if (!target) return escapeHtml(token.raw);
+			if (!target) {
+				const createLink = createLinks ? renderCreateLink(token, createLinks) : null;
+				return createLink ?? escapeHtml(token.raw);
+			}
 
 			const slugCheck = knowledgeSlugSchema.safeParse(target.slug);
 			if (!slugCheck.success) return escapeHtml(token.raw);
@@ -424,8 +473,18 @@ function sanitizeRenderedHtml(
 		allowKnowledgePaths: boolean;
 		allowTables?: boolean;
 		allowedSectionIds?: Set<string>;
+		allowedCreateHrefs?: ReadonlySet<string>;
+		/** When present, a create link must also present its own unused marker. */
+		createMarkers?: Map<string, string>;
 	}
 ): string {
+	const isAllowedCreateLink = (href: string, marker: string | undefined): boolean => {
+		if (!options.allowedCreateHrefs?.has(href)) return false;
+		if (!options.createMarkers) return true;
+		if (!marker || options.createMarkers.get(marker) !== href) return false;
+		return options.createMarkers.delete(marker);
+	};
+
 	const allowedTags = [
 		...BASE_ALLOWED_TAGS,
 		...(options.allowTables ? KB_EXTRA_TAGS : []),
@@ -443,7 +502,7 @@ function sanitizeRenderedHtml(
 		allowedTags,
 		allowedAttributes,
 		allowedClasses: {
-			a: ['knowledge-link'],
+			a: ['knowledge-link', ...(options.allowedCreateHrefs ? ['knowledge-link-missing'] : [])],
 			section: ['kb-section', 'scroll-mt-6']
 		},
 		allowedSchemes: ALLOWED_SCHEMES,
@@ -466,6 +525,10 @@ function sanitizeRenderedHtml(
 						if (isAllowedKbPath && attribs.class === 'knowledge-link') {
 							nextAttribs.class = 'knowledge-link';
 						}
+					} else if (isAllowedCreateLink(href, attribs[CREATE_MARKER_ATTRIBUTE])) {
+						nextAttribs.href = href;
+						nextAttribs.rel = 'noopener noreferrer';
+						nextAttribs.class = CREATE_LINK_CLASS;
 					}
 				}
 
@@ -591,7 +654,11 @@ export function renderPlainTextWithKnowledgeLinks(
 function renderMarkdownInternal(
 	markdown: string,
 	linkMap: NoteKnowledgeLinkMap | undefined,
-	options: { allowTables?: boolean; referenceLinks?: Links } = {}
+	options: {
+		allowTables?: boolean;
+		referenceLinks?: Links;
+		createLinks?: CreateLinkRegistry;
+	} = {}
 ): string {
 	const normalized = normalizeLineEndings(markdown);
 
@@ -609,7 +676,7 @@ function renderMarkdownInternal(
 		});
 	}
 
-	const kbInstance = createKnowledgeMarked(linkMap);
+	const kbInstance = createKnowledgeMarked(linkMap, options.createLinks);
 	const lexer = new kbInstance.Lexer(kbInstance.defaults);
 	if (options.referenceLinks) {
 		Object.assign(lexer.tokens.links, options.referenceLinks);
@@ -620,7 +687,9 @@ function renderMarkdownInternal(
 
 	return sanitizeRenderedHtml(raw, {
 		allowKnowledgePaths: true,
-		allowTables: options.allowTables
+		allowTables: options.allowTables,
+		allowedCreateHrefs: options.createLinks?.allowedHrefs,
+		createMarkers: options.createLinks?.markers
 	});
 }
 
@@ -654,8 +723,14 @@ export function renderKnowledgeMarkdown(
 export function renderKnowledgeSections(
 	sections: readonly KnowledgeRenderSection[],
 	linkMap: NoteKnowledgeLinkMap = Object.create(null),
-	fullBodyMarkdown?: string
+	fullBodyMarkdown?: string,
+	options: KnowledgeSectionRenderOptions = {}
 ): string {
+	const createLinks: CreateLinkRegistry | undefined = options.createLinks && {
+		checkedKeys: options.createLinks.checkedKeys,
+		allowedHrefs: new Set(),
+		markers: new Map()
+	};
 	const allowedSectionIds = new Set<string>();
 	const renderedParts: string[] = [];
 
@@ -670,7 +745,8 @@ export function renderKnowledgeSections(
 		// author-supplied HTML cannot spoof renderer-generated `kb-<uuid>` anchors.
 		const innerHtml = renderMarkdownInternal(section.content_markdown, linkMap, {
 			allowTables: true,
-			referenceLinks: documentLinks
+			referenceLinks: documentLinks,
+			createLinks
 		});
 
 		const validId = knowledgeUuidSchema.safeParse(section.id);
@@ -686,9 +762,12 @@ export function renderKnowledgeSections(
 	}
 
 	// Final sanitize-html pass ensures only renderer-generated section IDs survive.
+	// Create links were already matched to their generated anchors above, so their
+	// exact URLs are enough here.
 	return sanitizeRenderedHtml(renderedParts.join('\n'), {
 		allowKnowledgePaths: true,
 		allowTables: true,
-		allowedSectionIds
+		allowedSectionIds,
+		allowedCreateHrefs: createLinks?.allowedHrefs
 	});
 }

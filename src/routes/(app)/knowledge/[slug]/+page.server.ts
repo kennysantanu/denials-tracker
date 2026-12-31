@@ -1,10 +1,9 @@
 import { redirect } from '@sveltejs/kit';
-import {
-	extractKnowledgeLinkTitles,
-	renderKnowledgeSections
-} from '$lib/renderNoteMarkdown';
+import { extractKnowledgeLinkTitles, renderKnowledgeSections } from '$lib/renderNoteMarkdown';
 import {
 	canManageKnowledge,
+	canWriteKnowledge,
+	getKnowledgeAttribution,
 	getKnowledgePage,
 	resolveKnowledgeTitles
 } from '$lib/server/knowledge/service';
@@ -23,15 +22,19 @@ export const load: PageServerLoad = async (event) => {
 		}
 
 		const keys = extractKnowledgeLinkTitles(lookup.page.body_markdown);
-		const [linkMap, canManage] = await Promise.all([
+		const [linkMap, canManage, canWrite, attribution] = await Promise.all([
 			keys.length > 0 ? resolveKnowledgeTitles(reader, keys) : Promise.resolve(Object.create(null)),
-			canManageKnowledge(reader)
+			canManageKnowledge(reader),
+			canWriteKnowledge(reader),
+			getKnowledgeAttribution(reader, lookup.page)
 		]);
 
+		// Only keys covered by the lookup above may be offered as new pages.
 		const renderedHtml = renderKnowledgeSections(
 			lookup.page.sections,
 			linkMap,
-			lookup.page.body_markdown
+			lookup.page.body_markdown,
+			canWrite ? { createLinks: { checkedKeys: new Set(keys) } } : {}
 		);
 
 		return {
@@ -48,8 +51,10 @@ export const load: PageServerLoad = async (event) => {
 					heading: section.heading
 				}))
 			},
+			attribution,
 			renderedHtml,
-			canManage
+			canManage,
+			canWrite
 		};
 	} catch (err) {
 		rethrowKnowledgeLoadError(err, event.url);

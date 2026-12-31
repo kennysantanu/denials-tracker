@@ -18,6 +18,40 @@ All Knowledge Base HTML routes return `Cache-Control: no-store`. All `/api/v1/kn
 
 ---
 
+## Staff guide
+
+### Find a page
+
+- Results update as staff type on `/knowledge`, and the address bar keeps a link to the current search and tag. Press `/` to move to the search box. The page lists up to 20 matching sections; add words or a tag to narrow a longer list.
+- The side rail lists recently updated pages and the most used tags. On phones, both open from controls above the page list. `/knowledge/tags` lists every tag and can filter by name. Choosing a tag there keeps the current search.
+- Search, tag filters, and paging also work without JavaScript.
+
+### Read a page
+
+- A page with headings shows its contents on the left on wide screens and above the text on small screens. Each entry has a control that copies a link to that section.
+- **Copy link** copies the page address. When the browser does not allow automatic copying, which includes sites served over plain HTTP on a local network, the address appears selected so it can be copied by hand.
+- The header shows the author, the last update, and the last editor when that is someone else. Accounts without a username appear as unknown.
+- For staff who can write, a `[[Page Title]]` link with no matching page has a dashed underline and opens a new page with that title filled in.
+
+### Write and edit
+
+- **Preview** renders the draft on the server without saving it. A note appears when the draft has changed since the last preview.
+- `Ctrl+S` or `⌘S` saves. `Tab` indents the text; press `Escape`, then `Tab`, to leave the field.
+- The editor warns before leaving with unsaved changes. Drafts are kept only in the open tab.
+- If someone else saves first, nothing is overwritten. The editor combines changes that do not overlap and asks which text to keep for the rest. The result is saved only when the writer saves again, and it is checked against the latest version once more. Without JavaScript, the latest text is shown beside the submitted draft instead.
+
+### Delete and restore
+
+These actions need the recovery permissions listed above.
+
+1. Open **History** on the page, then **Actions** and **Delete page**.
+2. Type the page title to confirm. Deleting hides the page from readers, search, and the AI, and keeps its revisions and reserved titles.
+3. To bring a page back, open **Deleted pages** from `/knowledge`, choose the page, and select **View snapshot** on an earlier revision. The snapshot shows how it differs from the deleted page. Select **Restore this revision**.
+
+Restoring adds a new revision and never removes history. If the page changed after the history was opened, the action is refused and the latest state is shown.
+
+---
+
 ## Hermes and automated session client guide
 
 Hermes and other automated Knowledge Base clients use the application's standard session authentication model. Do not share a staff user's personal login and do not create a separate static API token.
@@ -180,3 +214,12 @@ node --env-file="$KB_IMPORT_ENV" scripts/import-knowledge.mjs --apply \
 ```
 
 Keep manifests, env files, and dry-run reports in a protected operator directory outside the repository and source snapshot.
+
+### Read helpers for the staff pages
+
+Migration `20261231000001_add_knowledge_ux_read_helpers.sql` adds two read-only functions for signed-in staff. It changes no table, policy, or existing function.
+
+- `get_knowledge_actor_usernames(p_page_id, p_revision_ids)` returns the usernames shown as author, last editor, and revision author. It accepts page and revision IDs only, never user IDs, and returns no account data other than the username. Page labels need `knowledge.read`. Revision labels and deleted pages need the recovery permissions. One call accepts at most 26 revisions.
+- `knowledge_excerpt_source` returns the first 1,024 characters of a section the caller can already read, so page lists do not load full page text.
+
+Apply the migration before deploying the application build that uses it. Until the functions exist, pages still open, but authors appear as unknown and lists have no excerpts. When rolling the application back, leave the functions installed; earlier builds do not call them.

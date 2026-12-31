@@ -17,7 +17,13 @@ const mocks = vi.hoisted(() => ({
 	createKnowledgePage: vi.fn(),
 	replaceKnowledgePage: vi.fn(),
 	deleteKnowledgePage: vi.fn(),
-	restoreKnowledgeRevision: vi.fn()
+	restoreKnowledgeRevision: vi.fn(),
+	suggestKnowledge: vi.fn(),
+	canWriteKnowledge: vi.fn(),
+	getKnowledgeAttribution: vi.fn(),
+	getKnowledgeRecoveryPage: vi.fn(),
+	getKnowledgeRevisionActors: vi.fn(),
+	getKnowledgeRevisionMetadata: vi.fn()
 }));
 
 vi.mock('$lib/server/authz', () => ({
@@ -39,7 +45,13 @@ vi.mock('$lib/server/knowledge/service', () => ({
 	createKnowledgePage: (...args: unknown[]) => mocks.createKnowledgePage(...args),
 	replaceKnowledgePage: (...args: unknown[]) => mocks.replaceKnowledgePage(...args),
 	deleteKnowledgePage: (...args: unknown[]) => mocks.deleteKnowledgePage(...args),
-	restoreKnowledgeRevision: (...args: unknown[]) => mocks.restoreKnowledgeRevision(...args)
+	restoreKnowledgeRevision: (...args: unknown[]) => mocks.restoreKnowledgeRevision(...args),
+	suggestKnowledge: (...args: unknown[]) => mocks.suggestKnowledge(...args),
+	canWriteKnowledge: (...args: unknown[]) => mocks.canWriteKnowledge(...args),
+	getKnowledgeAttribution: (...args: unknown[]) => mocks.getKnowledgeAttribution(...args),
+	getKnowledgeRecoveryPage: (...args: unknown[]) => mocks.getKnowledgeRecoveryPage(...args),
+	getKnowledgeRevisionActors: (...args: unknown[]) => mocks.getKnowledgeRevisionActors(...args),
+	getKnowledgeRevisionMetadata: (...args: unknown[]) => mocks.getKnowledgeRevisionMetadata(...args)
 }));
 
 import { load as loadIndex } from './+page.server';
@@ -49,6 +61,7 @@ import { load as loadView } from './[slug]/+page.server';
 import { load as loadEdit, actions as editActions } from './[slug]/edit/+page.server';
 import { load as loadPageHistory, actions as historyActions } from './[slug]/history/+page.server';
 import { load as loadDeletedHistory } from './history/+page.server';
+import { GET as getBrowse } from './_browse/+server';
 
 function makeEvent(
 	urlStr: string,
@@ -85,6 +98,7 @@ function makeEvent(
 		url,
 		params: options.params ?? {},
 		request,
+		setHeaders: vi.fn(),
 		locals: {
 			getUser: vi
 				.fn()
@@ -123,8 +137,55 @@ const SAMPLE_PAGE = {
 	]
 };
 
+/** Internal identifiers that must never reach page or action data. */
+const ACTOR_ID = '77777777-7777-4777-8777-777777777777';
+
+function revisionRow(patch: Record<string, unknown> = {}) {
+	return {
+		id: REV_ID,
+		page_id: PAGE_ID,
+		revision_no: 1,
+		operation: 'create',
+		source: 'ui',
+		actor_ref: ACTOR_ID,
+		request_id: 'req-secret',
+		operation_id: 'op-secret',
+		recorded_at: SAMPLE_PAGE.created_at,
+		title: SAMPLE_PAGE.title,
+		slug: SAMPLE_PAGE.slug,
+		tags: SAMPLE_PAGE.tags,
+		is_deleted: false,
+		restored_from_revision_id: null,
+		...patch
+	};
+}
+
+function recoveryPage(patch: Record<string, unknown> = {}) {
+	return {
+		id: PAGE_ID,
+		title: SAMPLE_PAGE.title,
+		path: SAMPLE_PAGE.path,
+		updated_at: SAMPLE_PAGE.updated_at,
+		deleted_at: null,
+		...patch
+	};
+}
+
 beforeEach(() => {
 	vi.clearAllMocks();
+	mocks.canWriteKnowledge.mockResolvedValue(false);
+	mocks.getKnowledgeAttribution.mockResolvedValue({
+		author: 'ana',
+		editor: 'ana',
+		editorDiffers: false
+	});
+	mocks.getKnowledgeRevisionActors.mockResolvedValue(new Map([[REV_ID, 'ana']]));
+	mocks.getKnowledgeRecoveryPage.mockResolvedValue(recoveryPage());
+	mocks.getKnowledgeRevisionMetadata.mockResolvedValue({
+		id: REV_ID,
+		recorded_at: SAMPLE_PAGE.created_at,
+		is_deleted: false
+	});
 	mocks.requirePermission.mockResolvedValue({ allowed: true });
 	mocks.requireKnowledgeRecoveryAccess.mockResolvedValue('user-1');
 	mocks.listKnowledgeTags.mockResolvedValue({ tags: [{ tag: 'aetna', page_count: 2 }] });
@@ -156,7 +217,16 @@ describe('/knowledge index and tags loads', () => {
 		expect(listData.next_cursor).toBe('next-1');
 
 		mocks.searchKnowledge.mockResolvedValue({
-			sections: [{ citation_id: 'kb:1:2', title: 'Aetna Appeals', path: '/knowledge/aetna-appeals#kb-2' }],
+			sections: [
+				{
+					citation_id: 'kb:1:2',
+					title: 'Aetna Appeals',
+					heading: 'Filing deadlines',
+					content: '## Filing deadlines\n\nFile **within** 180 days.',
+					updated: SAMPLE_PAGE.updated_at,
+					path: '/knowledge/aetna-appeals#kb-2'
+				}
+			],
 			count: 1,
 			retrieved_at: '2026-12-30T12:00:00Z'
 		});
@@ -165,6 +235,11 @@ describe('/knowledge index and tags loads', () => {
 		)) as any;
 		expect(searchData.mode).toBe('search');
 		expect(searchData.sectionCount).toBe(1);
+		expect(searchData.sections[0]).toMatchObject({
+			heading: 'Filing deadlines',
+			excerpt: 'File within 180 days.'
+		});
+		expect(searchData.sections[0]).not.toHaveProperty('content');
 
 		const shortData = (await loadIndex(makeEvent('http://localhost/knowledge?q=a'))) as any;
 		expect(shortData.queryError).toContain('at least 2 characters');
@@ -174,6 +249,60 @@ describe('/knowledge index and tags loads', () => {
 	it('loads active tags index', async () => {
 		const data = (await loadTags(makeEvent('http://localhost/knowledge/tags'))) as any;
 		expect(data.tags).toEqual([{ tag: 'aetna', page_count: 2 }]);
+	});
+
+	it('finds tags by prefix as limited suggestions and keeps the landing query', async () => {
+		mocks.suggestKnowledge.mockResolvedValue({
+			kind: 'tag',
+			suggestions: Array.from({ length: 10 }, (_, index) => ({ tag: `aet-${index}` }))
+		});
+		const data = (await loadTags(
+			makeEvent('http://localhost/knowledge/tags?prefix=aet&q=appeal')
+		)) as any;
+		expect(data.suggestions).toHaveLength(10);
+		expect(data).toMatchObject({ suggestionLimitReached: true, query: 'appeal', prefix: 'aet' });
+		expect(mocks.listKnowledgeTags).not.toHaveBeenCalled();
+
+		const invalid = (await loadTags(
+			makeEvent(`http://localhost/knowledge/tags?prefix=${'x'.repeat(60)}`)
+		)) as any;
+		expect(invalid.prefixError).toBeTruthy();
+		expect(mocks.suggestKnowledge).toHaveBeenCalledTimes(1);
+	});
+
+	it('serves enriched first-page browse data with one list read and no tag or permission reads', async () => {
+		mocks.listKnowledgePages.mockResolvedValue({
+			pages: [SAMPLE_PAGE],
+			next_cursor: 'next-1',
+			recent: [SAMPLE_PAGE],
+			excerpts: new Map([[PAGE_ID, 'File within 180 days.']])
+		});
+		const response = await getBrowse(
+			makeEvent('http://localhost/knowledge/_browse?tag=aetna&cursor=ignored&limit=100')
+		);
+		expect(response.status).toBe(200);
+		expect(response.headers.get('cache-control')).toBe('private, no-store');
+		const body = await response.json();
+		expect(Object.keys(body).sort()).toEqual(['next_cursor', 'pages', 'recent']);
+		expect(body.pages[0]).toEqual({
+			id: PAGE_ID,
+			title: SAMPLE_PAGE.title,
+			path: SAMPLE_PAGE.path,
+			tags: SAMPLE_PAGE.tags,
+			updated_at: SAMPLE_PAGE.updated_at,
+			excerpt: 'File within 180 days.'
+		});
+		expect(mocks.listKnowledgePages).toHaveBeenCalledTimes(1);
+		expect(mocks.listKnowledgePages.mock.calls[0][1]).toMatchObject({ tag: 'aetna', limit: 25 });
+		expect(mocks.listKnowledgePages.mock.calls[0][1].cursor ?? null).toBeNull();
+		expect(mocks.listKnowledgeTags).not.toHaveBeenCalled();
+		expect(mocks.canManageKnowledge).not.toHaveBeenCalled();
+
+		mocks.listKnowledgePages.mockRejectedValue(
+			new KnowledgeServiceError(403, 'forbidden', 'Denied')
+		);
+		const denied = await getBrowse(makeEvent('http://localhost/knowledge/_browse'));
+		expect(denied.status).toBe(403);
 	});
 });
 
@@ -187,6 +316,20 @@ describe('/knowledge/new load and actions', () => {
 		await expect(loadNew(makeEvent('http://localhost/knowledge/new'))).rejects.toMatchObject({
 			status: 403
 		});
+	});
+
+	it('accepts a valid title prefill and drops invalid or patient-identifying ones', async () => {
+		const prefill = async (title: string) =>
+			(await loadNew(
+				makeEvent(`http://localhost/knowledge/new?title=${encodeURIComponent(title)}`)
+			)) as any;
+		expect(await prefill(' New Guide ')).toEqual({ prefillTitle: 'New Guide', prefillError: null });
+		expect(await prefill('')).toEqual({ prefillTitle: null, prefillError: null });
+		for (const title of ['x'.repeat(200), 'SSN 123-45-6789']) {
+			const data = await prefill(title);
+			expect(data.prefillTitle).toBeNull();
+			expect(data.prefillError).not.toContain('123');
+		}
 	});
 
 	it('preview validates, lints, resolves links, and renders without calling createKnowledgePage', async () => {
@@ -419,6 +562,99 @@ describe('/knowledge/[slug] view and edit routes', () => {
 		expect(viewData.page).not.toHaveProperty('updated_by');
 		expect(viewData.page).not.toHaveProperty('deleted_by');
 		expect(viewData.page).not.toHaveProperty('body_markdown');
+	});
+
+	it('offers missing-page links only to writers and sends display labels without actor IDs', async () => {
+		mocks.getKnowledgePage.mockResolvedValue({
+			page: { ...SAMPLE_PAGE, created_by: ACTOR_ID, updated_by: ACTOR_ID },
+			isHistoricalSlug: false
+		});
+		mocks.getKnowledgeAttribution.mockResolvedValue({
+			author: 'ana',
+			editor: null,
+			editorDiffers: true
+		});
+		const view = async () =>
+			(await loadView(
+				makeEvent('http://localhost/knowledge/aetna-appeals', { params: { slug: 'aetna-appeals' } })
+			)) as any;
+
+		const reader = await view();
+		expect(reader.canWrite).toBe(false);
+		expect(reader.renderedHtml).toContain('[[Medicare Timely Filing]]');
+		expect(reader.attribution).toEqual({ author: 'ana', editor: null, editorDiffers: true });
+		expect(JSON.stringify(reader)).not.toContain(ACTOR_ID);
+
+		mocks.canWriteKnowledge.mockResolvedValue(true);
+		const writer = await view();
+		expect(writer.renderedHtml).toContain('href="/knowledge/new?title=Medicare%20Timely%20Filing"');
+	});
+
+	it('returns the latest page and its token on a stale save, privately and apart from the draft', async () => {
+		const conflict = new KnowledgeServiceError(409, 'version_conflict', 'Changed.', {
+			current_updated_at: '2026-12-30T15:00:00.000001Z',
+			canonical_path: '/knowledge/aetna-appeals'
+		});
+		const save = () => {
+			const event = makeEvent('http://localhost/knowledge/aetna-appeals/edit?/save', {
+				params: { slug: 'aetna-appeals' },
+				formData: {
+					title: 'Mine',
+					tags: 'mine',
+					body_markdown: 'My text',
+					expected_updated_at: SAMPLE_PAGE.updated_at
+				}
+			});
+			return { event, result: editActions.save(event) as Promise<any> };
+		};
+
+		mocks.replaceKnowledgePage.mockRejectedValue(conflict);
+		mocks.getKnowledgePage.mockResolvedValue({
+			page: {
+				...SAMPLE_PAGE,
+				created_by: ACTOR_ID,
+				updated_by: ACTOR_ID,
+				updated_at: '2026-12-30T16:00:00.000002Z'
+			},
+			isHistoricalSlug: false
+		});
+		const stale = save();
+		const data = (await stale.result).data;
+		expect(stale.event.setHeaders).toHaveBeenCalledWith({ 'cache-control': 'private, no-store' });
+		expect(data.latest).toEqual({
+			title: SAMPLE_PAGE.title,
+			body_markdown: SAMPLE_PAGE.body_markdown,
+			tags: SAMPLE_PAGE.tags,
+			path: SAMPLE_PAGE.path,
+			updated_at: '2026-12-30T16:00:00.000002Z'
+		});
+		expect(data.draft).toMatchObject({
+			title: 'Mine',
+			expected_updated_at: SAMPLE_PAGE.updated_at
+		});
+		expect(JSON.stringify(data)).not.toContain(ACTOR_ID);
+
+		mocks.getKnowledgePage.mockRejectedValueOnce(
+			new KnowledgeServiceError(503, 'service_unavailable', 'Down')
+		);
+		const unavailable = await save().result;
+		expect(unavailable.status).toBe(409);
+		expect(unavailable.data).toMatchObject({ code: 'version_conflict', latest: null });
+
+		mocks.getKnowledgePage.mockRejectedValueOnce(
+			new KnowledgeServiceError(404, 'not_found', 'Knowledge page not found.')
+		);
+		const deleted = await save().result;
+		expect(deleted.status).toBe(404);
+		expect(deleted.data.draft.body_markdown).toBe('My text');
+		expect(deleted.data).not.toHaveProperty('latest');
+
+		// Access can be withdrawn between opening the draft and saving it.
+		mocks.requirePermission
+			.mockResolvedValueOnce({ allowed: true })
+			.mockResolvedValueOnce({ allowed: true })
+			.mockImplementationOnce(async () => kitError(403, 'Forbidden'));
+		await expect(save().result).rejects.toMatchObject({ status: 403 });
 	});
 
 	it('redirects historical slug on edit GET only, preserves POST load, and surfaces 409 version_conflict with draft', async () => {
@@ -661,6 +897,163 @@ describe('/knowledge/[slug]/history and /knowledge/history recovery routes', () 
 		expect(postHistoryData.revisions).toEqual([]);
 	});
 
+	it('projects history with actor labels, the current marker, and a bounded comparison', async () => {
+		const current = revisionRow({
+			id: '55555555-5555-4555-8555-555555555555',
+			revision_no: 3,
+			operation: 'update',
+			source: 'ai',
+			title: 'Aetna Appeals Guide',
+			recorded_at: SAMPLE_PAGE.updated_at
+		});
+		const imported = revisionRow({
+			id: '66666666-6666-4666-8666-666666666666',
+			revision_no: 2,
+			operation: 'import',
+			source: 'import'
+		});
+		mocks.listKnowledgeHistory.mockResolvedValue({
+			page: { ...SAMPLE_PAGE, created_by: ACTOR_ID, updated_by: ACTOR_ID },
+			isHistoricalSlug: false,
+			revisions: [current, imported],
+			next_cursor: null
+		});
+		mocks.getKnowledgeRevision.mockResolvedValue({
+			...revisionRow({ title: 'Old title', tags: ['aetna', 'old'] }),
+			body_markdown: '## Filing deadlines\n\n<script>x</script>',
+			section_manifest: []
+		});
+
+		const load = async (revision?: string) =>
+			(await loadPageHistory(
+				makeEvent(
+					`http://localhost/knowledge/aetna-appeals/history${revision ? `?revision=${revision}` : ''}`,
+					{ params: { slug: 'aetna-appeals' } }
+				)
+			)) as any;
+		const data = await load(REV_ID);
+
+		expect(data.revisions.map((rev: any) => [rev.actor, rev.is_current, rev.summary])).toEqual([
+			['AI', true, 'Edited the page, including title'],
+			['Import', false, 'Imported the page']
+		]);
+		expect(data.selectedRevision).toMatchObject({
+			actor: 'ana',
+			is_current: false,
+			can_restore: true
+		});
+		expect(data.comparison.title).toEqual({ selected: 'Old title', current: SAMPLE_PAGE.title });
+		expect(data.comparison.tags).toEqual({ removed: ['old'], added: ['appeals'] });
+		expect(data.comparison.body.rows).toContainEqual({
+			type: 'removed',
+			text: '<script>x</script>'
+		});
+		expect(data.comparison.fullBodies).toBeNull();
+		expect(mocks.getKnowledgeRevisionActors).toHaveBeenCalledTimes(1);
+		expect(mocks.getKnowledgeRevisionActors.mock.calls[0][2]).toHaveLength(3);
+
+		const serialized = JSON.stringify(data);
+		for (const secret of [ACTOR_ID, 'req-secret', 'op-secret', 'actor_ref']) {
+			expect(serialized).not.toContain(secret);
+		}
+
+		mocks.getKnowledgeRevisionActors.mockResolvedValue(new Map());
+		expect((await load(REV_ID)).selectedRevision.actor).toBe('Unknown author');
+
+		mocks.getKnowledgeRevision.mockResolvedValue({
+			...current,
+			body_markdown: SAMPLE_PAGE.body_markdown,
+			section_manifest: []
+		});
+		const currentData = await load(current.id);
+		expect(currentData.selectedRevision).toMatchObject({ is_current: true, can_restore: false });
+		expect(currentData.comparison).toBeNull();
+	});
+
+	it('checks the version before the typed title on delete and never records a page view', async () => {
+		const remove = async (formData: Record<string, string>) =>
+			(await historyActions.delete(
+				makeEvent('http://localhost/knowledge/aetna-appeals/history?/delete', {
+					params: { slug: 'aetna-appeals' },
+					formData
+				})
+			)) as any;
+		const token = SAMPLE_PAGE.updated_at;
+
+		const missingToken = await remove({ confirm_title: SAMPLE_PAGE.title });
+		expect(missingToken.status).toBe(400);
+		expect(mocks.getKnowledgeRecoveryPage).not.toHaveBeenCalled();
+
+		mocks.getKnowledgeRecoveryPage.mockResolvedValueOnce(
+			recoveryPage({ title: 'Renamed', updated_at: '2026-12-30T13:00:00.000000Z' })
+		);
+		const stale = await remove({ expected_updated_at: token, confirm_title: SAMPLE_PAGE.title });
+		expect(stale.status).toBe(409);
+		expect(stale.data).toMatchObject({
+			action: 'delete',
+			code: 'version_conflict',
+			current_title: 'Renamed'
+		});
+
+		for (const confirm_title of ['', 'aetna appeals', `${SAMPLE_PAGE.title} `]) {
+			const mismatch = await remove({ expected_updated_at: token, confirm_title });
+			expect(mismatch.status).toBe(400);
+			expect(mismatch.data.fields).toEqual([{ field: 'confirm_title', code: 'mismatch' }]);
+			expect(mismatch.data.current_title).toBe(SAMPLE_PAGE.title);
+		}
+
+		mocks.getKnowledgeRecoveryPage.mockResolvedValueOnce(recoveryPage({ deleted_at: token }));
+		const gone = await remove({ expected_updated_at: token, confirm_title: SAMPLE_PAGE.title });
+		expect(gone.status).toBe(404);
+
+		expect(mocks.deleteKnowledgePage).not.toHaveBeenCalled();
+		expect(mocks.getKnowledgePage).not.toHaveBeenCalled();
+		expect(mocks.listKnowledgeHistory).not.toHaveBeenCalled();
+	});
+
+	it('restores only live, earlier revisions of the page named by the route', async () => {
+		const token = SAMPLE_PAGE.updated_at;
+		const otherPage = '88888888-8888-4888-8888-888888888888';
+		const restore = async (formData: Record<string, string> = {}) =>
+			(await historyActions.restore(
+				makeEvent('http://localhost/knowledge/aetna-appeals/history?/restore', {
+					params: { slug: 'aetna-appeals' },
+					formData: { revision_id: REV_ID, expected_updated_at: token, ...formData }
+				})
+			)) as any;
+
+		const stale = await restore({ expected_updated_at: SAMPLE_PAGE.created_at });
+		expect(stale.data).toMatchObject({ code: 'version_conflict', revision_id: REV_ID });
+		expect(mocks.getKnowledgeRevisionMetadata).not.toHaveBeenCalled();
+
+		mocks.getKnowledgeRevisionMetadata.mockRejectedValueOnce(
+			new KnowledgeServiceError(404, 'not_found', 'Knowledge revision not found.')
+		);
+		expect((await restore({ page_id: otherPage })).status).toBe(404);
+		expect(mocks.getKnowledgeRevisionMetadata.mock.calls[0].slice(1)).toEqual([PAGE_ID, REV_ID]);
+
+		for (const patch of [{ recorded_at: token }, { is_deleted: true }]) {
+			mocks.getKnowledgeRevisionMetadata.mockResolvedValueOnce({
+				id: REV_ID,
+				recorded_at: SAMPLE_PAGE.created_at,
+				is_deleted: false,
+				...patch
+			});
+			expect((await restore()).status).toBe(400);
+		}
+		expect(mocks.restoreKnowledgeRevision).not.toHaveBeenCalled();
+		expect(mocks.getKnowledgePage).not.toHaveBeenCalled();
+		expect(mocks.listKnowledgeHistory).not.toHaveBeenCalled();
+
+		mocks.restoreKnowledgeRevision.mockResolvedValueOnce({ path: SAMPLE_PAGE.path });
+		await expect(restore({ page_id: otherPage })).rejects.toMatchObject({ status: 303 });
+		expect(mocks.restoreKnowledgeRevision.mock.calls[0].slice(1)).toEqual([
+			PAGE_ID,
+			REV_ID,
+			{ expected_updated_at: token }
+		]);
+	});
+
 	it('executes delete and restore actions with version tokens and rejects unauthorized callers with 403', async () => {
 		mocks.deleteKnowledgePage.mockResolvedValueOnce({
 			replayed: false,
@@ -679,7 +1072,10 @@ describe('/knowledge/[slug]/history and /knowledge/history recovery routes', () 
 			historyActions.delete(
 				makeEvent('http://localhost/knowledge/aetna-appeals/history?/delete', {
 					params: { slug: 'aetna-appeals' },
-					formData: { expected_updated_at: SAMPLE_PAGE.updated_at }
+					formData: {
+						expected_updated_at: SAMPLE_PAGE.updated_at,
+						confirm_title: SAMPLE_PAGE.title
+					}
 				})
 			)
 		).rejects.toMatchObject({
@@ -687,6 +1083,12 @@ describe('/knowledge/[slug]/history and /knowledge/history recovery routes', () 
 			location: '/knowledge/aetna-appeals/history?status=deleted'
 		});
 
+		mocks.getKnowledgeRecoveryPage.mockResolvedValueOnce(
+			recoveryPage({
+				updated_at: '2026-12-30T16:00:00.000000Z',
+				deleted_at: '2026-12-30T16:00:00.000000Z'
+			})
+		);
 		mocks.restoreKnowledgeRevision.mockResolvedValueOnce({
 			replayed: false,
 			operation: 'restore',

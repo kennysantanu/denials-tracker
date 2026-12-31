@@ -27,6 +27,14 @@ export interface KnowledgeLinkAutocompleteOptions {
 	endpoint?: string;
 	/** Custom fetch function for testing. */
 	fetchFn?: typeof fetch;
+	/**
+	 * Receives keydown events the autocomplete does not use, so an editor can add
+	 * its own keys without competing for them. Supplying it also makes Tab close an
+	 * open menu and continue normal focus movement.
+	 */
+	onUnhandledKeydown?: (event: KeyboardEvent) => void;
+	/** Called when a key press closes an active trigger or menu. */
+	onDismiss?: () => void;
 }
 
 let listboxCounter = 0;
@@ -368,7 +376,10 @@ export function knowledgeLinkAutocomplete(
 		if (!menuEl || suggestions.length === 0) {
 			if (event.key === 'Escape' && activeTrigger) {
 				closeMenu();
+				options.onDismiss?.();
+				return;
 			}
+			options.onUnhandledKeydown?.(event);
 			return;
 		}
 
@@ -401,6 +412,17 @@ export function knowledgeLinkAutocomplete(
 			event.preventDefault();
 			event.stopPropagation();
 			closeMenu();
+			options.onDismiss?.();
+			return;
+		}
+
+		if (options.onUnhandledKeydown) {
+			if (event.key === 'Tab') {
+				closeMenu();
+				options.onDismiss?.();
+				return;
+			}
+			options.onUnhandledKeydown(event);
 		}
 	}
 

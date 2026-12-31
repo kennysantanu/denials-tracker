@@ -721,6 +721,183 @@ export async function dbListKnowledgePages(
 	}
 }
 
+/** Active pages by last update, shared by every reader. */
+export async function dbListRecentKnowledgePages(
+	client: KnowledgeDbClient,
+	limit: number
+): Promise<KnowledgePageSummary[]> {
+	try {
+		const { data, error, status } = await client
+			.from('knowledge_pages')
+			.select('id, title, slug, tags, created_at, updated_at')
+			.is('deleted_at', null)
+			.order('updated_at', { ascending: false })
+			.order('id', { ascending: true })
+			.limit(limit);
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
+
+		return (data ?? []).map((row) => ({
+			id: row.id,
+			title: row.title,
+			slug: row.slug,
+			tags: row.tags,
+			created_at: formatCanonicalUtcToken(row.created_at),
+			updated_at: formatCanonicalUtcToken(row.updated_at),
+			path: knowledgePagePath(row.slug)
+		}));
+	} catch (err) {
+		handleReadCallException(err);
+	}
+}
+
+/** Most pages one excerpt batch may cover: a 25-row list plus five Recent pages. */
+export const KNOWLEDGE_EXCERPT_MAX_PAGES = 30;
+
+/**
+ * Reads bounded Markdown prefixes for the first two sections of each page. Never
+ * selects page bodies or full section Markdown; the database caps each prefix.
+ */
+export async function dbListKnowledgeExcerptSources(
+	client: KnowledgeDbClient,
+	pageIds: readonly string[]
+): Promise<Map<string, string[]>> {
+	const ids = [...new Set(pageIds)].slice(0, KNOWLEDGE_EXCERPT_MAX_PAGES);
+	const sources = new Map<string, string[]>();
+	if (ids.length === 0) return sources;
+
+	try {
+		const { data, error, status } = await client
+			.from('knowledge_sections')
+			.select('page_id, ordinal, knowledge_excerpt_source')
+			.in('page_id', ids)
+			.in('ordinal', [0, 1])
+			.order('ordinal', { ascending: true })
+			.limit(KNOWLEDGE_EXCERPT_MAX_PAGES * 2);
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
+
+		for (const row of data ?? []) {
+			if (typeof row.knowledge_excerpt_source !== 'string') continue;
+			const list = sources.get(row.page_id) ?? [];
+			list.push(row.knowledge_excerpt_source);
+			sources.set(row.page_id, list);
+		}
+		return sources;
+	} catch (err) {
+		handleReadCallException(err);
+	}
+}
+
+export interface KnowledgeActorUsernames {
+	author: string | null;
+	editor: string | null;
+	revisions: Map<string, string | null>;
+}
+
+/** Reads display usernames for one page and, for recovery callers, its revisions. */
+export async function dbGetKnowledgeActorUsernames(
+	client: KnowledgeDbClient,
+	pageId: string,
+	revisionIds: readonly string[] = []
+): Promise<KnowledgeActorUsernames> {
+	try {
+		const { data, error, status } = await client.rpc('get_knowledge_actor_usernames', {
+			p_page_id: pageId,
+			p_revision_ids: [...new Set(revisionIds)]
+		});
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
+
+		const raw =
+			data && typeof data === 'object' && !Array.isArray(data)
+				? (data as Record<string, unknown>)
+				: {};
+		const label = (value: unknown) =>
+			typeof value === 'string' && value.trim().length > 0 ? value : null;
+		const revisionMap =
+			raw.revision_usernames && typeof raw.revision_usernames === 'object'
+				? Object.entries(raw.revision_usernames as Record<string, unknown>)
+				: [];
+
+		return {
+			author: label(raw.author_username),
+			editor: label(raw.editor_username),
+			revisions: new Map(revisionMap.map(([id, value]) => [id, label(value)]))
+		};
+	} catch (err) {
+		handleReadCallException(err);
+	}
+}
+
+export interface KnowledgeRecoveryPage {
+	id: string;
+	title: string;
+	path: string;
+	updated_at: string;
+	deleted_at: string | null;
+}
+
+/**
+ * Resolves a current or historical slug to the minimum page state needed to check
+ * a recovery action. Deleted pages are visible only through the recovery policies.
+ */
+export async function dbGetKnowledgeRecoveryPage(
+	client: KnowledgeDbClient,
+	slug: string
+): Promise<KnowledgeRecoveryPage | null> {
+	try {
+		const { data, error, status } = await client
+			.from('knowledge_aliases')
+			.select('knowledge_pages!inner(id, title, slug, updated_at, deleted_at)')
+			.eq('kind', 'slug')
+			.eq('key', slug)
+			.maybeSingle();
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
+		const page = data?.knowledge_pages;
+		if (!page) return null;
+
+		return {
+			id: page.id,
+			title: page.title,
+			path: knowledgePagePath(page.slug),
+			updated_at: formatCanonicalUtcToken(page.updated_at),
+			deleted_at: page.deleted_at ? formatCanonicalUtcToken(page.deleted_at) : null
+		};
+	} catch (err) {
+		handleReadCallException(err);
+	}
+}
+
+export interface KnowledgeRevisionMetadata {
+	id: string;
+	recorded_at: string;
+	is_deleted: boolean;
+}
+
+/** Reads revision state without its body, constrained to the supplied page. */
+export async function dbGetKnowledgeRevisionMetadata(
+	client: KnowledgeDbClient,
+	pageId: string,
+	revisionId: string
+): Promise<KnowledgeRevisionMetadata | null> {
+	try {
+		const { data, error, status } = await client
+			.from('knowledge_revisions')
+			.select('id, recorded_at, is_deleted')
+			.eq('page_id', pageId)
+			.eq('id', revisionId)
+			.maybeSingle();
+		if (error) throw mapKnowledgeRpcError(error, { httpStatus: status, isWrite: false });
+		if (!data) return null;
+
+		return {
+			id: data.id,
+			recorded_at: formatCanonicalUtcToken(data.recorded_at),
+			is_deleted: data.is_deleted
+		};
+	} catch (err) {
+		handleReadCallException(err);
+	}
+}
+
 export async function dbSearchKnowledgeSections(
 	client: KnowledgeDbClient,
 	input: {

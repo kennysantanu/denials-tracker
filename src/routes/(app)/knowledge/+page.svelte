@@ -1,10 +1,21 @@
 <script lang="ts">
+	import { onDestroy, untrack } from 'svelte';
+	import { afterNavigate, beforeNavigate, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
+	import { KNOWLEDGE_QUERY_MAX_LENGTH } from '$lib/knowledge/contracts.mjs';
+	import {
+		buildKnowledgeHref,
+		createLandingSearch,
+		toLandingState
+	} from '$lib/knowledge/landingSearch';
+	import { KNOWLEDGE_LANDING_SEARCH_LIMIT } from '$lib/knowledge/presentation';
 	import { formatDate } from '$lib/utils';
+	import Archive from '@lucide/svelte/icons/archive';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Search from '@lucide/svelte/icons/search';
-	import Tag from '@lucide/svelte/icons/tag';
-	import Archive from '@lucide/svelte/icons/archive';
+	import X from '@lucide/svelte/icons/x';
+
+	const ROW_TAG_LIMIT = 3;
 
 	let { data } = $props();
 
@@ -16,25 +27,60 @@
 			effectivePermissions['break_glass.admin'] === true
 	);
 
-	function buildKnowledgeHref(overrides: {
-		q?: string | null;
-		tag?: string | null;
-		cursor?: string | null;
-	}): string {
-		const params = new URLSearchParams();
-		const q = overrides.q !== undefined ? overrides.q : data.query;
-		const tag = overrides.tag !== undefined ? overrides.tag : data.activeTag;
-		const cursor = overrides.cursor !== undefined ? overrides.cursor : null;
-		if (q) params.set('q', q);
-		if (tag) params.set('tag', tag);
-		if (cursor) params.set('cursor', cursor);
-		const qs = params.toString();
-		return qs ? `/knowledge?${qs}` : '/knowledge';
+	// Results start from the page load and are then replaced in place while typing.
+	let view = $state.raw(untrack(() => toLandingState(data)));
+	let query = $state(untrack(() => data.query));
+	let searchInput = $state<HTMLInputElement>();
+
+	const search = createLandingSearch(
+		untrack(() => data),
+		{
+			onChange: (next) => (view = next),
+			onUrl: (url) => replaceState(url, page.state)
+		}
+	);
+
+	beforeNavigate(() => search.cancel());
+	afterNavigate(({ type }) => {
+		if (type === 'enter' && query.trim() !== data.query) {
+			// Text typed before the page became interactive.
+			search.input(query);
+			return;
+		}
+		search.sync(data);
+		// Back and Forward reload the entry's original URL, while the address bar keeps
+		// the one written during typing. The address bar is what the reader sees.
+		const params = new URL(window.location.href).searchParams;
+		const shownQuery = params.get('q')?.trim() ?? '';
+		query = shownQuery;
+		if (shownQuery !== data.query) search.run(shownQuery);
+	});
+	onDestroy(() => search.cancel());
+
+	let statusText = $derived.by(() => {
+		if (view.pending) return 'Searching…';
+		if (view.queryError || view.mode !== 'search') return '';
+		if (view.sectionCount === 0) return 'No matching sections found.';
+		return `${view.sectionCount} matching ${view.sectionCount === 1 ? 'section' : 'sections'} shown`;
+	});
+	let limitReached = $derived(view.sectionCount >= KNOWLEDGE_LANDING_SEARCH_LIMIT);
+	let tagsHref = $derived(
+		view.query ? `/knowledge/tags?q=${encodeURIComponent(view.query)}` : '/knowledge/tags'
+	);
+
+	function isEditable(target: EventTarget | null): boolean {
+		return (
+			target instanceof HTMLElement &&
+			(target.isContentEditable || target.closest('input, textarea, select, dialog[open]') !== null)
+		);
 	}
 
-	function snippet(markdown: string): string {
-		const compact = markdown.replace(/\s+/g, ' ').trim();
-		return compact.length > 240 ? `${compact.slice(0, 237)}…` : compact;
+	function focusSearch(event: KeyboardEvent) {
+		if (event.key !== '/' || event.defaultPrevented || event.isComposing) return;
+		if (event.ctrlKey || event.metaKey || event.altKey || isEditable(event.target)) return;
+		event.preventDefault();
+		searchInput?.focus();
+		searchInput?.select();
 	}
 </script>
 
@@ -42,236 +88,338 @@
 	<title>Knowledge Base | Denials Tracker</title>
 </svelte:head>
 
-<div class="mx-auto w-full max-w-5xl space-y-6">
+<svelte:window onkeydown={focusSearch} />
+
+{#snippet recentLinks()}
+	<ul>
+		{#each view.recent as item (item.id)}
+			<li>
+				<a
+					href={item.path}
+					class="flex flex-col rounded-base px-3 py-2 text-sm text-surface-700 hover:bg-surface-100"
+				>
+					<span class="font-medium break-words">{item.title}</span>
+					<span class="text-xs text-surface-500">Updated {formatDate(item.updated_at)}</span>
+				</a>
+			</li>
+		{/each}
+	</ul>
+{/snippet}
+
+{#snippet tagLinks()}
+	{#if data.tags.length > 0}
+		<ul>
+			{#each data.tags as entry (entry.tag)}
+				{@const isActive = view.activeTag === entry.tag}
+				<li>
+					<a
+						href={buildKnowledgeHref({ q: view.query, tag: isActive ? null : entry.tag })}
+						aria-current={isActive ? 'true' : undefined}
+						class="flex items-center justify-between gap-2 rounded-base px-3 py-1.5 text-sm {isActive
+							? 'preset-tonal-primary font-semibold text-primary-700'
+							: 'text-surface-700 hover:bg-surface-100'}"
+					>
+						<span class="min-w-0 break-words">{entry.tag}</span>
+						<span class="shrink-0 text-xs text-surface-500 tabular-nums">{entry.page_count}</span>
+					</a>
+				</li>
+			{/each}
+		</ul>
+	{:else}
+		<p class="px-3 py-1.5 text-sm text-surface-500">No tags yet.</p>
+	{/if}
+	<a
+		href={tagsHref}
+		class="mt-1 block rounded-base px-3 py-1.5 text-sm font-medium text-primary-700 hover:underline"
+	>
+		Browse all tags
+	</a>
+{/snippet}
+
+{#snippet deletedLink()}
+	<a
+		href="/knowledge/history"
+		class="flex items-center gap-2 rounded-base px-3 py-2 text-sm text-surface-700 hover:bg-surface-100"
+	>
+		<Archive class="h-4 w-4" aria-hidden="true" />
+		<span>Deleted pages</span>
+	</a>
+{/snippet}
+
+<div class="isolate mx-auto w-full max-w-6xl space-y-4">
 	<header class="flex flex-wrap items-start justify-between gap-4">
-		<div class="space-y-1">
+		<div class="min-w-0 space-y-1">
 			<h1 class="text-2xl font-bold tracking-tight text-surface-900">Knowledge Base</h1>
 			<p class="text-sm text-surface-600">
 				Clinic workflows, procedures, and reference — searchable by you and the AI.
 			</p>
 		</div>
-
-		<div class="flex flex-wrap items-center gap-2">
-			<a href="/knowledge/tags" class="btn preset-tonal btn-sm">
-				<Tag class="h-4 w-4" aria-hidden="true" />
-				<span>Tags</span>
+		{#if canWrite}
+			<a href="/knowledge/new" class="btn preset-filled-primary-500 btn-sm">
+				<Plus class="h-4 w-4" aria-hidden="true" />
+				<span>New page</span>
 			</a>
-			{#if data.canManage}
-				<a href="/knowledge/history" class="btn preset-tonal btn-sm">
-					<Archive class="h-4 w-4" aria-hidden="true" />
-					<span>Deleted pages</span>
-				</a>
-			{/if}
-			{#if canWrite}
-				<a href="/knowledge/new" class="btn preset-filled-primary-500 btn-sm">
-					<Plus class="h-4 w-4" aria-hidden="true" />
-					<span>New page</span>
-				</a>
-			{/if}
-		</div>
+		{/if}
 	</header>
 
-	<!-- Search and filter form (works natively without JS) -->
-	<form
-		method="GET"
-		action="/knowledge"
-		class="space-y-3 card border border-surface-200 bg-white p-4 shadow-sm"
-		role="search"
-		aria-label="Search Knowledge Base"
-	>
-		{#if data.activeTag}
-			<input type="hidden" name="tag" value={data.activeTag} />
-		{/if}
-		<div class="flex flex-col gap-2 sm:flex-row">
-			<label for="kb-search-input" class="sr-only">Search Knowledge Base</label>
-			<div class="relative flex-1">
-				<Search
-					class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-surface-400"
-					aria-hidden="true"
-				/>
-				<input
-					id="kb-search-input"
-					name="q"
-					type="search"
-					value={data.query}
-					placeholder="Search workflows, payer rules, or codes (e.g. CO-197)…"
-					class="input w-full pl-9 text-sm"
-				/>
-			</div>
+	<!-- Offsets cancel the scrolling main region's padding, which bounds sticky content. -->
+	<div class="sticky -top-4 z-10 -mx-4 bg-surface-50 px-4 py-3 lg:-top-8 lg:-mx-8 lg:px-8">
+		<!-- Submits as an ordinary GET without JavaScript. -->
+		<form method="GET" action="/knowledge" role="search" aria-label="Search Knowledge Base">
+			{#if view.activeTag}
+				<input type="hidden" name="tag" value={view.activeTag} />
+			{/if}
 			<div class="flex items-center gap-2">
-				<button type="submit" class="btn preset-filled-primary-500">Search</button>
-				{#if data.query || data.activeTag || data.cursor}
-					<a href="/knowledge" class="btn preset-tonal">Clear</a>
-				{/if}
-			</div>
-		</div>
-
-		{#if data.tags.length > 0}
-			<div class="flex flex-wrap items-center gap-1.5 pt-1">
-				<span class="text-xs font-medium text-surface-500">Filter by tag:</span>
-				{#each data.tags as entry (entry.tag)}
-					{@const isSelected = data.activeTag === entry.tag}
-					<a
-						href={buildKnowledgeHref({
-							tag: isSelected ? null : entry.tag,
-							cursor: null
-						})}
-						aria-current={isSelected ? 'true' : undefined}
-						class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors {isSelected
-							? 'bg-primary-600 text-white'
-							: 'bg-surface-100 text-surface-700 hover:bg-surface-200'}"
-					>
-						<span>{entry.tag}</span>
-						<span class="opacity-75">({entry.page_count})</span>
-					</a>
-				{/each}
-			</div>
-		{/if}
-	</form>
-
-	{#if data.queryError}
-		<div
-			class="rounded-base border-l-4 border-amber-500 bg-amber-50 p-4 text-sm text-amber-950"
-			role="alert"
-		>
-			{data.queryError}
-		</div>
-	{/if}
-
-	{#if data.mode === 'search'}
-		<section class="space-y-3" aria-label="Search results">
-			<p class="text-sm text-surface-600">
-				{#if data.sectionCount === 0}
-					No matching sections found for <span class="font-semibold text-surface-900"
-						>"{data.query}"</span
-					>{#if data.activeTag} tagged <span class="font-semibold">{data.activeTag}</span>{/if}.
-				{:else}
-					<span class="font-semibold text-surface-900">{data.sectionCount}</span>
-					{data.sectionCount === 1 ? 'matching section' : 'matching sections'} for
-					<span class="font-semibold text-surface-900">"{data.query}"</span>{#if data.activeTag}
-						in tag <span class="font-semibold">{data.activeTag}</span>{/if}.
-				{/if}
-			</p>
-
-			{#if data.sections.length > 0}
-				<div class="space-y-3">
-					{#each data.sections as section (section.citation_id)}
-						<article
-							class="card border border-surface-200 bg-white p-4 shadow-sm transition-colors hover:border-primary-300"
-						>
-							<div class="flex flex-wrap items-baseline justify-between gap-2">
-								<h2 class="text-base font-semibold text-primary-700">
-									<a href={section.path} class="hover:underline">
-										{section.title}
-										{#if section.heading}
-											<span class="font-normal text-surface-500"> → {section.heading}</span>
-										{/if}
-									</a>
-								</h2>
-								<span class="text-xs text-surface-500">Updated {formatDate(section.updated)}</span>
-							</div>
-							<p class="mt-2 text-sm text-surface-700">{snippet(section.content)}</p>
-							{#if section.tags.length > 0}
-								<div class="mt-2 flex flex-wrap gap-1.5">
-									{#each section.tags as tag (tag)}
-										<a
-											href={buildKnowledgeHref({ tag, cursor: null })}
-											class="rounded-full bg-surface-100 px-2 py-0.5 text-xs text-surface-700 hover:bg-surface-200"
-										>
-											{tag}
-										</a>
-									{/each}
-								</div>
-							{/if}
-						</article>
-					{/each}
+				<label for="kb-search-input" class="sr-only">Search Knowledge Base</label>
+				<div class="relative min-w-0 flex-1">
+					<Search
+						class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-surface-400"
+						aria-hidden="true"
+					/>
+					<input
+						id="kb-search-input"
+						name="q"
+						type="search"
+						autocomplete="off"
+						maxlength={KNOWLEDGE_QUERY_MAX_LENGTH}
+						bind:this={searchInput}
+						bind:value={query}
+						oninput={(event) => search.input(event.currentTarget.value)}
+						aria-keyshortcuts="/"
+						placeholder="Search workflows, payer rules, or codes (e.g. CO-197)…"
+						class="input w-full bg-white pl-9 text-sm"
+					/>
 				</div>
-			{/if}
-		</section>
-	{:else}
-		<section class="space-y-3" aria-label="Knowledge Base pages">
-			{#if data.activeTag}
-				<div class="flex flex-wrap items-center justify-between gap-2 text-sm text-surface-600">
-					<p>
-						Showing pages tagged <span class="font-semibold text-surface-900">{data.activeTag}</span>
-					</p>
-					<a href="/knowledge" class="text-xs font-medium text-primary-600 hover:underline">
-						Show all pages
-					</a>
-				</div>
-			{/if}
-
-			{#if data.pages.length === 0}
-				<div
-					class="card border border-surface-200 bg-white px-6 py-10 text-center text-sm text-surface-600"
+				<button type="submit" class="btn shrink-0 preset-filled-primary-500 btn-sm">Search</button>
+			</div>
+		</form>
+		{#if view.activeTag}
+			<p class="mt-2 flex flex-wrap items-center gap-2 text-sm text-surface-600">
+				<span>Tag:</span>
+				<a
+					href={buildKnowledgeHref({ q: view.query })}
+					aria-label="Remove tag filter {view.activeTag}"
+					data-testid="kb-active-tag"
+					class="inline-flex max-w-full items-center gap-1 rounded-full preset-tonal-primary px-2.5 py-0.5 text-xs font-medium text-primary-700 hover:underline"
 				>
-					<p class="font-medium text-surface-800">
-						{data.activeTag ? 'No Knowledge Base pages have this tag.' : 'No Knowledge Base pages yet.'}
-					</p>
-					{#if canWrite && !data.activeTag}
-						<a href="/knowledge/new" class="mt-3 btn preset-filled-primary-500 btn-sm">
-							Create the first page
-						</a>
+					<span class="min-w-0 break-words">{view.activeTag}</span>
+					<X class="h-3 w-3 shrink-0" aria-hidden="true" />
+				</a>
+			</p>
+		{/if}
+	</div>
+
+	<div class="grid gap-6 md:grid-cols-[240px_minmax(0,1fr)]">
+		<!-- Desktop rail -->
+		<aside class="hidden space-y-5 md:block" aria-label="Browse Knowledge Base">
+			{#if view.recent.length > 0}
+				<section aria-labelledby="kb-rail-recent">
+					<h2
+						id="kb-rail-recent"
+						class="mb-1 px-2 text-xs font-semibold tracking-wide text-surface-500 uppercase"
+					>
+						Recent
+					</h2>
+					{@render recentLinks()}
+				</section>
+			{/if}
+			<section aria-labelledby="kb-rail-tags">
+				<h2
+					id="kb-rail-tags"
+					class="mb-1 px-2 text-xs font-semibold tracking-wide text-surface-500 uppercase"
+				>
+					Browse tags
+				</h2>
+				{@render tagLinks()}
+			</section>
+			{#if data.canManage}
+				<div class="border-t border-surface-200 pt-3">{@render deletedLink()}</div>
+			{/if}
+		</aside>
+
+		<!-- Mobile browse controls -->
+		<div class="space-y-2 md:hidden">
+			{#if view.recent.length > 0}
+				<details class="card border border-surface-200 bg-white">
+					<summary class="cursor-pointer px-4 py-2.5 text-sm font-medium text-surface-800">
+						Recent
+					</summary>
+					<div class="border-t border-surface-200 p-2">{@render recentLinks()}</div>
+				</details>
+			{/if}
+			<details class="card border border-surface-200 bg-white">
+				<summary class="cursor-pointer px-4 py-2.5 text-sm font-medium text-surface-800">
+					Browse tags
+				</summary>
+				<div class="border-t border-surface-200 p-2">{@render tagLinks()}</div>
+			</details>
+			{#if data.canManage}
+				{@render deletedLink()}
+			{/if}
+		</div>
+
+		<div class="min-w-0 space-y-3" aria-busy={view.pending}>
+			<div class="text-sm text-surface-600" role="status" data-testid="kb-search-status">
+				{statusText}
+				{#if view.mode === 'search' && !view.pending && limitReached}
+					<span class="text-surface-500">
+						Only the first {KNOWLEDGE_LANDING_SEARCH_LIMIT} are listed. Add words or a tag to narrow the
+						search.
+					</span>
+				{/if}
+			</div>
+
+			{#if view.queryError}
+				<div
+					class="rounded-base border-l-4 border-amber-500 bg-amber-50 p-4 text-sm text-amber-950"
+					role="alert"
+				>
+					<p>{view.queryError}</p>
+					{#if view.canRetry}
+						<button
+							type="button"
+							class="mt-2 btn preset-tonal btn-sm"
+							onclick={() => search.retry()}
+						>
+							Try again
+						</button>
 					{/if}
 				</div>
+			{:else if view.mode === 'search'}
+				<section aria-label="Search results">
+					{#if view.sections.length > 0}
+						<ul class="divide-y divide-surface-200 card border border-surface-200 bg-white">
+							{#each view.sections as section (section.citation_id)}
+								<li class="p-4 hover:bg-surface-50">
+									<div class="sm:flex sm:items-baseline sm:justify-between sm:gap-4">
+										<h2 class="min-w-0 text-base font-semibold break-words">
+											<a href={section.path} class="text-primary-700 hover:underline">
+												{section.title}
+												{#if section.heading}
+													<span class="font-normal text-surface-600">→ {section.heading}</span>
+												{/if}
+											</a>
+										</h2>
+										<p class="shrink-0 text-xs text-surface-500">
+											Updated {formatDate(section.updated)}
+										</p>
+									</div>
+									{#if section.excerpt}
+										<p class="mt-1 line-clamp-2 text-sm break-words text-surface-700">
+											{section.excerpt}
+										</p>
+									{/if}
+								</li>
+							{/each}
+						</ul>
+					{:else if !view.pending}
+						<div
+							class="card border border-surface-200 bg-white px-6 py-10 text-center text-sm text-surface-600"
+						>
+							<p class="font-medium text-surface-800">
+								Nothing matches “{view.query}”{view.activeTag ? ` tagged ${view.activeTag}` : ''}.
+							</p>
+							<p class="mt-1">
+								Try fewer or different words{view.activeTag ? ', or remove the tag filter' : ''}.
+							</p>
+						</div>
+					{/if}
+				</section>
 			{:else}
-				<ul class="divide-y divide-surface-200 card border border-surface-200 bg-white shadow-sm">
-					{#each data.pages as item (item.id)}
-						<li class="p-4 transition-colors hover:bg-surface-50">
-							<div class="flex flex-wrap items-baseline justify-between gap-2">
-								<a
-									href={item.path}
-									class="text-base font-semibold text-primary-700 hover:underline"
-								>
-									{item.title}
-								</a>
-								<span class="text-xs text-surface-500">Updated {formatDate(item.updated_at)}</span>
-							</div>
-							{#if item.tags.length > 0}
-								<div class="mt-2 flex flex-wrap gap-1.5">
-									{#each item.tags as tag (tag)}
-										<a
-											href={buildKnowledgeHref({ q: null, tag, cursor: null })}
-											class="rounded-full bg-surface-100 px-2.5 py-0.5 text-xs font-medium text-surface-700 hover:bg-surface-200"
-										>
-											{tag}
-										</a>
-									{/each}
-								</div>
-							{/if}
-						</li>
-					{/each}
-				</ul>
+				<section class="space-y-3" aria-label="Knowledge Base pages">
+					{#if view.pages.length > 0}
+						<ul class="divide-y divide-surface-200 card border border-surface-200 bg-white">
+							{#each view.pages as item (item.id)}
+								<li class="p-4 hover:bg-surface-50">
+									<div class="sm:flex sm:items-baseline sm:justify-between sm:gap-4">
+										<h2 class="min-w-0 text-base font-semibold break-words">
+											<a href={item.path} class="text-primary-700 hover:underline">{item.title}</a>
+										</h2>
+										<p class="shrink-0 text-xs text-surface-500">
+											Updated {formatDate(item.updated_at)}
+										</p>
+									</div>
+									{#if item.excerpt}
+										<p class="mt-1 line-clamp-2 text-sm break-words text-surface-700">
+											{item.excerpt}
+										</p>
+									{/if}
+									{#if item.tags.length > 0}
+										<ul class="mt-2 flex flex-wrap items-center gap-1.5" aria-label="Tags">
+											{#each item.tags.slice(0, ROW_TAG_LIMIT) as tag (tag)}
+												<li>
+													<a
+														href={buildKnowledgeHref({ tag })}
+														class="rounded-full bg-surface-100 px-2.5 py-0.5 text-xs font-medium break-words text-surface-700 hover:bg-surface-200 hover:underline"
+													>
+														{tag}
+													</a>
+												</li>
+											{/each}
+											{#if item.tags.length > ROW_TAG_LIMIT}
+												<li class="text-xs text-surface-500">
+													+{item.tags.length - ROW_TAG_LIMIT} more
+												</li>
+											{/if}
+										</ul>
+									{/if}
+								</li>
+							{/each}
+						</ul>
 
-				{#if data.cursor || data.next_cursor}
-					<nav
-						class="flex items-center justify-between pt-2"
-						aria-label="Knowledge Base pagination"
-					>
-						<div>
-							{#if data.cursor}
-								<a
-									href={buildKnowledgeHref({ cursor: null })}
-									class="btn preset-tonal btn-sm"
-								>
-									First page
-								</a>
-							{/if}
+						{#if view.cursor || view.next_cursor}
+							<nav
+								class="flex items-center justify-between pt-2"
+								aria-label="Knowledge Base pagination"
+							>
+								<div>
+									{#if view.cursor}
+										<a
+											href={buildKnowledgeHref({ tag: view.activeTag })}
+											class="btn preset-tonal btn-sm"
+										>
+											First page
+										</a>
+									{/if}
+								</div>
+								<div>
+									{#if view.next_cursor}
+										<a
+											href={buildKnowledgeHref({ tag: view.activeTag, cursor: view.next_cursor })}
+											class="btn preset-tonal btn-sm"
+											rel="next"
+										>
+											Next page
+										</a>
+									{/if}
+								</div>
+							</nav>
+						{/if}
+					{:else if !view.pending}
+						<div
+							class="card border border-surface-200 bg-white px-6 py-10 text-center text-sm text-surface-600"
+						>
+							<p class="font-medium text-surface-800">
+								{view.activeTag
+									? 'No Knowledge Base pages have this tag.'
+									: 'No Knowledge Base pages yet.'}
+							</p>
+							<div class="mt-3 flex flex-wrap justify-center gap-2">
+								{#if canWrite && !view.activeTag}
+									<a href="/knowledge/new" class="btn preset-filled-primary-500 btn-sm">
+										Create the first page
+									</a>
+								{/if}
+								{#if data.canManage}
+									<a href="/knowledge/history" class="btn preset-tonal btn-sm">
+										View deleted pages
+									</a>
+								{/if}
+							</div>
 						</div>
-						<div>
-							{#if data.next_cursor}
-								<a
-									href={buildKnowledgeHref({ cursor: data.next_cursor })}
-									class="btn preset-tonal btn-sm"
-									rel="next"
-								>
-									Next page
-								</a>
-							{/if}
-						</div>
-					</nav>
-				{/if}
+					{/if}
+				</section>
 			{/if}
-		</section>
-	{/if}
+		</div>
+	</div>
 </div>

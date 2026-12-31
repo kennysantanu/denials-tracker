@@ -23,17 +23,23 @@ import {
 	prepareKnowledgePageContent,
 	type PreparedKnowledgeSection
 } from '$lib/knowledge/content.mjs';
+import { knowledgeExcerpt } from '$lib/knowledge/excerpt';
 import { prepareKnowledgeSearchQuery } from '$lib/knowledge/search.mjs';
 import {
 	KnowledgeServiceError,
 	dbCreateKnowledgePage,
 	dbDeleteKnowledgePage,
+	dbGetKnowledgeActorUsernames,
 	dbGetKnowledgePageBySlug,
+	dbGetKnowledgeRecoveryPage,
 	dbGetKnowledgeRevision,
+	dbGetKnowledgeRevisionMetadata,
 	dbImportKnowledgePage,
+	dbListKnowledgeExcerptSources,
 	dbListKnowledgePages,
 	dbListKnowledgeRevisions,
 	dbListKnowledgeTags,
+	dbListRecentKnowledgePages,
 	dbReplaceKnowledgePage,
 	dbResolveKnowledgeTitles,
 	dbRestoreKnowledgeRevision,
@@ -50,7 +56,10 @@ import {
 	type KnowledgePageDetail,
 	type KnowledgePageList,
 	type KnowledgePageLookup,
+	type KnowledgePageSummary,
+	type KnowledgeRecoveryPage,
 	type KnowledgeRevisionDetail,
+	type KnowledgeRevisionMetadata,
 	type KnowledgeRevisionSummary,
 	type KnowledgeSearchSectionResult,
 	type KnowledgeTagEntry,
@@ -135,7 +144,23 @@ export interface ImportKnowledgeInput {
 	sectionIds?: readonly string[];
 }
 
-export type PageList = KnowledgePageList;
+/** UI-only list enrichment, kept apart from the validated list input. */
+export interface ListKnowledgePresentation {
+	/** Add a bounded plain-text excerpt per listed page. */
+	excerpts?: boolean;
+	/** Add the shared Recent pages on the unfiltered first page. */
+	recent?: boolean;
+}
+
+export type PageList = KnowledgePageList & {
+	recent?: KnowledgePageSummary[];
+	excerpts?: Map<string, string>;
+};
+export interface KnowledgeAttribution {
+	author: string | null;
+	editor: string | null;
+	editorDiffers: boolean;
+}
 export type PageLookup = KnowledgePageLookup;
 export type TagList = { tags: KnowledgeTagEntry[] };
 export type Suggestions =
@@ -446,19 +471,64 @@ function assertPreparedContentSafe(prepared: ReturnType<typeof prepareKnowledgeP
 // Read operations (caller client + RLS)
 // ---------------------------------------------------------------------------
 
+const KNOWLEDGE_RECENT_LIMIT = 5;
+
+/**
+ * Builds plain-text excerpts for an already paginated list. Excerpts are optional
+ * decoration, so a failed read leaves rows without one instead of failing the list.
+ */
+async function readExcerpts(
+	client: KnowledgeDbClient,
+	pageIds: string[]
+): Promise<Map<string, string>> {
+	const excerpts = new Map<string, string>();
+	try {
+		for (const [pageId, sources] of await dbListKnowledgeExcerptSources(client, pageIds)) {
+			for (const source of sources) {
+				const excerpt = knowledgeExcerpt(source);
+				if (excerpt) {
+					excerpts.set(pageId, excerpt);
+					break;
+				}
+			}
+		}
+	} catch (err) {
+		console.error(
+			'[knowledge] excerpt read failed:',
+			err instanceof KnowledgeServiceError ? err.code : 'unknown'
+		);
+	}
+	return excerpts;
+}
+
 export async function listKnowledgePages(
 	reader: KnowledgeReader,
-	input: ListKnowledgeInput = {}
+	input: ListKnowledgeInput = {},
+	presentation: ListKnowledgePresentation = {}
 ): Promise<PageList> {
 	const userId = await requireReadAccess(reader);
 	const parsed = parseOrThrow(listKnowledgeInputSchema, input, 'Invalid list parameters.');
 
-	const result = await dbListKnowledgePages(reader.event.locals.supabase, {
-		tag: parsed.tag,
-		limit: parsed.limit,
-		cursor: parsed.cursor,
-		deleted: false
-	});
+	const client = reader.event.locals.supabase;
+	const includeRecent = presentation.recent === true && !parsed.tag && !parsed.cursor;
+	const [list, recent] = await Promise.all([
+		dbListKnowledgePages(client, {
+			tag: parsed.tag,
+			limit: parsed.limit,
+			cursor: parsed.cursor,
+			deleted: false
+		}),
+		includeRecent ? dbListRecentKnowledgePages(client, KNOWLEDGE_RECENT_LIMIT) : undefined
+	]);
+
+	const result: PageList = { ...list };
+	if (recent) result.recent = recent;
+	if (presentation.excerpts === true) {
+		result.excerpts = await readExcerpts(
+			client,
+			[...list.pages, ...(recent ?? [])].map((page) => page.id)
+		);
+	}
 
 	logAudit(
 		buildEventContext(reader.event.locals, userId),
@@ -527,6 +597,23 @@ export async function getKnowledgePage(reader: KnowledgeReader, slug: string): P
 	);
 
 	return lookup;
+}
+
+/**
+ * Reads display labels for an already loaded page. The database rechecks page
+ * visibility; labels are optional, so an unavailable read yields nulls.
+ */
+export async function getKnowledgeAttribution(
+	reader: KnowledgeReader,
+	page: Pick<KnowledgePageDetail, 'id' | 'created_by' | 'updated_by'>
+): Promise<KnowledgeAttribution> {
+	const editorDiffers = page.created_by !== page.updated_by;
+	try {
+		const labels = await dbGetKnowledgeActorUsernames(reader.event.locals.supabase, page.id);
+		return { author: labels.author, editor: labels.editor, editorDiffers };
+	} catch {
+		return { author: null, editor: null, editorDiffers };
+	}
 }
 
 export async function listKnowledgeTags(
@@ -599,6 +686,14 @@ export async function resolveKnowledgeTitles(
 	if (normalizedKeys.length === 0) return Object.create(null) as KnowledgeLinkMap;
 
 	return dbResolveKnowledgeTitles(reader.event.locals.supabase, normalizedKeys);
+}
+
+export async function canWriteKnowledge(reader: KnowledgeReader): Promise<boolean> {
+	const [readAuth, writeAuth] = await Promise.all([
+		authorize(reader.event, 'knowledge.read'),
+		authorize(reader.event, 'knowledge.write')
+	]);
+	return readAuth.allowed && writeAuth.allowed;
 }
 
 // ---------------------------------------------------------------------------
@@ -712,6 +807,62 @@ export async function getKnowledgeRevision(
 		buildReadAuditDetails(reader, { revisionId: validRevisionId })
 	);
 
+	return revision;
+}
+
+/** Reads display labels for one history page of revisions in a single batch. */
+export async function getKnowledgeRevisionActors(
+	reader: KnowledgeReader,
+	pageId: string,
+	revisionIds: readonly string[]
+): Promise<Map<string, string | null>> {
+	await requireRecoveryAccess(reader.event, pageId);
+	try {
+		const labels = await dbGetKnowledgeActorUsernames(
+			reader.event.locals.supabase,
+			pageId,
+			revisionIds
+		);
+		return labels.revisions;
+	} catch {
+		return new Map();
+	}
+}
+
+/**
+ * Pre-check reads for recovery actions. They return only the state needed to
+ * validate a submission, never page content, and are intentionally excluded from
+ * view audits; the mutation itself is audited.
+ */
+export async function getKnowledgeRecoveryPage(
+	reader: KnowledgeReader,
+	slug: string
+): Promise<KnowledgeRecoveryPage> {
+	await requireRecoveryAccess(reader.event);
+	const normalizedSlug = parseOrThrow(knowledgeSlugSchema, slug, 'Invalid page slug.');
+	const page = await dbGetKnowledgeRecoveryPage(reader.event.locals.supabase, normalizedSlug);
+	if (!page) {
+		throw new KnowledgeServiceError(404, 'not_found', 'Knowledge page not found.');
+	}
+	return page;
+}
+
+export async function getKnowledgeRevisionMetadata(
+	reader: KnowledgeReader,
+	pageId: string,
+	revisionId: string
+): Promise<KnowledgeRevisionMetadata> {
+	const validPageId = parseOrThrow(knowledgeUuidSchema, pageId, 'Invalid page ID.');
+	const validRevisionId = parseOrThrow(knowledgeUuidSchema, revisionId, 'Invalid revision ID.');
+	await requireRecoveryAccess(reader.event, validPageId);
+	const revision = await dbGetKnowledgeRevisionMetadata(
+		reader.event.locals.supabase,
+		validPageId,
+		validRevisionId
+	);
+	if (!revision) {
+		throw new KnowledgeServiceError(404, 'not_found', 'Knowledge revision not found.');
+	}
 	return revision;
 }
 
