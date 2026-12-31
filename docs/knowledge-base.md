@@ -149,15 +149,16 @@ The error intentionally reveals no information about the owning page or whether 
 3. **Run a read-only alias lookup when UI views do not identify the owner** (for example when the title is an older historical alias of a renamed page). Have an authorized database operator run:
    ```sql
    SELECT
-     a.title_key,
-     a.slug AS alias_slug,
+     a.key AS title_key,
+     a.is_current,
      p.id AS page_id,
      p.title AS current_title,
      p.slug AS current_slug,
      p.deleted_at
    FROM public.knowledge_aliases a
    JOIN public.knowledge_pages p ON p.id = a.page_id
-   WHERE a.title_key = '<normalized_title_key>';
+   WHERE a.kind = 'title'
+     AND a.key = '<normalized_title_key>';
    ```
 4. **Choose the authorized action based on ownership:**
    - **The intended page owns the claim and is active:** edit that existing page directly. A writer can rename that same page back to its own historical title to reclaim it.

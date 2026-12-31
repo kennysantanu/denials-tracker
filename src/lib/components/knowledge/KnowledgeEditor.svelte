@@ -82,11 +82,15 @@
 		error: string | null;
 		code: string | null;
 		fields: KnowledgeEditorFieldError[];
+		ambiguousCommit: boolean;
+		signIn: boolean;
+	}
+
+	/** A stale save that still has to be reviewed. Only accepting a review clears it. */
+	interface Conflict {
 		currentUpdatedAt: string | null;
 		canonicalPath: string | null;
-		ambiguousCommit: boolean;
 		latest: KnowledgeEditorLatest | null;
-		signIn: boolean;
 	}
 
 	interface Baseline {
@@ -118,10 +122,7 @@
 		error: null,
 		code: null,
 		fields: [],
-		currentUpdatedAt: null,
-		canonicalPath: null,
 		ambiguousCommit: false,
-		latest: null,
 		signIn: false
 	};
 
@@ -148,12 +149,14 @@
 			error: formError,
 			code: formCode,
 			fields: fieldErrors,
-			currentUpdatedAt,
-			canonicalPath,
 			ambiguousCommit,
-			latest,
 			signIn: false
 		}))
+	);
+	let conflict = $state.raw<Conflict | null>(
+		untrack(() =>
+			formCode === 'version_conflict' ? { currentUpdatedAt, canonicalPath, latest } : null
+		)
 	);
 	let shownPreview = $state.raw(untrack(() => preview));
 
@@ -162,6 +165,8 @@
 	);
 	let previewedKey = $state(untrack(() => (preview ? versionKey(draft) : null)));
 	let conflictDraft = $state.raw<KnowledgeVersion>(untrack(() => draft));
+	/** Counts comparisons, because an unchanged draft can meet a newer saved version. */
+	let conflictKey = $state(0);
 
 	let enhanced = $state(false);
 	let submitting = $state<'save' | 'preview' | null>(null);
@@ -175,11 +180,11 @@
 	let bodyEl = $state<HTMLTextAreaElement>();
 	let tagsEl = $state<HTMLInputElement>();
 	let saveButton = $state<HTMLButtonElement>();
-	let messageEl = $state<HTMLElement>();
+	let conflictEl = $state<HTMLElement>();
+	let errorEl = $state<HTMLElement>();
 
 	let dirty = $derived(versionKey(draft) !== versionKey(baseline.version));
 	let previewStale = $derived(shownPreview !== null && previewedKey !== versionKey(draft));
-	let isConflict = $derived(outcome.code === 'version_conflict');
 
 	function hasPhiErrors(code: string | null): boolean {
 		return code === 'phi_lint_failed';
@@ -208,7 +213,7 @@
 
 	onMount(() => {
 		enhanced = true;
-		if (outcome.error) messageEl?.focus();
+		focusMessage();
 	});
 
 	// Covers in-app navigation, reload, and closing the tab.
@@ -224,27 +229,42 @@
 
 	// ── Submission ──────────────────────────────────────────────────────────
 
+	const text = (value: unknown) => (typeof value === 'string' ? value : null);
+
 	function readOutcome(data: Record<string, unknown> | undefined): Outcome {
-		const text = (value: unknown) => (typeof value === 'string' ? value : null);
 		return {
 			error: text(data?.error) ?? 'The page could not be submitted. Your draft is unchanged.',
 			code: text(data?.code),
 			fields: Array.isArray(data?.fields) ? (data.fields as KnowledgeEditorFieldError[]) : [],
-			currentUpdatedAt: text(data?.current_updated_at),
-			canonicalPath: text(data?.canonical_path),
 			ambiguousCommit: data?.ambiguousCommit === true,
-			latest: (data?.latest as KnowledgeEditorLatest | null | undefined) ?? null,
 			signIn: false
 		};
 	}
 
+	function readConflict(data: Record<string, unknown> | undefined): Conflict {
+		return {
+			currentUpdatedAt: text(data?.current_updated_at),
+			canonicalPath: text(data?.canonical_path),
+			latest: (data?.latest as KnowledgeEditorLatest | null | undefined) ?? null
+		};
+	}
+
+	/** Starts a new review, dropping every choice made in the previous one. */
+	function compareDraft() {
+		conflictDraft = draft;
+		conflictKey += 1;
+	}
+
+	function focusMessage() {
+		(outcome.code === 'version_conflict' ? conflictEl : errorEl)?.focus();
+	}
+
 	async function showFailure(next: Outcome) {
 		outcome = next;
-		if (next.code === 'version_conflict') conflictDraft = draft;
 		if (hasPhiErrors(next.code)) noticeOpen = true;
 		activePane = 'edit';
 		await tick();
-		messageEl?.focus();
+		focusMessage();
 	}
 
 	function describeRequestError(
@@ -301,15 +321,19 @@
 				} else if (result.type === 'success') {
 					shownPreview = (result.data?.preview as KnowledgeEditorPreview | undefined) ?? null;
 					previewedKey = submittedKey;
-					// A pending conflict still has to be resolved before saving.
-					if (!isConflict) outcome = NO_OUTCOME;
+					outcome = NO_OUTCOME;
 					activePane = 'preview';
 					await applyAction(result);
 					if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
 					notice = 'Preview updated.';
 				} else if (result.type === 'failure') {
 					await applyAction(result);
-					await showFailure(readOutcome(result.data));
+					const next = readOutcome(result.data);
+					if (next.code === 'version_conflict') {
+						conflict = readConflict(result.data);
+						compareDraft();
+					}
+					await showFailure(next);
 				} else {
 					await showFailure(describeRequestError(kind, result));
 				}
@@ -327,7 +351,7 @@
 	}
 
 	async function acceptReview(merged: KnowledgeVersion | null) {
-		const current = outcome.latest;
+		const current = conflict?.latest;
 		if (!current) return;
 		if (merged) {
 			title = merged.title;
@@ -336,6 +360,7 @@
 		}
 		baseline = { version: normalizeVersion(current), isMergeBase: true };
 		versionToken = current.updated_at;
+		conflict = null;
 		outcome = NO_OUTCOME;
 		notice = 'Your draft now builds on the latest version. Save to publish it.';
 		await tick();
@@ -552,7 +577,7 @@
 		].filter((field) => field.errors.length > 0)
 	);
 	let effectiveReloadHref = $derived(
-		reloadHref ?? (outcome.canonicalPath ? `${outcome.canonicalPath}/edit` : cancelHref)
+		reloadHref ?? (conflict?.canonicalPath ? `${conflict.canonicalPath}/edit` : cancelHref)
 	);
 
 	function focusField(event: MouseEvent, id: string) {
@@ -586,9 +611,9 @@
 		</p>
 	</details>
 
-	{#if isConflict}
+	{#if conflict}
 		<div
-			bind:this={messageEl}
+			bind:this={conflictEl}
 			tabindex="-1"
 			class="rounded-base border-l-4 border-amber-500 bg-amber-50 p-4 text-sm text-amber-950"
 			role="alert"
@@ -596,64 +621,66 @@
 		>
 			<p class="font-semibold">This page changed since you loaded it.</p>
 			<p class="mt-1">Nothing was saved, and your draft is still here.</p>
-			{#if outcome.currentUpdatedAt && !outcome.latest}
+			{#if conflict.currentUpdatedAt && !conflict.latest}
 				<p class="mt-1 text-xs text-amber-900">
-					Latest saved version: <span class="font-mono">{outcome.currentUpdatedAt}</span>
+					Latest saved version: <span class="font-mono">{conflict.currentUpdatedAt}</span>
 				</p>
 			{/if}
 			<div class="mt-3 flex flex-wrap gap-2">
-				{#if !outcome.latest}
+				{#if !conflict.latest}
 					<a href={effectiveReloadHref} data-sveltekit-reload class="btn preset-tonal btn-sm">
 						Reload latest version
 					</a>
 				{:else if !enhanced}
 					<a
-						href="{outcome.latest.path}/edit"
+						href="{conflict.latest.path}/edit"
 						target="_blank"
 						class="btn preset-filled-primary-500 btn-sm"
 					>
 						Edit the latest version in a new tab
 					</a>
 				{/if}
-				{#if outcome.canonicalPath}
-					<a href={outcome.canonicalPath} target="_blank" class="btn preset-tonal btn-sm">
+				{#if conflict.canonicalPath}
+					<a href={conflict.canonicalPath} target="_blank" class="btn preset-tonal btn-sm">
 						View current page
 					</a>
 				{/if}
 			</div>
 		</div>
 
-		{#if outcome.latest && enhanced}
-			{#key conflictDraft}
+		{#if conflict.latest && enhanced}
+			{#key conflictKey}
 				<KnowledgeConflictReview
 					base={baseline.isMergeBase ? baseline.version : null}
 					mine={conflictDraft}
-					latest={outcome.latest}
+					latest={conflict.latest}
 					draftChanged={versionKey(conflictDraft) !== versionKey(draft)}
 					onaccept={acceptReview}
-					oncompareagain={() => (conflictDraft = draft)}
+					oncompareagain={compareDraft}
 				/>
 			{/key}
-		{:else if outcome.latest}
+		{:else if conflict.latest}
 			<!-- Without scripting: copy anything needed into the fresh editor by hand. -->
 			<section class="space-y-2 card border border-surface-200 bg-white p-4 text-sm">
 				<h2 class="font-semibold text-surface-900">Latest saved version</h2>
-				<p class="break-words">Title: {outcome.latest.title}</p>
-				<p class="break-words">Tags: {outcome.latest.tags.join(', ') || 'none'}</p>
+				<p class="break-words">Title: {conflict.latest.title}</p>
+				<p class="break-words">Tags: {conflict.latest.tags.join(', ') || 'none'}</p>
 				<label for="kb-latest-body" class="block">Latest saved text</label>
 				<textarea
 					id="kb-latest-body"
 					readonly
 					rows="10"
 					class="textarea w-full bg-surface-50 font-mono text-sm"
-					value={outcome.latest.body_markdown}
+					value={conflict.latest.body_markdown}
 				></textarea>
 				<p>Your submitted draft is in the form below.</p>
 			</section>
 		{/if}
-	{:else if outcome.error}
+	{/if}
+
+	{#if outcome.error && outcome.code !== 'version_conflict'}
 		<div
-			bind:this={messageEl}
+			bind:this={errorEl}
 			tabindex="-1"
 			class="rounded-base border-l-4 border-error-500 bg-error-50 p-4 text-sm text-error-700"
 			role="alert"

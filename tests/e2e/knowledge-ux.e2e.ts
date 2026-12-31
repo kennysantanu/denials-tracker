@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Page, TestInfo } from '@playwright/test';
+import type { Locator, Page, TestInfo } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database, Json } from '../../src/lib/supabase';
 import { prepareKnowledgePageContent } from '../../src/lib/knowledge/content.mjs';
@@ -248,6 +248,32 @@ function horizontalOverflow(page: Page) {
 
 async function capture(page: Page, testInfo: TestInfo, name: string) {
 	await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
+}
+
+/** Captures a view after checking that it fits the screen. */
+async function settle(page: Page, testInfo: TestInfo, name: string) {
+	expect(await horizontalOverflow(page), name).toBeLessThanOrEqual(1);
+	await capture(page, testInfo, name);
+}
+
+/** Opens AI chat from the phone menu and checks that it takes clicks over `covered`. */
+async function expectChatAbove(page: Page, testInfo: TestInfo, covered: Locator, name: string) {
+	const box = (await covered.boundingBox())!;
+	await page.getByRole('button', { name: 'User menu' }).click();
+	await page.getByRole('menuitem', { name: 'AI Chat' }).click();
+	const chat = page.getByRole('dialog', { name: 'AI Assistant' });
+	await expect(chat).toBeVisible();
+	// The chat fills the phone screen, so page and chat coordinates match. A trial
+	// click fails when anything outside the chat would receive it.
+	await chat.click({
+		trial: true,
+		position: { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+	});
+	await chat.locator('textarea').click();
+	await expect(chat.locator('textarea')).toBeFocused();
+	await capture(page, testInfo, name);
+	await chat.getByRole('button', { name: 'Close', exact: true }).click();
+	await expect(chat).toBeHidden();
 }
 
 const BODY = {
@@ -676,12 +702,17 @@ test.describe('Knowledge Base staff workflows', () => {
 				await b.goto(`${page.path}/edit`);
 				await bodyOf(b).fill('Unsaved text.');
 				await expect(b.getByTestId('kb-editor-status')).toContainText('Unsaved changes');
-				b.once('dialog', (dialog) => dialog.dismiss());
-				await b.getByRole('link', { name: 'Cancel' }).click();
+				// The prompt opens some time after the click, so each click waits for its own
+				// prompt. Answering inside the wait keeps an open prompt from blocking the click.
+				const cancelAndAnswer = (answer: 'accept' | 'dismiss') =>
+					Promise.all([
+						b.waitForEvent('dialog').then((dialog) => dialog[answer]()),
+						b.getByRole('link', { name: 'Cancel' }).click()
+					]);
+				await cancelAndAnswer('dismiss');
 				await expect(b).toHaveURL(`${page.path}/edit`);
 				await expect(bodyOf(b)).toHaveValue('Unsaved text.');
-				b.once('dialog', (dialog) => dialog.accept());
-				await b.getByRole('link', { name: 'Cancel' }).click();
+				await cancelAndAnswer('accept');
 				await expect(b).toHaveURL(page.path);
 				expect(await revisionIds(dbAdmin, page.id)).toHaveLength(4);
 			} finally {
@@ -787,13 +818,25 @@ test.describe('Knowledge Base staff workflows', () => {
 		dbAdmin
 	}, testInfo) => {
 		const tracked: Tracked = { users: [], pageIds: [] };
+		const { data: priorAi, error: priorAiError } = await dbAdmin
+			.from('preferences')
+			.select('name, value, data_type')
+			.eq('name', 'ai_enabled')
+			.single();
+		if (priorAiError) throw priorAiError;
 		try {
+			const { error: aiError } = await dbAdmin
+				.from('preferences')
+				.update({ value: 'true' })
+				.eq('name', 'ai_enabled');
+			if (aiError) throw aiError;
 			const manager = await createStaffUser(dbAdmin, tracked, 'layout', [
 				'knowledge.read',
 				'knowledge.write',
 				'knowledge.manage',
 				'admin.read',
-				'patient.read'
+				'patient.read',
+				'ai.chat'
 			]);
 			const word = uniqueWord();
 			const longBody = [
@@ -818,25 +861,33 @@ test.describe('Knowledge Base staff workflows', () => {
 				const context = await browser.newContext({ viewport });
 				try {
 					const p = await context.newPage();
-					const settle = async (name: string) => {
-						expect(await horizontalOverflow(p), `${name} at ${size}px`).toBeLessThanOrEqual(1);
-						await capture(p, testInfo, `${name}-${size}`);
-					};
+					const settleAs = (name: string) => settle(p, testInfo, `${name}-${size}`);
 					await signInAs(p, manager);
 
 					// Landing: the sticky search stays below the shell's own menus.
 					await p.goto('/knowledge');
 					await expect(p.getByRole('region', { name: 'Knowledge Base pages' })).toBeVisible();
-					await settle('landing');
+					await settleAs('landing');
 					if (mobile) {
 						await p.getByRole('button', { name: 'User menu' }).click();
 						await p.getByRole('menuitem', { name: 'Sign Out' }).click({ trial: true });
 					}
 					await p.goto(`/knowledge?q=${word}`);
 					await expect(p.getByTestId('kb-search-status')).toContainText('shown');
-					await settle('search');
+					await settleAs('search');
+					if (mobile) {
+						// Scrolled results leave the search bar stuck to the top of the page.
+						const scrolled = await p.locator('main').evaluate((main) => {
+							main.scrollTo(0, main.scrollHeight);
+							return main.scrollTop;
+						});
+						expect(scrolled).toBeGreaterThan(200);
+						const search = p.getByRole('search', { name: 'Search Knowledge Base' });
+						await expect(search).toBeInViewport({ ratio: 0.9 });
+						await expectChatAbove(p, testInfo, search, `chat-search-${size}`);
+					}
 					await p.goto('/knowledge/tags');
-					await settle('tags');
+					await settleAs('tags');
 
 					// Reader: contents on the left on desktop, above the article on a phone.
 					await p.goto(page.path);
@@ -851,7 +902,7 @@ test.describe('Knowledge Base staff workflows', () => {
 					} else {
 						expect(contentsBox.x + contentsBox.width).toBeLessThanOrEqual(articleBox.x);
 					}
-					await settle('reader');
+					await settleAs('reader');
 
 					const actions = p.getByTestId('kb-mobile-actions');
 					if (mobile) {
@@ -870,6 +921,7 @@ test.describe('Knowledge Base staff workflows', () => {
 						expect(barOnTop).toBe(false);
 						await capture(p, testInfo, `navigation-${size}`);
 						await p.getByRole('button', { name: 'Close menu' }).click();
+						await expectChatAbove(p, testInfo, actions, `chat-reader-${size}`);
 					} else {
 						await expect(actions).toBeHidden();
 						await contents.getByRole('link', { name: 'Part 5', exact: true }).click();
@@ -882,14 +934,14 @@ test.describe('Knowledge Base staff workflows', () => {
 					// Editor with a rendered preview.
 					await p.goto(`${page.path}/edit`);
 					await expect(p.getByRole('group', { name: 'Formatting' })).toBeVisible();
-					await settle('editor');
+					await settleAs('editor');
 					await p.getByRole('button', { name: 'Preview' }).click();
 					await expect(p.getByTestId('kb-preview')).toBeVisible();
-					await settle('preview');
+					await settleAs('preview');
 
 					// History with the confirmation dialog open.
 					await p.goto(`${page.path}/history`);
-					await settle('history');
+					await settleAs('history');
 					const deleteButton = p.getByRole('button', { name: 'Delete page' });
 					await expect(async () => {
 						if (!(await deleteButton.isVisible())) {
@@ -903,9 +955,106 @@ test.describe('Knowledge Base staff workflows', () => {
 					const box = (await dialog.boundingBox())!;
 					expect(box.x).toBeGreaterThanOrEqual(0);
 					expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
-					await settle('delete');
+					await settleAs('delete');
 					await p.keyboard.press('Escape');
 					await expect(dialog).toBeHidden();
+				} finally {
+					await context.close();
+				}
+			}
+		} finally {
+			await dbAdmin.from('preferences').upsert(priorAi, { onConflict: 'name' });
+			await cleanup(dbAdmin, tracked);
+		}
+	});
+
+	test('conflict review, deleted pages, suggestions, and long tag lists fit both screens', async ({
+		browser,
+		dbAdmin
+	}, testInfo) => {
+		const tracked: Tracked = { users: [], pageIds: [] };
+		try {
+			const manager = await createStaffUser(dbAdmin, tracked, 'evidence', [
+				'knowledge.read',
+				'knowledge.write',
+				'knowledge.manage',
+				'admin.read',
+				'patient.read'
+			]);
+			const word = uniqueWord();
+			// The most tags a page may have, half of them at the longest allowed length.
+			// Seeding skips the app's tag sorting, and the database only accepts sorted tags.
+			const tags = Array.from({ length: 12 }, (_, index) => {
+				const tag = `${word}-${index}`;
+				return index % 2 === 0 ? tag : tag.padEnd(40, 'x');
+			}).sort();
+			const tagged = await seedPage(dbAdmin, tracked, manager, {
+				title: `Tagged guide ${word}`,
+				body: workflowBody(),
+				tags
+			});
+			const removed = await seedPage(dbAdmin, tracked, manager, {
+				title: `Removed guide ${word}`,
+				body: workflowBody()
+			});
+			await deletePage(dbAdmin, manager, removed);
+			let contested = await seedPage(dbAdmin, tracked, manager, {
+				title: `Contested guide ${word}`,
+				body: workflowBody()
+			});
+
+			for (const [size, viewport] of [
+				['1440', DESKTOP],
+				['390', MOBILE]
+			] as const) {
+				const context = await browser.newContext({ viewport });
+				try {
+					const p = await context.newPage();
+					const settleAs = (name: string) => settle(p, testInfo, `${name}-${size}`);
+					await signInAs(p, manager);
+
+					await p.goto('/knowledge/history');
+					await expect(p.getByRole('link', { name: removed.title })).toBeVisible();
+					await settleAs('deleted-pages');
+
+					await p.goto(tagged.path);
+					await expect(
+						p.getByRole('list', { name: 'Tags', exact: true }).getByRole('link')
+					).toHaveCount(tags.length);
+					await settleAs('many-tags');
+					if (size === '390') {
+						const contents = p.getByTestId('kb-toc-mobile');
+						await contents.locator('summary').click();
+						await expect(contents.getByRole('link', { name: 'Third step' })).toBeVisible();
+						await contents.evaluate((element) => element.scrollIntoView());
+						await settleAs('toc-open');
+					}
+
+					// Another save lands while this draft is open.
+					const body = p.locator('textarea[name="body_markdown"]');
+					await p.goto(`${contested.path}/edit`);
+					await expect(p.getByRole('group', { name: 'Formatting' })).toBeVisible();
+					contested = await editPage(
+						dbAdmin,
+						manager,
+						contested,
+						workflowBody({ ...BODY, appeal: `File the appeal in the portal (${size}).` })
+					);
+					await body.fill(workflowBody({ ...BODY, appeal: 'File the appeal by fax.' }));
+					await p.getByRole('button', { name: 'Save changes' }).click();
+					const review = p.getByTestId('kb-conflict-review');
+					await expect(review).toContainText('Overlap 1 of 1');
+					await review.evaluate((element) => element.scrollIntoView());
+					await settleAs('conflict');
+
+					// A fresh tab, because the draft above is still unsaved.
+					const editor = await context.newPage();
+					await editor.goto('/knowledge/new');
+					await expect(editor.getByRole('group', { name: 'Formatting' })).toBeVisible();
+					await editor.locator('textarea[name="body_markdown"]').fill(`See [[${tagged.title}`);
+					const menu = editor.getByRole('listbox', { name: 'Knowledge Base page suggestions' });
+					await expect(menu.getByRole('option', { name: tagged.title })).toBeInViewport();
+					await settle(editor, testInfo, `suggestions-${size}`);
 				} finally {
 					await context.close();
 				}

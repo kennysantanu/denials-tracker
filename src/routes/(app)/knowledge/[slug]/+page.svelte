@@ -11,7 +11,9 @@
 	let headingSections = $derived(
 		data.page.sections.flatMap(({ id, heading }) => (heading === null ? [] : [{ id, heading }]))
 	);
-	let hasMissingLinks = $derived(data.renderedHtml.includes('knowledge-link-missing'));
+	// Anchored to a tag, because page text may quote the class but always escapes "<".
+	const MISSING_LINK = /<a [^>]*class="knowledge-link knowledge-link-missing"/;
+	let hasMissingLinks = $derived(data.canWrite && MISSING_LINK.test(data.renderedHtml));
 </script>
 
 <svelte:head>

@@ -20,6 +20,7 @@ vi.mock('$app/state', () => ({
 }));
 
 import KnowledgePage from './+page.svelte';
+import ReadingPage from './[slug]/+page.svelte';
 import HistoryPage from './[slug]/history/+page.svelte';
 
 const UPDATED = '2026-12-30T12:00:00.000000Z';
@@ -155,6 +156,38 @@ describe('/knowledge landing page', () => {
 		await expect.element(page.getByRole('link', { name: 'Browse all tags' })).toBeVisible();
 		await expect.element(page.getByRole('link', { name: 'View deleted pages' })).toBeVisible();
 		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+	});
+});
+
+describe('/knowledge/[slug] page', () => {
+	const link =
+		'<p><a href="/knowledge/new?title=Aetna" rel="noopener noreferrer" class="knowledge-link knowledge-link-missing">Aetna</a></p>';
+	const prose = '<p>Style it with class="knowledge-link knowledge-link-missing".</p>';
+
+	it.each([
+		['shows', 'a writer and a missing link', true, link, 1],
+		['hides', 'a reader', false, link, 0],
+		['hides', 'text that only quotes the class', true, prose, 0]
+	])('%s the missing-page note for %s', async (_verb, _case, canWrite, renderedHtml, count) => {
+		render(ReadingPage, {
+			data: {
+				page: {
+					id: 'p1',
+					title: 'Appeals',
+					slug: 'appeals',
+					path: '/knowledge/appeals',
+					tags: [],
+					updated_at: UPDATED,
+					sections: []
+				},
+				attribution: { author: 'ana', editor: 'ana', editorDiffers: false },
+				renderedHtml,
+				canManage: false,
+				canWrite
+			}
+		} as never);
+		await expect.element(page.getByRole('article')).toBeVisible();
+		expect(page.getByText(/point to pages that do not exist yet/).elements()).toHaveLength(count);
 	});
 });
 

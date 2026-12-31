@@ -297,6 +297,37 @@ describe('KnowledgeEditor.svelte formatting and keys', () => {
 		await expect.element(body).not.toHaveFocus();
 	});
 
+	it('cancels page suggestions with Escape while they load, and Tab still indents', async () => {
+		let signal: AbortSignal | null | undefined;
+		let respond = (_response: Response) => {};
+		const fetchSpy = vi
+			.spyOn(window, 'fetch')
+			.mockImplementation(async () => Response.json({ suggestions: [] }))
+			.mockImplementationOnce((_input, init) => {
+				signal = init?.signal;
+				return new Promise((resolve) => (respond = resolve));
+			});
+		openEditor({ initialBody: '' });
+		await body.click();
+		await userEvent.keyboard('[[[[Gu');
+		await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+		expect(signal?.aborted).toBe(false);
+
+		await userEvent.keyboard('{Escape}');
+		expect(signal?.aborted).toBe(true);
+		await userEvent.keyboard('{Tab}');
+		await expect.element(body).toHaveValue('[[Gu  ');
+		await expect.element(body).toHaveFocus();
+		// Indenting starts a search of its own; the cancelled one must stay silent.
+		respond(
+			Response.json({ suggestions: [{ title: 'Guide', slug: 'guide', path: '/knowledge/guide' }] })
+		);
+		await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+		await expect
+			.element(page.getByRole('listbox', { name: 'Knowledge Base page suggestions' }))
+			.not.toBeInTheDocument();
+	});
+
 	it('switches between editing and preview on narrow screens', async () => {
 		await page.viewport(390, 844);
 		openEditor();
@@ -364,6 +395,96 @@ describe('KnowledgeEditor.svelte conflict review', () => {
 		await accept.click();
 		await expect.element(body).toHaveValue('one\n\ntwo\n\nboth\n');
 		await expect.element(title).toHaveValue('Guide v2');
+	});
+
+	const newer = {
+		...latest,
+		body_markdown: 'one\n\nTWO\n\nTHREE\n',
+		updated_at: '2026-12-30T14:00:00.000003Z'
+	};
+
+	it('reviews the newest version when an unchanged draft conflicts again', async () => {
+		openEditor();
+		await submitStale('ONE\n\ntwo\n\nthree\n', latest);
+		await save.click();
+		await app.sent[1].answer(conflict(newer));
+		await expect.element(page.getByTestId('kb-version-conflict')).toHaveFocus();
+
+		await accept.click();
+		await expect.element(body).toHaveValue('ONE\n\nTWO\n\nTHREE\n');
+		expect(token()).toBe(newer.updated_at);
+	});
+
+	it('asks for the overlap choice again when the saved version moved', async () => {
+		openEditor();
+		await submitStale('one\n\ntwo\n\nmine\n', latest);
+		await page.getByRole('radio', { name: 'Use my text' }).click();
+		await expect.element(accept).toBeEnabled();
+		await save.click();
+		await app.sent[1].answer(conflict({ ...newer, body_markdown: 'one\n\ntwo\n\nnewest\n' }));
+
+		await expect.element(accept).toBeDisabled();
+		await page.getByRole('radio', { name: 'Use the latest text' }).click();
+		await accept.click();
+		await expect.element(body).toHaveValue('one\n\ntwo\n\nnewest\n');
+	});
+
+	it('withdraws a manual confirmation when the saved version moved', async () => {
+		openEditor({
+			initialBody: 'my draft',
+			expectedUpdatedAt: '2026-12-30T11:00:00.000000Z',
+			formCode: 'version_conflict',
+			formError: 'Changed.',
+			latest
+		});
+		const reviewed = page.getByRole('checkbox', { name: /I compared both versions/ });
+		await reviewed.click();
+		await save.click();
+		await app.sent[0].answer(conflict(newer));
+		await expect
+			.element(page.getByRole('textbox', { name: 'Latest version text' }))
+			.toHaveValue(newer.body_markdown);
+		await expect.element(reviewed).not.toBeChecked();
+		await expect
+			.element(page.getByRole('button', { name: 'Continue with my draft' }))
+			.toBeDisabled();
+	});
+
+	it('keeps the review and its choices when a preview fails', async () => {
+		openEditor();
+		await submitStale('one\n\ntwo\n\nmine\n', latest);
+		await page.getByRole('radio', { name: 'Use the latest text' }).click();
+		const preview = page.getByRole('button', { name: 'Preview' });
+		await preview.click();
+		await app.sent[1].answer({
+			type: 'failure',
+			status: 400,
+			data: {
+				code: 'phi_lint_failed',
+				error: 'Not allowed.',
+				fields: [{ field: 'body_markdown', code: 'ssn' }]
+			}
+		});
+		const formError = page.getByTestId('kb-form-error');
+		await expect.element(formError).toHaveTextContent('Not allowed.');
+		await expect.element(formError).toHaveFocus();
+		await expect.element(body).toHaveAttribute('aria-invalid', 'true');
+		await expect.element(page.getByTestId('kb-version-conflict')).toBeVisible();
+		await expect.element(accept).toBeEnabled();
+		expect(token()).toBe(TOKEN);
+
+		// A preview that works clears the error and still leaves the conflict open.
+		await preview.click();
+		await app.sent[2].answer({
+			type: 'success',
+			status: 200,
+			data: { preview: { title: 'Guide', tags: [], html: '<p>Rendered</p>' } }
+		});
+		await expect.element(formError).not.toBeInTheDocument();
+		await accept.click();
+		await expect.element(body).toHaveValue('one\n\ntwo\n\nTHREE\n');
+		await expect.element(page.getByTestId('kb-version-conflict')).not.toBeInTheDocument();
+		expect(token()).toBe(LATEST_TOKEN);
 	});
 
 	it('asks for a manual review when the original version is unknown', async () => {
