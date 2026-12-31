@@ -83,16 +83,6 @@ function makePageData(overrides: Record<string, unknown> = {}) {
 		maxIdleTimeout: 30,
 		aiChatSystemPrompt: '',
 		aiReasoningEffort: 'low',
-		wikiEnabled: false,
-		wikiStatus: {
-			supported: true,
-			configured: false,
-			readable: false,
-			pageCount: null,
-			error: null,
-			scannedAt: null
-		},
-		wikiPath: null,
 		...overrides
 	};
 }
@@ -217,5 +207,15 @@ describe('/setting/admin/preferences +page.svelte', () => {
 		const reportPre = reportForm.querySelector('pre')!;
 		expect(reportPre.textContent).toBe(REPORT_DEFAULT_VIEW_EXAMPLE_JSON);
 		expect(getComputedStyle(reportPre).userSelect).not.toBe('none');
+	});
+
+	it('omits legacy office wiki controls while keeping AI and session timeout settings', async () => {
+		render(AdminPreferencesPage, { data: makePageData() as any });
+
+		await expect.element(page.getByText('Office wiki (AI search)')).not.toBeInTheDocument();
+		await expect.element(page.getByLabelText('Enable wiki search')).not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: 'Test wiki path' })).not.toBeInTheDocument();
+		await expect.element(page.getByText('AI configuration')).toBeInTheDocument();
+		await expect.element(page.getByText('Session timeout (HIPAA)')).toBeInTheDocument();
 	});
 });

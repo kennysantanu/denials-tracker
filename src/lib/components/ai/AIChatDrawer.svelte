@@ -21,7 +21,11 @@
 		copyMessage,
 		clearThread,
 		retryLast,
-		clearError
+		clearError,
+		getPendingReplayConfirmation,
+		confirmPendingReplay,
+		cancelPendingReplay,
+		setKnowledgeWriteCapable
 	} from '$lib/stores/chatStore.svelte';
 	import { ConfirmDialog } from '$lib/components/ui';
 	import ChatHeader from './ChatHeader.svelte';
@@ -32,6 +36,14 @@
 	import ChatEmptyState from './ChatEmptyState.svelte';
 	import ChatDrawerBackdrop from './ChatDrawerBackdrop.svelte';
 	import type { ChatMessage as ChatMessageType } from '$lib/stores/chatStore.svelte';
+
+	let { canWriteKnowledge }: { canWriteKnowledge?: boolean } = $props();
+
+	$effect(() => {
+		if (canWriteKnowledge !== undefined) {
+			setKnowledgeWriteCapable(canWriteKnowledge);
+		}
+	});
 
 	// ── Local state ───────────────────────────────────────────────
 
@@ -52,6 +64,7 @@
 	const chatStatus = $derived(getStatus());
 	const chatError = $derived(getError());
 	const contextMeta = $derived(getContextMeta());
+	const pendingReplay = $derived(getPendingReplayConfirmation());
 	const open = $derived(isChatDrawerOpen());
 	let allowedMixedPatientThread = $state(false);
 
@@ -198,6 +211,34 @@
 	function handleCancelClear() {
 		showClearConfirm = false;
 	}
+
+	function handleConfirmReplay() {
+		confirmPendingReplay();
+	}
+
+	function handleCancelReplay() {
+		cancelPendingReplay();
+	}
+
+	const replayConfirmMessage = $derived.by(() => {
+		if (!pendingReplay) return '';
+		const parts: string[] = [];
+		if (pendingReplay.committedWrites.length > 0) {
+			const paths = pendingReplay.committedWrites
+				.map((w) => w.path ?? w.title ?? 'a Knowledge Base page')
+				.join(', ');
+			parts.push(
+				`This range includes committed Knowledge Base write(s) (${paths}). Those changes remain saved and their outcomes will be kept in context.`
+			);
+		}
+		if (pendingReplay.uncertainWrites.length > 0) {
+			parts.push(
+				'This range includes a Knowledge Base write with unknown status. Check the Knowledge Base before retrying.'
+			);
+		}
+		parts.push('Resending starts a new request. Continue?');
+		return parts.join(' ');
+	});
 
 	// ── Resize handle (side-panel mode only) ─────────────────────
 
@@ -424,5 +465,15 @@
 		confirmLabel="Clear"
 		onconfirm={handleConfirmClear}
 		oncancel={handleCancelClear}
+	/>
+
+	<!-- Confirm resend over committed or uncertain Knowledge Base writes -->
+	<ConfirmDialog
+		open={pendingReplay !== null}
+		title="Resend after Knowledge Base write?"
+		message={replayConfirmMessage}
+		confirmLabel="Resend anyway"
+		onconfirm={handleConfirmReplay}
+		oncancel={handleCancelReplay}
 	/>
 {/if}

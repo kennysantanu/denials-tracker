@@ -1,6 +1,10 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import type { Database, Json } from '$lib/supabase';
+import {
+	sanitizeToolArgsForDisplay,
+	sanitizeToolResultForDisplay
+} from '$lib/ai/toolRedaction';
 
 export const GET: RequestHandler = async (event) => {
 	const { locals, params, url } = event;
@@ -93,6 +97,34 @@ export const POST: RequestHandler = async (event) => {
 		error(400, 'Invalid role');
 	}
 
+	// Sanitize Knowledge Base write arguments and exact-read bodies before
+	// persisting so raw drafts and full KB pages never land in conversations.
+	const sanitizedToolCalls = Array.isArray(toolCalls)
+		? toolCalls.map((tc) => ({
+				id: tc.id,
+				name: tc.name,
+				args: sanitizeToolArgsForDisplay(tc.name, tc.args).argsText
+			}))
+		: null;
+
+	let sanitizedContent = content ?? '';
+	let sanitizedToolArgs: unknown = toolArgs ?? null;
+	let sanitizedToolResult: unknown = toolResult ?? null;
+
+	if (role === 'tool') {
+		if (toolArgs !== undefined && toolArgs !== null) {
+			const cleanArgs = sanitizeToolArgsForDisplay(toolName, toolArgs);
+			sanitizedToolArgs =
+				typeof toolArgs === 'string' ? cleanArgs.argsText : cleanArgs.argsObject;
+		}
+		if (toolName === 'write_knowledge' || toolName === 'search_knowledge') {
+			sanitizedContent = sanitizeToolResultForDisplay(toolName, content ?? toolResult ?? '');
+			if (toolResult !== undefined && toolResult !== null) {
+				sanitizedToolResult = sanitizeToolResultForDisplay(toolName, toolResult);
+			}
+		}
+	}
+
 	const sessionId = locals.session?.access_token ?? '';
 
 	// Upsert: create thread row if first message
@@ -103,7 +135,7 @@ export const POST: RequestHandler = async (event) => {
 		.maybeSingle();
 
 	if (!existingThread) {
-		const title = role === 'user' ? content.slice(0, 40) : 'New chat';
+		const title = role === 'user' ? sanitizedContent.slice(0, 40) : 'New chat';
 		const { error: threadError } = await locals.supabase.from('chat_threads').insert({
 			id: threadId,
 			user_id: user.id,
@@ -122,12 +154,12 @@ export const POST: RequestHandler = async (event) => {
 		user_id: user.id,
 		session_id: sessionId,
 		role,
-		content: content ?? '',
+		content: sanitizedContent,
 		tool_name: toolName ?? null,
 		tool_call_id: toolCallId ?? null,
-		tool_calls: (toolCalls ?? null) as Json | null,
-		tool_args: (toolArgs ?? null) as Json | null,
-		tool_result: (toolResult ?? null) as Json | null,
+		tool_calls: (sanitizedToolCalls ?? null) as Json | null,
+		tool_args: (sanitizedToolArgs ?? null) as Json | null,
+		tool_result: (sanitizedToolResult ?? null) as Json | null,
 		tool_round: typeof round === 'number' ? round : null,
 		tool_max_rounds: typeof maxRounds === 'number' ? maxRounds : null,
 		context_snapshot: (contextSnapshot ?? null) as Json | null

@@ -4,7 +4,7 @@ import { render } from 'vitest-browser-svelte';
 import AIChatDrawer from './AIChatDrawer.svelte';
 import { generateUUID } from '$lib/utils';
 
-const { state } = vi.hoisted(() => {
+const { state, mockConfirmPendingReplay, mockCancelPendingReplay } = vi.hoisted(() => {
 	const state = {
 		_open: false,
 		_context: { route: '/dashboard' } as Record<string, unknown>,
@@ -12,6 +12,9 @@ const { state } = vi.hoisted(() => {
 			id: string;
 			role: string;
 			content: string;
+			toolName?: string;
+			toolCallId?: string;
+			toolResult?: string;
 			status?: string;
 			contextSnapshot?: unknown;
 			createdAt: string;
@@ -38,9 +41,19 @@ const { state } = vi.hoisted(() => {
 			longThreadSummaryUsed: boolean;
 			sourceMessageCount: number;
 			estimatedTokensSaved: number;
+		},
+		_pendingReplay: null as null | {
+			action: 'retry' | 'edit';
+			newText: string;
+			committedWrites: Array<{ title?: string; path?: string }>;
+			uncertainWrites: Array<{ reason: string }>;
 		}
 	};
-	return { state };
+	return {
+		state,
+		mockConfirmPendingReplay: vi.fn(),
+		mockCancelPendingReplay: vi.fn()
+	};
 });
 
 vi.mock('$lib/stores/chatContext.svelte', () => ({
@@ -71,6 +84,10 @@ vi.mock('$lib/stores/chatStore.svelte', () => ({
 	getStatus: () => state._chatStatus,
 	getError: () => state._chatError,
 	getContextMeta: () => state._contextMeta,
+	getPendingReplayConfirmation: () => state._pendingReplay,
+	confirmPendingReplay: () => mockConfirmPendingReplay(),
+	cancelPendingReplay: () => mockCancelPendingReplay(),
+	setKnowledgeWriteCapable: vi.fn(),
 	loadThreads: vi.fn(),
 	loadThread: vi.fn(),
 	startNewThread: vi.fn(),
@@ -83,13 +100,19 @@ vi.mock('$lib/stores/chatStore.svelte', () => ({
 	clearError: vi.fn()
 }));
 
-function makeMsg(role: string, content: string, status?: string) {
+function makeMsg(
+	role: string,
+	content: string,
+	status?: string,
+	extra?: Record<string, unknown>
+) {
 	return {
 		id: generateUUID(),
 		role,
 		content,
 		status: status ?? 'complete',
-		createdAt: new Date().toISOString()
+		createdAt: new Date().toISOString(),
+		...extra
 	};
 }
 
@@ -103,6 +126,9 @@ describe('AIChatDrawer.svelte', () => {
 		state._chatStatus = 'idle';
 		state._chatError = null;
 		state._contextMeta = null;
+		state._pendingReplay = null;
+		mockConfirmPendingReplay.mockClear();
+		mockCancelPendingReplay.mockClear();
 	});
 
 	it('is not visible when drawer is closed', async () => {
@@ -192,6 +218,77 @@ describe('AIChatDrawer.svelte', () => {
 		render(AIChatDrawer);
 		await expect.element(page.getByText('Hello')).toBeInTheDocument();
 		await expect.element(page.getByText('Hi there! How can I help?')).toBeInTheDocument();
+	});
+
+	it('renders Knowledge Base search, write with canonical link, unknown status, and legacy wiki search trace labels', async () => {
+		state._open = true;
+		state._chatMessages = [
+			makeMsg('tool', '{"sections":[]}', 'complete', {
+				toolName: 'search_knowledge',
+				toolCallId: 'c1'
+			}),
+			makeMsg(
+				'tool',
+				JSON.stringify({
+					status: 'committed',
+					operation: 'create',
+					title: 'Aetna Appeals',
+					slug: 'aetna-appeals',
+					path: '/knowledge/aetna-appeals',
+					revision_no: 1
+				}),
+				'complete',
+				{ toolName: 'write_knowledge', toolCallId: 'c2' }
+			),
+			makeMsg(
+				'tool',
+				JSON.stringify({
+					status: 'unknown',
+					error: 'write_status_unknown',
+					message: 'Write status unknown. Check the Knowledge Base before retrying.'
+				}),
+				'error',
+				{ toolName: 'write_knowledge', toolCallId: 'c3' }
+			),
+			makeMsg('tool', '{"sections":[]}', 'complete', {
+				toolName: 'search_wiki',
+				toolCallId: 'c4'
+			})
+		];
+
+		render(AIChatDrawer);
+
+		await expect.element(page.getByText('Knowledge Base search completed')).toBeInTheDocument();
+		await expect.element(page.getByText('Knowledge Base write committed')).toBeInTheDocument();
+		const link = page.getByRole('link', { name: 'Aetna Appeals' });
+		await expect.element(link).toBeInTheDocument();
+		await expect.element(link).toHaveAttribute('href', '/knowledge/aetna-appeals');
+		await expect
+			.element(page.getByText('Write status unknown. Check the Knowledge Base before retrying.'))
+			.toBeInTheDocument();
+		await expect.element(page.getByText('Wiki search completed')).toBeInTheDocument();
+		await expect.element(page.getByText('search_wiki')).not.toBeInTheDocument();
+	});
+
+	it('shows confirmation dialog when resending over a committed or uncertain Knowledge Base write', async () => {
+		state._open = true;
+		state._pendingReplay = {
+			action: 'retry',
+			newText: 'Update Aetna Appeals',
+			committedWrites: [{ title: 'Aetna Appeals', path: '/knowledge/aetna-appeals' }],
+			uncertainWrites: [{ reason: 'Unknown status' }]
+		};
+
+		render(AIChatDrawer);
+
+		await expect
+			.element(page.getByText('Resend after Knowledge Base write?'))
+			.toBeInTheDocument();
+		await expect.element(page.getByText(/\/knowledge\/aetna-appeals/)).toBeInTheDocument();
+		await expect.element(page.getByText(/unknown status/i)).toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Resend anyway' }).click();
+		expect(mockConfirmPendingReplay).toHaveBeenCalledTimes(1);
 	});
 
 	it('shows header action buttons', async () => {

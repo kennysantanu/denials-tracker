@@ -6,6 +6,11 @@
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import type { ChatMessage as ChatMessageType } from '$lib/stores/chatStore.svelte';
+	import {
+		formatAiToolLabelSentence,
+		getAiToolLabel,
+		parseKnowledgeWriteReceiptForDisplay
+	} from '$lib/ai/toolRedaction';
 
 	interface Props {
 		message: ChatMessageType;
@@ -18,6 +23,12 @@
 
 	let toolExpanded = $state(false);
 	let reasoningEl = $state<HTMLDivElement>();
+
+	const writeReceipt = $derived(
+		message.role === 'tool' && message.toolName === 'write_knowledge'
+			? parseKnowledgeWriteReceiptForDisplay(message.content || message.toolResult)
+			: null
+	);
 
 	$effect(() => {
 		if (message.reasoningContent && reasoningEl && message.status === 'streaming') {
@@ -67,13 +78,51 @@
 				/>
 				{#if message.status === 'pending'}
 					<Loader2 class="h-3 w-3 shrink-0 animate-spin text-primary-500" />
-					<span class="text-surface-500">Calling {message.toolName ?? 'tool'}...</span>
+					<span class="text-surface-500">Calling {getAiToolLabel(message.toolName)}...</span>
+				{:else if message.toolName === 'write_knowledge' && writeReceipt}
+					{#if writeReceipt.status === 'committed'}
+						<span class="text-success-600">
+							{formatAiToolLabelSentence(message.toolName)} committed
+						</span>
+					{:else if writeReceipt.status === 'unknown'}
+						<span class="text-warning-700">Write status unknown</span>
+					{:else if writeReceipt.status === 'cancelled'}
+						<span class="text-surface-500">
+							{formatAiToolLabelSentence(message.toolName)} cancelled
+						</span>
+					{:else}
+						<span class="text-error-500">
+							{formatAiToolLabelSentence(message.toolName)} failed
+						</span>
+					{/if}
 				{:else if message.status === 'complete'}
-					<span class="text-success-600">{message.toolName ?? 'Tool'} completed</span>
+					<span class="text-success-600">
+						{formatAiToolLabelSentence(message.toolName)} completed
+					</span>
+				{:else if message.status === 'error'}
+					<span class="text-error-500">
+						{formatAiToolLabelSentence(message.toolName)} failed
+					</span>
 				{:else}
-					<span>{message.toolName ?? 'Tool'} call</span>
+					<span>{formatAiToolLabelSentence(message.toolName)} call</span>
 				{/if}
 			</button>
+
+			{#if writeReceipt?.status === 'committed' && writeReceipt.path}
+				<div class="mt-1 pl-4 text-[11px] text-surface-700">
+					<a href={writeReceipt.path} class="font-medium text-primary-700 underline">
+						{writeReceipt.title ?? writeReceipt.path}
+					</a>
+					{#if writeReceipt.revision_no}
+						<span class="ml-1 text-surface-500">(rev {writeReceipt.revision_no})</span>
+					{/if}
+				</div>
+			{:else if writeReceipt?.status === 'unknown'}
+				<p class="mt-1 pl-4 text-[11px] text-warning-700">
+					Write status unknown. Check the Knowledge Base before retrying.
+				</p>
+			{/if}
+
 			{#if toolExpanded && message.content}
 				<pre
 					class="mt-1.5 max-h-48 overflow-y-auto text-[11px] whitespace-pre-wrap text-surface-600">{message.content}</pre>

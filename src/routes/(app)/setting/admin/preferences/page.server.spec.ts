@@ -37,9 +37,6 @@ vi.mock('$lib/server/authz', () => ({
 vi.mock('$lib/server/audit', () => ({
 	logAudit: (...args: unknown[]) => mockLogAudit(...args)
 }));
-vi.mock('$lib/server/ai/wiki', () => ({
-	getWikiStatus: vi.fn()
-}));
 vi.mock('$lib/server/db/preferences', async () => {
 	const actual = await vi.importActual<typeof import('$lib/server/db/preferences')>(
 		'$lib/server/db/preferences'
@@ -51,7 +48,7 @@ vi.mock('$lib/server/db/preferences', async () => {
 	};
 });
 
-import { actions } from './+page.server';
+import { actions, load } from './+page.server';
 
 const ADMIN_CLIENT = { marker: 'service-role-client' };
 
@@ -345,5 +342,17 @@ describe('/setting/admin/preferences setPreference for report_default_view', () 
 		)) as any;
 		expect(res.status).toBe(404);
 		expect(mockSetSystemPreference).not.toHaveBeenCalled();
+	});
+
+	it('removes legacy wiki actions and keeps wiki_enabled hidden from generic preference writes', async () => {
+		expect('saveWikiConfig' in actions).toBe(false);
+		expect('testWiki' in actions).toBe(false);
+
+		const res = (await actions.setPreference(
+			makeEvent({ name: 'wiki_enabled', value: 'true' })
+		)) as any;
+		expect(res.status).toBe(400);
+		expect(mockSetSystemPreference).not.toHaveBeenCalled();
+		expect(typeof load).toBe('function');
 	});
 });

@@ -71,6 +71,8 @@ export interface KnowledgeRequest extends KnowledgeReader {
 	operationId?: string;
 	/** Optional service-role client override for isolated server tests. */
 	serviceClient?: KnowledgeDbClient;
+	/** Optional abort signal checked immediately before RPC dispatch. */
+	abortSignal?: AbortSignal;
 }
 
 export interface KnowledgeImportOperator {
@@ -160,6 +162,7 @@ export type ValidatedKnowledgeMutation =
 			source: KnowledgeInteractiveSource;
 			operationId?: string;
 			serviceClient?: KnowledgeDbClient;
+			abortSignal?: AbortSignal;
 			pageId?: string;
 			title: string;
 			titleKey: string;
@@ -173,6 +176,7 @@ export type ValidatedKnowledgeMutation =
 			source: KnowledgeInteractiveSource;
 			operationId?: string;
 			serviceClient?: KnowledgeDbClient;
+			abortSignal?: AbortSignal;
 			slug: string;
 			expectedUpdatedAt: string;
 			title: string;
@@ -187,6 +191,7 @@ export type ValidatedKnowledgeMutation =
 			source: 'ui' | 'api';
 			operationId?: string;
 			serviceClient?: KnowledgeDbClient;
+			abortSignal?: AbortSignal;
 			slug: string;
 			expectedUpdatedAt: string;
 	  }
@@ -195,6 +200,7 @@ export type ValidatedKnowledgeMutation =
 			source: 'ui' | 'api';
 			operationId?: string;
 			serviceClient?: KnowledgeDbClient;
+			abortSignal?: AbortSignal;
 			pageId: string;
 			revisionId: string;
 			expectedUpdatedAt: string;
@@ -737,6 +743,11 @@ export async function runKnowledgeMutation(
 	const operationId = validatedInput.operationId ?? globalThis.crypto.randomUUID();
 	const serviceClient = validatedInput.serviceClient ?? getKnowledgeServiceClient();
 
+	// Final pre-dispatch cancellation check immediately before the RPC call.
+	if (validatedInput.abortSignal?.aborted || event.request?.signal?.aborted) {
+		throw new KnowledgeServiceError(409, 'cancelled', 'Write cancelled before dispatch.');
+	}
+
 	switch (validatedInput.operation) {
 		case 'create':
 			return dbCreateKnowledgePage(serviceClient, {
@@ -827,6 +838,7 @@ export async function createKnowledgePage(
 		source: request.source,
 		operationId: request.operationId,
 		serviceClient: request.serviceClient,
+		abortSignal: request.abortSignal,
 		pageId,
 		title: prepared.title,
 		titleKey: prepared.title_key,
@@ -874,6 +886,7 @@ export async function replaceKnowledgePage(
 		source: request.source,
 		operationId: request.operationId,
 		serviceClient: request.serviceClient,
+		abortSignal: request.abortSignal,
 		slug: normalizedSlug,
 		expectedUpdatedAt: parsed.expected_updated_at,
 		title: prepared.title,
@@ -903,6 +916,7 @@ export async function deleteKnowledgePage(
 		source: request.source,
 		operationId: request.operationId,
 		serviceClient: request.serviceClient,
+		abortSignal: request.abortSignal,
 		slug: normalizedSlug,
 		expectedUpdatedAt: parsed.expected_updated_at
 	});
@@ -961,6 +975,7 @@ export async function restoreKnowledgeRevision(
 		source: request.source,
 		operationId: request.operationId,
 		serviceClient: request.serviceClient,
+		abortSignal: request.abortSignal,
 		pageId: validPageId,
 		revisionId: validRevisionId,
 		expectedUpdatedAt: parsed.expected_updated_at,

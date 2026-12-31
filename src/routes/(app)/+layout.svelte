@@ -313,7 +313,11 @@
 <IdleTimeoutWarning timeoutMinutes={data.idleTimeoutMinutes} />
 
 {#if data.aiEnabled}
-	<AIChatDrawer />
+	<AIChatDrawer
+		canWriteKnowledge={data.effectivePermissions['ai.chat'] === true &&
+			data.effectivePermissions['knowledge.read'] === true &&
+			data.effectivePermissions['knowledge.write'] === true}
+	/>
 {/if}
 
 <style>

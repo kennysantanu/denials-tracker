@@ -57,7 +57,6 @@ test('loader fails closed and overrides ambient deployment environment', async (
 		process.env.PUBLIC_SUPABASE_URL = 'https://production.example';
 		process.env.SUPABASE_INTERNAL_URL = 'http://production:8000';
 		process.env.MAX_LOGIN_ATTEMPTS = '1';
-		process.env.WIKI_PATH = '/developer/wiki';
 		assert.deepEqual(loadTestEnv(), { ...valid, ...appTestEnv });
 		for (const [key, value] of Object.entries(appTestEnv)) assert.equal(process.env[key], value);
 		assert.equal(process.env.PUBLIC_SUPABASE_URL, valid.PUBLIC_SUPABASE_URL);

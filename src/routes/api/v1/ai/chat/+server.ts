@@ -1,12 +1,19 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { isAIConfigured } from '$lib/server/ai/client';
-import { callChatStream, type StreamEvent, type ToolCallLog } from '$lib/server/ai/chat';
 import {
+	callChatStream,
+	collectSubmittedToolCallIds,
+	type StreamEvent,
+	type ToolCallLog
+} from '$lib/server/ai/chat';
+import {
+	createKnowledgeTurnState,
 	getVisibleToolDefinitions,
 	toolInteractionType,
 	type ToolContext
 } from '$lib/server/ai/tools';
+import { TurnKnowledgeIdentifierTracker } from '$lib/server/ai/knowledgeIdentifiers';
 import { logAudit } from '$lib/server/audit';
 import { buildEventContext, type EventContext } from '$lib/server/auditContext';
 import { getSystemPreference } from '$lib/server/db/preferences';
@@ -39,6 +46,7 @@ interface ContextMeta {
 	longThreadSummaryUsed: boolean;
 	sourceMessageCount: number;
 	estimatedTokensSaved: number;
+	knowledgeWriteEnabled?: boolean;
 }
 
 type ContextMetaEvent = StreamEvent & { type: 'context_meta'; contextMeta: ContextMeta };
@@ -94,8 +102,12 @@ async function logStreamingInteraction(input: {
 	contextData: unknown;
 	finalContent: string;
 	finalToolCalls: ToolCallLog[] | undefined;
+	observedToolNames: string[];
+	writeAttempted: boolean;
+	outcome: 'completed' | 'error' | 'cancelled';
 	finalDurationMs: number;
 	finalModel: string;
+	fallbackModel: string;
 	contextMeta: ContextMeta;
 }) {
 	const {
@@ -106,8 +118,12 @@ async function logStreamingInteraction(input: {
 		contextData,
 		finalContent,
 		finalToolCalls,
+		observedToolNames,
+		writeAttempted,
+		outcome,
 		finalDurationMs,
 		finalModel,
+		fallbackModel,
 		contextMeta
 	} = input;
 
@@ -126,9 +142,14 @@ async function logStreamingInteraction(input: {
 			? contextRecord.patientId
 			: undefined;
 
+	const toolNames =
+		finalToolCalls && finalToolCalls.length > 0
+			? finalToolCalls.map((t) => t.name)
+			: observedToolNames;
+
 	logAudit(eventContext, 'ai_chat', 'ai_interaction', null, {
 		messageCount: messages.length,
-		toolCalls: finalToolCalls?.map((t) => t.name) ?? [],
+		toolCalls: toolNames,
 		contextKeys,
 		contextBytes,
 		...(contextPatientId !== undefined ? { contextPatientId } : {}),
@@ -136,23 +157,44 @@ async function logStreamingInteraction(input: {
 	});
 
 	const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user');
+	const interactionType = writeAttempted
+		? 'knowledge_write_tool'
+		: toolNames.length > 0
+			? (toolInteractionType[toolNames[0]] ?? 'chat')
+			: 'chat';
+	const toolName = writeAttempted ? 'write_knowledge' : (toolNames[0] ?? null);
+	const promptSummary = writeAttempted
+		? null
+		: typeof lastUserMessage?.content === 'string'
+			? lastUserMessage.content.slice(0, 500)
+			: null;
+	const responseSummary = writeAttempted ? null : finalContent.slice(0, 500) || null;
+
 	try {
-		await locals.supabase.from('ai_interactions').insert({
+		const { error: insertError } = await locals.supabase.from('ai_interactions').insert({
 			user_id: userId,
 			denial_id: null,
-			interaction_type: finalToolCalls?.length
-				? (toolInteractionType[finalToolCalls[0].name] ?? 'chat')
-				: 'chat',
-			tool_name: finalToolCalls?.[0]?.name ?? null,
-			prompt_summary:
-				typeof lastUserMessage?.content === 'string' ? lastUserMessage.content.slice(0, 500) : null,
-			response_summary: finalContent.slice(0, 500) || null,
-			model_used: finalModel || null,
+			interaction_type: interactionType,
+			tool_name: toolName,
+			prompt_summary: promptSummary,
+			response_summary: responseSummary,
+			model_used: finalModel || fallbackModel || null,
 			tokens_used: contextMeta.estimatedTokens,
 			duration_ms: finalDurationMs
 		});
+		if (insertError) {
+			console.error('[ai/chat] Failed to log ai_interactions:', {
+				code: insertError.code ?? 'unknown',
+				interactionType,
+				outcome
+			});
+		}
 	} catch (err) {
-		console.error('[ai/chat] Failed to log ai_interactions:', err);
+		console.error('[ai/chat] Exception logging ai_interactions:', {
+			name: err instanceof Error ? err.name : 'Error',
+			interactionType,
+			outcome
+		});
 	}
 }
 
@@ -160,6 +202,7 @@ export const POST: RequestHandler = async (event) => {
 	const { request, locals, url } = event;
 	const user = await locals.getUser();
 	if (!user) error(401, 'Unauthorized');
+	const userId = user.id;
 
 	await requirePermission(event, 'ai.chat', { resourceType: 'ai_interaction' });
 
@@ -198,6 +241,8 @@ export const POST: RequestHandler = async (event) => {
 	const body = await request.json();
 	const messages: ChatCompletionMessageParam[] = body.messages;
 	const contextData: unknown = body.context ?? {};
+	const contextSnapshots: unknown = body.contextSnapshots;
+	const contextSnapshotsTruncated = body.contextSnapshotsTruncated === true;
 	const contextRecord =
 		contextData !== null && typeof contextData === 'object' && !Array.isArray(contextData)
 			? (contextData as { patientId?: unknown; pageData?: unknown })
@@ -217,21 +262,47 @@ export const POST: RequestHandler = async (event) => {
 		error(400, 'Messages array is required');
 	}
 
+	// Build the request-local identifier tracker BEFORE prepareLongThreadMessages.
+	// contextSnapshots is used only for comparison here and never reaches the model.
+	const identifierTracker = new TurnKnowledgeIdentifierTracker();
+	identifierTracker.collectFromPageContext({
+		patientId: contextPatientId,
+		pageData: contextPageData
+	});
+	identifierTracker.collectFromSubmittedMessages(messages);
+	identifierTracker.collectFromContextSnapshots(contextSnapshots, {
+		truncated: contextSnapshotsTruncated
+	});
+
+	const usedToolCallIds = collectSubmittedToolCallIds(messages);
+	const turnState = createKnowledgeTurnState(identifierTracker);
+	const turnAbortController = new AbortController();
+	const onRequestAbort = () => turnAbortController.abort();
+	if (request.signal.aborted) {
+		turnAbortController.abort();
+	} else {
+		request.signal.addEventListener('abort', onRequestAbort, { once: true });
+	}
+
 	const effective = await loadEffectivePermissions(event);
 	const eventContext = buildEventContext(locals, user.id);
 	const toolContext: ToolContext = {
 		supabase: locals.supabase,
 		userId: user.id,
 		patientId: contextPatientId,
-		eventContext
+		eventContext,
+		requestEvent: event,
+		abortSignal: turnAbortController.signal,
+		turnState
 	};
-	// Expose only tools whose composite permission requirements and feature
-	// gates (e.g. wiki_enabled) are satisfied right now. The executor re-checks
-	// both again immediately before running each tool
-	// (plans/AI_TOOL_ARCHITECTURE_PLAN.md §6).
+	// Expose only tools whose composite permission requirements are explicitly
+	// satisfied right now. The executor re-checks immediately before running.
 	const allowedTools: ChatCompletionTool[] = await getVisibleToolDefinitions(
 		toolContext,
 		effective
+	);
+	const knowledgeWriteEnabled = allowedTools.some(
+		(tool) => tool.type === 'function' && tool.function.name === 'write_knowledge'
 	);
 
 	const promptResult = await getSystemPreference(locals.supabase, 'ai_chat_system_prompt');
@@ -277,43 +348,120 @@ export const POST: RequestHandler = async (event) => {
 			pageContextTruncated: pageContext.truncated,
 			longThreadSummaryUsed: longThread.used,
 			sourceMessageCount: longThread.sourceMessageCount,
-			estimatedTokensSaved: longThread.estimatedTokensSaved
+			estimatedTokensSaved: longThread.estimatedTokensSaved,
+			knowledgeWriteEnabled
 		};
 
 		return {
 			contextMeta,
-			stream: callChatStream(locals.supabase, fullMessages, allowedTools, toolContext),
+			stream: callChatStream(locals.supabase, fullMessages, allowedTools, toolContext, {
+				abortSignal: turnAbortController.signal,
+				usedToolCallIds,
+				onWriteAttempt: () => {
+					turnState.writeAttempted = true;
+				}
+			}),
 			usedSummary: longThread.used
 		};
 	}
 
+	const turnStartedAt = Date.now();
+	let finalContent = '';
+	let finalToolCalls: ToolCallLog[] | undefined;
+	let finalDurationMs = 0;
+	let finalModel = '';
+	let latestContextMeta: ContextMeta | null = null;
+	const observedToolNames: string[] = [];
+	let finalized = false;
+
+	async function finalizeOnce(outcome: 'completed' | 'error' | 'cancelled') {
+		if (finalized) return;
+		if (outcome !== 'completed' && !turnState.writeAttempted) return;
+		finalized = true;
+
+		const meta: ContextMeta = latestContextMeta ?? {
+			systemPromptChars: initialPrompt.length,
+			pageContextChars: pageContext.chars,
+			historyChars: estimateChars(messages),
+			toolSchemaChars: JSON.stringify(allowedTools).length,
+			longThreadSummaryChars: 0,
+			estimatedTokens: Math.ceil((initialPrompt.length + estimateChars(messages)) / 4),
+			modelContextWindow,
+			pageContextTruncated: pageContext.truncated,
+			longThreadSummaryUsed: false,
+			sourceMessageCount: messages.length,
+			estimatedTokensSaved: 0
+		};
+
+		await logStreamingInteraction({
+			locals,
+			userId,
+			eventContext,
+			messages,
+			contextData,
+			finalContent,
+			finalToolCalls,
+			observedToolNames,
+			writeAttempted: turnState.writeAttempted,
+			outcome,
+			finalDurationMs: finalDurationMs || Math.max(0, Date.now() - turnStartedAt),
+			finalModel,
+			fallbackModel: modelName,
+			contextMeta: meta
+		});
+	}
+
+	let streamClosed = false;
+
 	const responseBody = new ReadableStream({
 		async start(controller) {
-			let finalContent = '';
-			let finalToolCalls: ToolCallLog[] | undefined;
-			let finalDurationMs = 0;
-			let finalModel = '';
 			const encoder = new TextEncoder();
 
-			function sse(event: StreamEvent | ContextMetaEvent) {
-				const data = JSON.stringify(event);
-				controller.enqueue(encoder.encode(`event: ${event.type}\ndata: ${data}\n\n`));
+			function safeEnqueue(chunk: string) {
+				if (streamClosed || turnAbortController.signal.aborted) return;
+				try {
+					controller.enqueue(encoder.encode(chunk));
+				} catch {
+					streamClosed = true;
+				}
+			}
+
+			function safeClose() {
+				if (streamClosed) return;
+				streamClosed = true;
+				try {
+					controller.close();
+				} catch {
+					// Already closed or cancelled.
+				}
+			}
+
+			function sse(ev: StreamEvent | ContextMetaEvent) {
+				const data = JSON.stringify(ev);
+				safeEnqueue(`event: ${ev.type}\ndata: ${data}\n\n`);
 			}
 
 			async function runAttempt(attempt: ReturnType<typeof createAttempt>) {
 				let contextMetaSent = false;
+				latestContextMeta = attempt.contextMeta;
 
-				for await (const event of attempt.stream) {
+				for await (const ev of attempt.stream) {
 					if (!contextMetaSent) {
 						sse({ type: 'context_meta', contextMeta: attempt.contextMeta } as ContextMetaEvent);
 						contextMetaSent = true;
 					}
-					sse(event);
-					if (event.type === 'done') {
-						finalContent = event.content ?? '';
-						finalToolCalls = event.toolCalls;
-						finalDurationMs = event.durationMs ?? 0;
-						finalModel = event.model ?? '';
+					if (ev.type === 'tool_call_start' && ev.name) {
+						observedToolNames.push(ev.name);
+						if (ev.name === 'write_knowledge') {
+							turnState.writeAttempted = true;
+						}
+					}
+					sse(ev);
+					if (ev.type === 'done') {
+						finalContent = ev.content ?? '';
+						finalToolCalls = ev.toolCalls;
+						finalDurationMs = ev.durationMs ?? 0;
+						finalModel = ev.model ?? '';
 					}
 				}
 				if (!contextMetaSent) {
@@ -324,36 +472,60 @@ export const POST: RequestHandler = async (event) => {
 
 			try {
 				let attempt = createAttempt();
-				let contextMeta: ContextMeta;
 				try {
-					contextMeta = await runAttempt(attempt);
+					latestContextMeta = await runAttempt(attempt);
 				} catch (err) {
-					if (attempt.usedSummary || !isContextLengthError(err)) throw err;
+					// Never replay with summarized context once a write attempt has begun
+					// or if the request has been aborted.
+					if (
+						turnState.writeAttempted ||
+						turnAbortController.signal.aborted ||
+						attempt.usedSummary ||
+						!isContextLengthError(err)
+					) {
+						throw err;
+					}
 					attempt = createAttempt(true);
-					contextMeta = await runAttempt(attempt);
+					latestContextMeta = await runAttempt(attempt);
 				}
 
-				await logStreamingInteraction({
-					locals,
-					userId: user.id,
-					eventContext,
-					messages,
-					contextData,
-					finalContent,
-					finalToolCalls,
-					finalDurationMs,
-					finalModel,
-					contextMeta
-				});
-
-				controller.close();
+				if (turnAbortController.signal.aborted) {
+					await finalizeOnce('cancelled');
+				} else {
+					await finalizeOnce('completed');
+				}
+				safeClose();
 			} catch (err) {
-				const message = err instanceof Error ? err.message : 'AI stream failed';
-				console.error('[ai/chat] Stream error:', message);
-				const errorEvent: StreamEvent = { type: 'error', message };
-				controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify(errorEvent)}\n\n`));
-				controller.close();
+				if (turnAbortController.signal.aborted) {
+					await finalizeOnce('cancelled');
+					safeClose();
+					return;
+				}
+				const safeMessage = turnState.writeAttempted
+					? 'AI stream interrupted during a Knowledge Base write turn. Check the Knowledge Base before retrying.'
+					: err instanceof Error
+						? err.message
+						: 'AI stream failed';
+				if (turnState.writeAttempted) {
+					console.error('[ai/chat] Stream error during Knowledge Base write turn:', {
+						name: err instanceof Error ? err.name : 'Error'
+					});
+				} else {
+					console.error('[ai/chat] Stream error:', safeMessage);
+				}
+				await finalizeOnce('error');
+				const errorEvent: StreamEvent = { type: 'error', message: safeMessage };
+				safeEnqueue(`event: error\ndata: ${JSON.stringify(errorEvent)}\n\n`);
+				safeClose();
+			} finally {
+				request.signal.removeEventListener('abort', onRequestAbort);
 			}
+		},
+		async cancel() {
+			streamClosed = true;
+			turnAbortController.abort();
+			request.signal.removeEventListener('abort', onRequestAbort);
+			await finalizeOnce('cancelled');
 		}
 	});
 
