@@ -33,7 +33,6 @@ export const appTestEnv = {
 	SESSION_TIMEOUT_MINUTES: '30',
 	PASSWORD_EXPIRY_DAYS: '90',
 	AUTH_COOKIE_SECURE: 'false',
-	WIKI_PATH: '',
 	SK_ADAPTER: 'node'
 };
 

@@ -2,11 +2,16 @@ import type {
 	ChatCompletionMessageParam,
 	ChatCompletionMessageToolCall
 } from 'openai/resources/chat/completions';
+import {
+	formatRedactedExchangeOutcome,
+	isRedactedKnowledgeExchange
+} from '$lib/ai/toolRedaction';
 
 export interface AiChatMessage {
 	id: string;
 	role: 'user' | 'assistant' | 'tool';
 	content: string;
+	toolName?: string;
 	toolCallId?: string;
 	toolCalls?: Array<{ id: string; name: string; args: string }>;
 	round?: number;
@@ -39,6 +44,7 @@ export function buildApiMessages(messages: AiChatMessage[]): ChatCompletionMessa
 
 	const apiMessages: ChatCompletionMessageParam[] = [];
 	const emittedToolIds = new Set<string>();
+	const handledToolMessageIds = new Set<string>();
 
 	for (const message of messages) {
 		if (message.role === 'user') {
@@ -47,44 +53,98 @@ export function buildApiMessages(messages: AiChatMessage[]): ChatCompletionMessa
 		}
 
 		if (message.role === 'assistant') {
-			const pairedToolCalls = (message.toolCalls ?? [])
-				.filter((toolCall) => byToolCallId.has(toolCall.id))
-				.map(toAssistantToolCall)
-				.filter((toolCall): toolCall is ChatCompletionMessageToolCall => toolCall !== null);
+			const rawToolCalls = message.toolCalls ?? [];
+			const normalCalls: Array<{
+				call: ChatCompletionMessageToolCall;
+				toolMessage: AiChatMessage;
+				round: number;
+			}> = [];
+			const redactedOutcomes: string[] = [];
 
-			if (pairedToolCalls.length > 0) {
-				const toolCallsByRound = new Map<number, ChatCompletionMessageToolCall[]>();
-				for (const toolCall of pairedToolCalls) {
-					const round = byToolCallId.get(toolCall.id)?.round ?? 0;
-					const roundToolCalls = toolCallsByRound.get(round) ?? [];
-					roundToolCalls.push(toolCall);
-					toolCallsByRound.set(round, roundToolCalls);
+			for (const tc of rawToolCalls) {
+				const toolMessage = byToolCallId.get(tc.id);
+				if (!toolMessage) continue;
+
+				if (isRedactedKnowledgeExchange(tc.name, tc.args, toolMessage.content)) {
+					handledToolMessageIds.add(toolMessage.id);
+					redactedOutcomes.push(formatRedactedExchangeOutcome(tc.name, toolMessage.content));
+					continue;
 				}
 
-				for (const [, roundToolCalls] of [...toolCallsByRound].sort(([a], [b]) => a - b)) {
+				const mapped = toAssistantToolCall(tc);
+				if (mapped) {
+					handledToolMessageIds.add(toolMessage.id);
+					normalCalls.push({
+						call: mapped,
+						toolMessage,
+						round: toolMessage.round ?? 0
+					});
+				}
+			}
+
+			if (normalCalls.length > 0) {
+				const toolCallsByRound = new Map<
+					number,
+					Array<{ call: ChatCompletionMessageToolCall; toolMessage: AiChatMessage }>
+				>();
+				for (const item of normalCalls) {
+					const list = toolCallsByRound.get(item.round) ?? [];
+					list.push({ call: item.call, toolMessage: item.toolMessage });
+					toolCallsByRound.set(item.round, list);
+				}
+
+				for (const [, roundItems] of [...toolCallsByRound].sort(([a], [b]) => a - b)) {
 					apiMessages.push({
 						role: 'assistant',
 						content: null,
-						tool_calls: roundToolCalls
+						tool_calls: roundItems.map((item) => item.call)
 					});
 
-					for (const toolCall of roundToolCalls) {
-						const toolMessage = byToolCallId.get(toolCall.id);
-						if (!toolMessage) continue;
+					for (const item of roundItems) {
 						apiMessages.push({
 							role: 'tool',
-							tool_call_id: toolCall.id,
-							content: toolMessage.content
+							tool_call_id: item.call.id,
+							content: item.toolMessage.content
 						});
-						emittedToolIds.add(toolCall.id);
+						emittedToolIds.add(item.call.id);
 					}
 				}
+			}
 
-				if (message.content.trim()) {
-					apiMessages.push({ role: 'assistant', content: message.content });
-				}
-			} else if (message.content.trim()) {
-				apiMessages.push({ role: 'assistant', content: message.content });
+			const combinedAssistantParts: string[] = [];
+			if (redactedOutcomes.length > 0) {
+				combinedAssistantParts.push(redactedOutcomes.join('\n'));
+			}
+			if (message.content.trim()) {
+				combinedAssistantParts.push(message.content);
+			}
+			if (combinedAssistantParts.length > 0) {
+				apiMessages.push({
+					role: 'assistant',
+					content: combinedAssistantParts.join('\n\n')
+				});
+			}
+			continue;
+		}
+
+		// Preserve standalone persisted write_knowledge outcomes (e.g. from an
+		// interrupted turn without a completed assistant reply) as safe text.
+		if (
+			message.role === 'tool' &&
+			message.toolName === 'write_knowledge' &&
+			!handledToolMessageIds.has(message.id)
+		) {
+			const hasAssistantParent = messages.some(
+				(other) =>
+					other.role === 'assistant' &&
+					(other.toolCalls ?? []).some((tc) => tc.id === message.toolCallId)
+			);
+			if (!hasAssistantParent) {
+				handledToolMessageIds.add(message.id);
+				apiMessages.push({
+					role: 'assistant',
+					content: formatRedactedExchangeOutcome('write_knowledge', message.content)
+				});
 			}
 		}
 	}

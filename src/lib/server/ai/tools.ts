@@ -1,44 +1,107 @@
+import { randomUUID } from 'node:crypto';
+import type { RequestEvent } from '@sveltejs/kit';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '$lib/supabase';
 import type { ChatCompletionTool } from 'openai/resources/chat/completions';
 import { z } from 'zod';
+import {
+	knowledgeBodySchema,
+	knowledgeSlugSchema,
+	knowledgeTagsSchema,
+	knowledgeTitleSchema,
+	opaqueUpdatedAtSchema
+} from '$lib/knowledge/contracts.mjs';
+import {
+	KnowledgeServiceError,
+	isKnowledgeTransportError,
+	type KnowledgeDbClient
+} from '$lib/server/db/knowledge';
+import {
+	createKnowledgePage,
+	getKnowledgePage,
+	replaceKnowledgePage,
+	searchKnowledge
+} from '$lib/server/knowledge/service';
 import { logAppEvent } from '../appEvents';
 import type { EventContext } from '../auditContext';
-import { WikiUnavailableError, isWikiEnabled, isWikiRuntimeSupported, searchWiki } from './wiki';
+import { TurnKnowledgeIdentifierTracker } from './knowledgeIdentifiers';
 
 // ---------------------------------------------------------------------------
-// AI tool registry — plans/AI_TOOL_ARCHITECTURE_PLAN.md
+// AI tool registry
 //
-// Exactly three read-only tools: search_patients, search_denials, and the
-// optional search_wiki (exposed only when the wiki feature is enabled).
+// Four tools: search_patients, search_denials, search_knowledge, and
+// write_knowledge.
 //
 // The JSON schema shown to the model helps it call a tool correctly; the
 // server-side executor is the real security boundary. For every call it:
 //   1. rejects unknown tool names;
-//   2. parses arguments with a strict Zod schema (unknown keys rejected);
-//   3. reauthorizes every required permission immediately before execution;
-//   4. queries with the authenticated user's Supabase client so RLS applies;
-//   5. enforces row, character, note, and runtime limits;
-//   6. audits the attempt with IDs and counts only — never PHI payloads;
-//   7. returns safe errors without stack traces or record-existence leakage.
+//   2. reauthorizes every required permission immediately before execution
+//      (never honoring break_glass.admin);
+//   3. parses arguments with a strict Zod schema (unknown keys rejected);
+//   4. queries with the authenticated user's Supabase client (or the actor-bound
+//      Knowledge Base service gateway for writes);
+//   5. enforces row, character, note, output-budget, identifier, and runtime limits;
+//   6. audits the attempt with IDs and counts only — never PHI payloads or drafts;
+//   7. returns safe JSON without stack traces or record-existence leakage.
 // ---------------------------------------------------------------------------
+
+export interface ExactReadRecord {
+	pageId: string;
+	canonicalSlug: string;
+	requestedSlugs: Set<string>;
+	updatedAt: string;
+}
+
+export interface KnowledgeTurnState {
+	identifierTracker: TurnKnowledgeIdentifierTracker;
+	exactReads: Map<string, ExactReadRecord>;
+	writeAttempted: boolean;
+	ambiguousWriteOccurred: boolean;
+	operationIds: Map<string, string>;
+}
+
+export function createKnowledgeTurnState(
+	identifierTracker = new TurnKnowledgeIdentifierTracker()
+): KnowledgeTurnState {
+	return {
+		identifierTracker,
+		exactReads: new Map(),
+		writeAttempted: false,
+		ambiguousWriteOccurred: false,
+		operationIds: new Map()
+	};
+}
 
 export interface ToolContext {
 	supabase: SupabaseClient<Database>;
 	userId: string;
 	patientId?: number;
 	eventContext: EventContext;
+	/** SvelteKit request event when running inside an HTTP handler. */
+	requestEvent?: RequestEvent;
+	/** Optional service-role client override for isolated server tests. */
+	serviceClient?: KnowledgeDbClient;
+	/** Optional server-generated operation UUID for retrying one prepared write. */
+	operationId?: string;
+	/** Abort signal propagated from client disconnect or Stop button. */
+	abortSignal?: AbortSignal;
+	/** Request-local Knowledge Base turn state shared across rounds/retries. */
+	turnState?: KnowledgeTurnState;
 }
 
 export interface ToolExecutionData {
 	/** JSON-serializable payload returned to the model. */
 	data: unknown;
-	/** Audit metadata: IDs and counts only, never note text or demographics. */
+	/** Optional audit outcome override (defaults to 'success'). */
+	outcome?: 'success' | 'denied' | 'failed';
+	/** Optional safe audit reason code. */
+	reason?: string;
+	/** Audit metadata: IDs and counts only, never note text, drafts, or demographics. */
 	meta?: {
 		rowCount?: number;
 		patientIds?: number[];
 		denialIds?: number[];
-		/** Stable relative wiki citation IDs for search_wiki results. */
+		/** Stable Knowledge Base citation IDs for search_knowledge results. */
 		citationIds?: string[];
 	};
 }
@@ -54,17 +117,20 @@ export interface ToolDefinition<Input> {
 			data: unknown
 		): { success: true; data: Input } | { success: false; error: z.ZodError };
 	};
-	/** Every permission must currently be granted for the tool to be exposed or executed. */
+	/** Every permission must currently be granted explicitly for the tool to be exposed or executed. */
 	requiredPermissions: string[];
 	timeoutMs: number;
 	maxResultChars: number;
-	/**
-	 * Optional feature gate (e.g. wiki_enabled). Checked when projecting tools
-	 * for a request and again at execution time; false means the tool neither
-	 * appears nor runs.
-	 */
 	isAvailable?(context: ToolContext): Promise<boolean>;
 	execute(context: ToolContext, input: Input): Promise<ToolExecutionData>;
+	/**
+	 * Optional custom serializer that enforces mode-specific character budgets
+	 * while guaranteeing strictly valid JSON output.
+	 */
+	formatOutput?(
+		result: ToolExecutionData,
+		input: Input
+	): { serialized: string; truncated: boolean; reason?: string };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -76,6 +142,12 @@ const MAX_PATIENT_RESULTS = 10;
 const MAX_DENIAL_RESULTS = 20;
 const MAX_NOTES_PER_DENIAL = 20;
 const NOTE_CHAR_CAP = 500;
+
+export const KB_SEARCH_SECTION_CONTENT_CAP = 4_000;
+export const KB_SEARCH_COMBINED_CONTENT_CAP = 14_000;
+export const KB_SEARCH_SERIALIZED_CAP = 16_000;
+export const KB_EXACT_READ_SERIALIZED_CAP = 32_000;
+export const KB_WRITE_RECEIPT_SERIALIZED_CAP = 2_000;
 
 // --- Input schemas (strict: unknown properties are rejected) ---
 
@@ -140,15 +212,89 @@ const searchDenialsSchema = z
 		{ message: 'service_from must be on or before service_to' }
 	);
 
-type SearchPatientsInput = z.infer<typeof searchPatientsSchema>;
-type SearchDenialsInput = z.infer<typeof searchDenialsSchema>;
+const searchKnowledgeRawSchema = z
+	.strictObject({
+		query: z.string().trim().min(2).max(300).optional(),
+		limit: z.number().int().min(1).max(5).optional(),
+		page_slug: knowledgeSlugSchema.optional()
+	})
+	.superRefine((value, ctx) => {
+		const hasQuery = value.query !== undefined;
+		const hasSlug = value.page_slug !== undefined;
+		if (hasQuery && hasSlug) {
+			ctx.addIssue({
+				code: 'custom',
+				message: 'Provide either query or page_slug, not both'
+			});
+			return;
+		}
+		if (!hasQuery && !hasSlug) {
+			ctx.addIssue({
+				code: 'custom',
+				message: 'Provide either query or page_slug'
+			});
+			return;
+		}
+		if (hasSlug && value.limit !== undefined) {
+			ctx.addIssue({
+				code: 'custom',
+				path: ['limit'],
+				message: 'limit can only be used with query, not page_slug'
+			});
+		}
+	});
 
-const searchWikiSchema = z.strictObject({
-	query: z.string().trim().min(2).max(300),
-	limit: z.number().int().min(1).max(5).default(4)
+type SearchKnowledgeInput =
+	| { mode: 'search'; query: string; limit: number }
+	| { mode: 'exact_read'; page_slug: string };
+
+const searchKnowledgeSchema = {
+	safeParse(
+		data: unknown
+	): { success: true; data: SearchKnowledgeInput } | { success: false; error: z.ZodError } {
+		const parsed = searchKnowledgeRawSchema.safeParse(data);
+		if (!parsed.success) return parsed;
+		if (parsed.data.page_slug !== undefined) {
+			return {
+				success: true,
+				data: { mode: 'exact_read', page_slug: parsed.data.page_slug }
+			};
+		}
+		return {
+			success: true,
+			data: {
+				mode: 'search',
+				query: parsed.data.query!,
+				limit: parsed.data.limit ?? 4
+			}
+		};
+	}
+};
+
+const writeKnowledgeCreateSchema = z.strictObject({
+	operation: z.literal('create'),
+	title: knowledgeTitleSchema,
+	body_markdown: knowledgeBodySchema,
+	tags: knowledgeTagsSchema.default([])
 });
 
-type SearchWikiInput = z.infer<typeof searchWikiSchema>;
+const writeKnowledgeReplaceSchema = z.strictObject({
+	operation: z.literal('replace'),
+	slug: knowledgeSlugSchema,
+	title: knowledgeTitleSchema,
+	body_markdown: knowledgeBodySchema,
+	tags: knowledgeTagsSchema.default([]),
+	expected_updated_at: opaqueUpdatedAtSchema
+});
+
+const writeKnowledgeSchema = z.discriminatedUnion('operation', [
+	writeKnowledgeCreateSchema,
+	writeKnowledgeReplaceSchema
+]);
+
+type SearchPatientsInput = z.infer<typeof searchPatientsSchema>;
+type SearchDenialsInput = z.infer<typeof searchDenialsSchema>;
+export type WriteKnowledgeArgs = z.infer<typeof writeKnowledgeSchema>;
 
 // --- Result helpers ---
 
@@ -189,7 +335,54 @@ function patientDisplayName(value: unknown): string | null {
 	return name === '' ? null : name;
 }
 
-// --- Tool handlers (always user-scoped so RLS applies) ---
+function toKnowledgeEvent(ctx: ToolContext): RequestEvent {
+	if (ctx.requestEvent) return ctx.requestEvent;
+	return {
+		locals: {
+			getUser: async () => ({ id: ctx.userId }),
+			supabase: ctx.supabase,
+			requestId: ctx.eventContext.requestId,
+			clientIp: ctx.eventContext.ipAddress
+		}
+	} as unknown as RequestEvent;
+}
+
+function ensureTurnState(ctx: ToolContext): KnowledgeTurnState {
+	if (!ctx.turnState) {
+		ctx.turnState = createKnowledgeTurnState();
+	}
+	return ctx.turnState;
+}
+
+function findMatchingExactRead(
+	turnState: KnowledgeTurnState,
+	slug: string,
+	expectedUpdatedAt: string
+): ExactReadRecord | null {
+	const direct = turnState.exactReads.get(slug);
+	if (direct && direct.updatedAt === expectedUpdatedAt) {
+		return direct;
+	}
+	for (const record of turnState.exactReads.values()) {
+		if (
+			(record.canonicalSlug === slug || record.requestedSlugs.has(slug)) &&
+			record.updatedAt === expectedUpdatedAt
+		) {
+			return record;
+		}
+	}
+	return null;
+}
+
+function clearExactReadsForPage(turnState: KnowledgeTurnState, pageId: string): void {
+	for (const [key, record] of turnState.exactReads.entries()) {
+		if (record.pageId === pageId) {
+			turnState.exactReads.delete(key);
+		}
+	}
+}
+
+// --- Tool handlers ---
 
 async function executeSearchPatients(
 	ctx: ToolContext,
@@ -388,6 +581,433 @@ async function executeSearchDenials(
 	return fetchDenialList(ctx, input);
 }
 
+interface SearchKnowledgeSectionPayload {
+	citation_id: string;
+	title: string;
+	slug: string;
+	heading: string | null;
+	content: string;
+	tags: string[];
+	updated: string;
+	path: string;
+}
+
+function formatSearchKnowledgeSections(
+	rawSections: SearchKnowledgeSectionPayload[],
+	retrievedAt: string
+): {
+	serialized: string;
+	truncated: boolean;
+	keptSections: SearchKnowledgeSectionPayload[];
+} {
+	let remainingCombined = KB_SEARCH_COMBINED_CONTENT_CAP;
+	let truncated = false;
+	const kept: SearchKnowledgeSectionPayload[] = [];
+
+	for (const section of rawSections) {
+		if (remainingCombined <= 0) {
+			truncated = true;
+			break;
+		}
+		const maxForSection = Math.min(KB_SEARCH_SECTION_CONTENT_CAP, remainingCombined);
+		let content = section.content;
+		if (content.length > maxForSection) {
+			content = maxForSection > 1 ? `${content.slice(0, maxForSection - 1)}…` : '…';
+			truncated = true;
+		}
+		remainingCombined -= content.length;
+		kept.push({ ...section, content });
+	}
+
+	const buildPayload = () => ({
+		mode: 'search' as const,
+		sections: kept,
+		count: kept.length,
+		...(truncated ? { truncated: true } : {}),
+		retrieved_at: retrievedAt
+	});
+
+	let serialized = JSON.stringify(buildPayload());
+	while (serialized.length > KB_SEARCH_SERIALIZED_CAP && kept.length > 0) {
+		truncated = true;
+		const excess = serialized.length - KB_SEARCH_SERIALIZED_CAP;
+		const last = kept[kept.length - 1];
+		// Trim the trailing section's content if enough content remains, else drop the hit.
+		const targetLen = last.content.length - excess - 24;
+		if (targetLen >= 64) {
+			last.content = `${last.content.slice(0, targetLen)}…`;
+		} else {
+			kept.pop();
+		}
+		serialized = JSON.stringify(buildPayload());
+	}
+
+	return { serialized, truncated, keptSections: kept };
+}
+
+async function executeSearchKnowledge(
+	ctx: ToolContext,
+	input: SearchKnowledgeInput
+): Promise<ToolExecutionData> {
+	const reader = {
+		event: toKnowledgeEvent(ctx),
+		source: 'ai' as const,
+		endpoint: 'ai.tool.search_knowledge'
+	};
+
+	if (input.mode === 'search') {
+		const outcome = await searchKnowledge(reader, {
+			q: input.query,
+			limit: input.limit
+		});
+		const sections: SearchKnowledgeSectionPayload[] = outcome.sections.map((section) => ({
+			citation_id: section.citation_id,
+			title: section.title,
+			slug: section.slug,
+			heading: section.heading,
+			content: section.content,
+			tags: section.tags,
+			updated: section.updated,
+			path: section.path
+		}));
+
+		const formatted = formatSearchKnowledgeSections(sections, outcome.retrieved_at);
+		return {
+			data: {
+				__preSerialized: formatted.serialized,
+				truncated: formatted.truncated
+			},
+			reason: formatted.truncated ? 'result_truncated' : undefined,
+			meta: {
+				rowCount: formatted.keptSections.length,
+				citationIds: formatted.keptSections.map((section) => section.citation_id)
+			}
+		};
+	}
+
+	// Exact read mode
+	let lookup;
+	try {
+		lookup = await getKnowledgePage(reader, input.page_slug);
+	} catch (err) {
+		if (err instanceof KnowledgeServiceError && err.status === 404) {
+			const payload = {
+				mode: 'exact_read' as const,
+				available: false,
+				message: 'No accessible Knowledge Base page found for the given page_slug.',
+				retrieved_at: new Date().toISOString()
+			};
+			return {
+				data: {
+					__preSerialized: JSON.stringify(payload),
+					truncated: false
+				},
+				meta: { rowCount: 0, citationIds: [] }
+			};
+		}
+		throw err;
+	}
+
+	const { page } = lookup;
+	const retrievedAt = new Date().toISOString();
+	const exactPayload = {
+		mode: 'exact_read' as const,
+		available: true,
+		page: {
+			id: page.id,
+			title: page.title,
+			slug: page.slug,
+			body_markdown: page.body_markdown,
+			tags: page.tags,
+			updated_at: page.updated_at,
+			path: page.path
+		},
+		retrieved_at: retrievedAt
+	};
+	const serialized = JSON.stringify(exactPayload);
+
+	if (serialized.length > KB_EXACT_READ_SERIALIZED_CAP) {
+		const tooLargePayload = {
+			mode: 'exact_read' as const,
+			available: false,
+			error: 'page_too_large',
+			message:
+				'This Knowledge Base page is too large to read in full via AI chat. Edit it directly in the Knowledge Base editor.',
+			title: truncateText(page.title, 120),
+			slug: page.slug,
+			path: page.path,
+			editor_path: `${page.path}/edit`,
+			retrieved_at: retrievedAt
+		};
+		return {
+			data: {
+				__preSerialized: JSON.stringify(tooLargePayload),
+				truncated: false
+			},
+			reason: 'page_too_large',
+			meta: { rowCount: 1, citationIds: [] }
+		};
+	}
+
+	const turnState = ensureTurnState(ctx);
+	const record: ExactReadRecord = {
+		pageId: page.id,
+		canonicalSlug: page.slug,
+		requestedSlugs: new Set([page.slug, input.page_slug]),
+		updatedAt: page.updated_at
+	};
+	turnState.exactReads.set(page.slug, record);
+	turnState.exactReads.set(input.page_slug, record);
+
+	return {
+		data: {
+			__preSerialized: serialized,
+			truncated: false
+		},
+		meta: { rowCount: 1, citationIds: [] }
+	};
+}
+
+function serializeWriteReceiptBounded(payload: Record<string, unknown>): {
+	serialized: string;
+	truncated: boolean;
+} {
+	let serialized = JSON.stringify(payload);
+	if (serialized.length <= KB_WRITE_RECEIPT_SERIALIZED_CAP) {
+		return { serialized, truncated: false };
+	}
+
+	const trimmed: Record<string, unknown> = { ...payload };
+	if (typeof trimmed.title === 'string') {
+		trimmed.title = truncateText(trimmed.title, 80);
+	}
+	if (typeof trimmed.message === 'string') {
+		trimmed.message = truncateText(trimmed.message, 200);
+	}
+	if (Array.isArray(trimmed.fields)) {
+		trimmed.fields = trimmed.fields.slice(0, 5);
+	}
+	serialized = JSON.stringify(trimmed);
+	if (serialized.length <= KB_WRITE_RECEIPT_SERIALIZED_CAP) {
+		return { serialized, truncated: true };
+	}
+
+	// Minimal valid fallback guaranteed under budget.
+	const minimal: Record<string, unknown> = {
+		status: typeof payload.status === 'string' ? payload.status : 'error',
+		...(typeof payload.page_id === 'string' ? { page_id: payload.page_id } : {}),
+		...(typeof payload.revision_id === 'string' ? { revision_id: payload.revision_id } : {}),
+		...(typeof payload.path === 'string' ? { path: payload.path } : {}),
+		...(typeof payload.updated_at === 'string' ? { updated_at: payload.updated_at } : {}),
+		...(typeof payload.error === 'string' ? { error: payload.error } : {})
+	};
+	return { serialized: JSON.stringify(minimal), truncated: true };
+}
+
+function mapKnowledgeWriteServiceError(
+	err: KnowledgeServiceError,
+	turnState: KnowledgeTurnState
+): ToolExecutionData {
+	if (err.ambiguousCommit || err.code === 'write_status_unknown') {
+		turnState.ambiguousWriteOccurred = true;
+		return {
+			data: {
+				status: 'unknown',
+				error: 'write_status_unknown',
+				message: 'Write status unknown. Check the Knowledge Base before retrying.'
+			},
+			outcome: 'failed',
+			reason: 'write_status_unknown'
+		};
+	}
+
+	if (err.code === 'forbidden') {
+		return {
+			data: {
+				status: 'error',
+				error: 'forbidden',
+				message: 'Not authorized to use this tool.'
+			},
+			outcome: 'denied',
+			reason: 'missing_permission'
+		};
+	}
+
+	if (err.code === 'version_conflict') {
+		return {
+			data: {
+				status: 'error',
+				error: 'version_conflict',
+				message: err.message,
+				...(err.current_updated_at ? { current_updated_at: err.current_updated_at } : {}),
+				...(err.canonical_path ? { canonical_path: err.canonical_path } : {})
+			},
+			outcome: 'failed',
+			reason: 'version_conflict'
+		};
+	}
+
+	const safeFields = err.fields?.map((item) => ({
+		field: item.field,
+		code: item.code
+	}));
+
+	return {
+		data: {
+			status: 'error',
+			error: err.code,
+			message: err.message,
+			...(safeFields && safeFields.length > 0 ? { fields: safeFields } : {})
+		},
+		outcome: 'failed',
+		reason: err.code
+	};
+}
+
+async function executeWriteKnowledge(
+	ctx: ToolContext,
+	input: WriteKnowledgeArgs
+): Promise<ToolExecutionData> {
+	const turnState = ensureTurnState(ctx);
+	turnState.writeAttempted = true;
+
+	if (turnState.ambiguousWriteOccurred) {
+		return {
+			data: {
+				status: 'blocked',
+				error: 'write_status_unknown',
+				message:
+					'A previous Knowledge Base write in this turn has an unknown status. Check the Knowledge Base before retrying.'
+			},
+			outcome: 'failed',
+			reason: 'write_status_unknown'
+		};
+	}
+
+	if (ctx.abortSignal?.aborted) {
+		return {
+			data: {
+				status: 'cancelled',
+				error: 'cancelled',
+				message: 'Write cancelled before dispatch.'
+			},
+			outcome: 'failed',
+			reason: 'cancelled'
+		};
+	}
+
+	if (input.operation === 'replace') {
+		const matched = findMatchingExactRead(turnState, input.slug, input.expected_updated_at);
+		if (!matched) {
+			return {
+				data: {
+					status: 'error',
+					error: 'exact_read_required',
+					message:
+						'You must read the full page with search_knowledge using page_slug and match its current updated_at token in this turn before replacing it.'
+				},
+				outcome: 'failed',
+				reason: 'exact_read_required'
+			};
+		}
+	}
+
+	// Pre-dispatch PHI check against turn-collected patient and denial identifiers.
+	const idCheck = turnState.identifierTracker.checkDraft({
+		title: input.title,
+		body_markdown: input.body_markdown,
+		tags: input.tags
+	});
+	if (!idCheck.ok) {
+		return {
+			data: {
+				status: 'error',
+				error: idCheck.code,
+				message: idCheck.message,
+				...(idCheck.code === 'turn_identifier_match' ? { fields: idCheck.fields } : {})
+			},
+			outcome: 'failed',
+			reason: idCheck.code
+		};
+	}
+
+	// Re-check cancellation immediately before RPC dispatch.
+	if (ctx.abortSignal?.aborted) {
+		return {
+			data: {
+				status: 'cancelled',
+				error: 'cancelled',
+				message: 'Write cancelled before dispatch.'
+			},
+			outcome: 'failed',
+			reason: 'cancelled'
+		};
+	}
+
+	const operationId = ctx.operationId ?? randomUUID();
+	const request = {
+		event: toKnowledgeEvent(ctx),
+		source: 'ai' as const,
+		endpoint: 'ai.tool.write_knowledge',
+		operationId,
+		serviceClient: ctx.serviceClient
+	};
+
+	try {
+		const receipt =
+			input.operation === 'create'
+				? await createKnowledgePage(request, {
+						title: input.title,
+						body_markdown: input.body_markdown,
+						tags: input.tags
+					})
+				: await replaceKnowledgePage(request, input.slug, {
+						title: input.title,
+						body_markdown: input.body_markdown,
+						tags: input.tags,
+						expected_updated_at: input.expected_updated_at
+					});
+
+		if (input.operation === 'replace') {
+			clearExactReadsForPage(turnState, receipt.page_id);
+		}
+
+		return {
+			data: {
+				status: 'committed',
+				operation: receipt.operation,
+				replayed: receipt.replayed,
+				page_id: receipt.page_id,
+				revision_id: receipt.revision_id,
+				revision_no: receipt.revision_no,
+				title: receipt.title,
+				slug: receipt.slug,
+				path: receipt.path,
+				updated_at: receipt.updated_at
+			},
+			outcome: 'success',
+			meta: { rowCount: 1, citationIds: [] }
+		};
+	} catch (err) {
+		if (err instanceof KnowledgeServiceError) {
+			return mapKnowledgeWriteServiceError(err, turnState);
+		}
+		if (isKnowledgeTransportError(err)) {
+			turnState.ambiguousWriteOccurred = true;
+			return {
+				data: {
+					status: 'unknown',
+					error: 'write_status_unknown',
+					message: 'Write status unknown. Check the Knowledge Base before retrying.'
+				},
+				outcome: 'failed',
+				reason: 'write_status_unknown'
+			};
+		}
+		throw err;
+	}
+}
+
 // --- Registry ---
 
 const searchPatientsTool: ToolDefinition<SearchPatientsInput> = {
@@ -447,60 +1067,114 @@ const searchDenialsTool: ToolDefinition<SearchDenialsInput> = {
 	execute: executeSearchDenials
 };
 
-async function executeSearchWiki(
-	ctx: ToolContext,
-	input: SearchWikiInput
-): Promise<ToolExecutionData> {
-	const outcome = await searchWiki(ctx.supabase, input);
-	return {
-		data: {
-			sections: outcome.sections,
-			count: outcome.sections.length,
-			retrieved_at: new Date().toISOString()
-		},
-		meta: {
-			rowCount: outcome.sections.length,
-			citationIds: outcome.sections.map((section) => section.citation_id)
-		}
-	};
-}
-
-const searchWikiTool: ToolDefinition<SearchWikiInput> = {
-	name: 'search_wiki',
+const searchKnowledgeTool: ToolDefinition<SearchKnowledgeInput> = {
+	name: 'search_knowledge',
 	description:
-		'Search the office wiki for documented procedures, policies, definitions, payer workflows, and templates. Returns the most relevant heading-sized sections with citations. Use this for operational "how do we" questions; use search_denials for live case facts. If results are weak or absent, say the wiki does not document the answer rather than inventing one.',
+		'Search the Knowledge Base for documented procedures, policies, definitions, payer workflows, and templates using {query, limit?}, OR read one full page by slug using {page_slug} (mutually exclusive). Use query for operational questions; use page_slug before replacing a page with write_knowledge.',
 	parameters: {
 		type: 'object',
 		properties: {
 			query: {
 				type: 'string',
-				description: 'Operational question or keywords, 2-300 characters'
+				description:
+					'Operational question or keywords, 2-300 characters. Mutually exclusive with page_slug.'
 			},
-			limit: { type: 'number', description: 'Maximum sections to return, 1-5. Default 4.' }
-		},
-		required: ['query']
+			limit: {
+				type: 'number',
+				description: 'Maximum sections to return for query search, 1-5. Default 4.'
+			},
+			page_slug: {
+				type: 'string',
+				description:
+					'Canonical or historical page slug to read full page Markdown, tags, path, and updated_at token. Mutually exclusive with query.'
+			}
+		}
 	},
-	schema: searchWikiSchema,
-	requiredPermissions: ['ai.chat', 'wiki.read'],
+	schema: searchKnowledgeSchema,
+	requiredPermissions: ['ai.chat', 'knowledge.read'],
 	timeoutMs: 10_000,
-	maxResultChars: 16_000,
-	isAvailable: async (ctx) => isWikiRuntimeSupported() && (await isWikiEnabled(ctx.supabase)),
-	execute: executeSearchWiki
+	maxResultChars: KB_EXACT_READ_SERIALIZED_CAP,
+	execute: executeSearchKnowledge,
+	formatOutput(result) {
+		const raw = result.data as { __preSerialized?: string; truncated?: boolean };
+		const serialized =
+			typeof raw?.__preSerialized === 'string' ? raw.__preSerialized : JSON.stringify(result.data);
+		return {
+			serialized,
+			truncated: raw?.truncated === true,
+			reason: result.reason
+		};
+	}
+};
+
+const writeKnowledgeTool: ToolDefinition<WriteKnowledgeArgs> = {
+	name: 'write_knowledge',
+	description:
+		'Create a new Knowledge Base page (operation="create") or replace an existing page in full (operation="replace"). Use ONLY when the current user explicitly asks to record or update operational Knowledge Base documentation. Replacing a page requires calling search_knowledge with page_slug in the current turn first and passing its updated_at token as expected_updated_at. Never include patient identifiers, record links, or case-specific facts.',
+	parameters: {
+		type: 'object',
+		properties: {
+			operation: {
+				type: 'string',
+				enum: ['create', 'replace'],
+				description: 'Whether to create a new page or replace an existing page in full.'
+			},
+			slug: {
+				type: 'string',
+				description: 'Target page slug (required for operation="replace", forbidden for "create").'
+			},
+			title: {
+				type: 'string',
+				description: 'Page title, 1-120 characters.'
+			},
+			body_markdown: {
+				type: 'string',
+				description: 'Complete Markdown body of the operational Knowledge Base page.'
+			},
+			tags: {
+				type: 'array',
+				items: { type: 'string' },
+				description: 'Up to 12 lowercase hyphenated tags.'
+			},
+			expected_updated_at: {
+				type: 'string',
+				description:
+					'Opaque updated_at concurrency token returned by search_knowledge(page_slug) in the current turn (required for operation="replace", forbidden for "create").'
+			}
+		},
+		required: ['operation', 'title', 'body_markdown', 'tags']
+	},
+	schema: writeKnowledgeSchema,
+	requiredPermissions: ['ai.chat', 'knowledge.read', 'knowledge.write'],
+	timeoutMs: 10_000,
+	maxResultChars: KB_WRITE_RECEIPT_SERIALIZED_CAP,
+	execute: executeWriteKnowledge,
+	formatOutput(result) {
+		const { serialized, truncated } = serializeWriteReceiptBounded(
+			result.data as Record<string, unknown>
+		);
+		return {
+			serialized,
+			truncated,
+			reason: result.reason ?? (truncated ? 'result_truncated' : undefined)
+		};
+	}
 };
 
 export const toolRegistry: Record<string, RegisteredTool> = {
 	search_patients: searchPatientsTool,
 	search_denials: searchDenialsTool,
-	search_wiki: searchWikiTool
+	search_knowledge: searchKnowledgeTool,
+	write_knowledge: writeKnowledgeTool
 };
 
 // --- Model-facing projection ---
 
 /**
  * Tools to expose for one request: exactly those whose composite permission
- * requirements are fully satisfied right now AND whose feature gate is open.
- * Execution-time checks in executeToolCall() are the second, authoritative
- * boundary (plans/AI_TOOL_ARCHITECTURE_PLAN.md §6).
+ * requirements are explicitly satisfied right now AND whose optional availability
+ * gate is open. Execution-time checks in executeToolCall() are the second,
+ * authoritative boundary.
  */
 export async function getVisibleToolDefinitions(
 	ctx: ToolContext,
@@ -531,7 +1205,8 @@ export async function getVisibleToolDefinitions(
 export const toolInteractionType: Record<string, string> = {
 	search_patients: 'patient_search_tool',
 	search_denials: 'denial_search_tool',
-	search_wiki: 'wiki_search_tool'
+	search_knowledge: 'knowledge_search_tool',
+	write_knowledge: 'knowledge_write_tool'
 };
 
 // --- Executor ---
@@ -540,7 +1215,7 @@ class ToolTimeoutError extends Error {}
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 	// The underlying query is not cancelled when the timeout wins; the cap only
-	// bounds how long the tool loop waits. Query-level limits keep that benign.
+	// bounds how long the tool loop waits.
 	return new Promise<T>((resolve, reject) => {
 		const timer = setTimeout(
 			() => reject(new ToolTimeoutError(`timed out after ${timeoutMs}ms`)),
@@ -567,9 +1242,8 @@ interface ReauthResult {
 
 /**
  * Fresh permission resolution immediately before execution. Deliberately does
- * NOT honor break_glass.admin: per the architecture plan, break-glass access
- * must not automatically expose AI tools without a separately designed,
- * audited workflow.
+ * NOT honor break_glass.admin: break-glass access must never automatically
+ * expose AI tools without an explicit grant.
  */
 async function reauthorizeTool(
 	supabase: SupabaseClient<Database>,
@@ -611,7 +1285,7 @@ interface ToolAuditEntry {
 
 /**
  * Per-attempt audit event on the app_events stream. Records IDs and counts
- * only — never arguments, note text, or patient demographics (plan §12).
+ * only — never arguments, note text, drafts, or patient demographics.
  */
 function auditToolCall(ctx: ToolContext, entry: ToolAuditEntry): void {
 	logAppEvent(ctx.eventContext, {
@@ -639,6 +1313,10 @@ function toolError(message: string): string {
 	return JSON.stringify({ error: message });
 }
 
+function writeToolError(errorCode: string, message: string, status: 'error' | 'unknown' = 'error') {
+	return JSON.stringify({ status, error: errorCode, message });
+}
+
 function formatZodIssues(error: z.ZodError): string {
 	return error.issues
 		.slice(0, 5)
@@ -661,6 +1339,14 @@ export async function executeToolCall(
 	rawArgs: string
 ): Promise<string> {
 	const startedAt = Date.now();
+	const isWriteTool = toolName === 'write_knowledge';
+
+	// Mark the turn on the first encountered write_knowledge attempt before
+	// reauthorization, validation, or dispatch.
+	if (isWriteTool) {
+		ensureTurnState(ctx).writeAttempted = true;
+	}
+
 	const tool = toolRegistry[toolName];
 
 	if (!tool) {
@@ -683,11 +1369,11 @@ export async function executeToolCall(
 			missingPermission: auth.missing,
 			durationMs: Date.now() - startedAt
 		});
-		return toolError('Not authorized to use this tool.');
+		return isWriteTool
+			? writeToolError('forbidden', 'Not authorized to use this tool.')
+			: toolError('Not authorized to use this tool.');
 	}
 
-	// Feature gate after authorization: users without the permission always
-	// see "Not authorized" and cannot probe whether the feature is enabled.
 	if (tool.isAvailable && !(await tool.isAvailable(ctx).catch(() => false))) {
 		auditToolCall(ctx, {
 			tool: toolName,
@@ -710,7 +1396,9 @@ export async function executeToolCall(
 			roleIds: auth.roleIds,
 			durationMs: Date.now() - startedAt
 		});
-		return toolError('Invalid tool arguments: not valid JSON.');
+		return isWriteTool
+			? writeToolError('validation_error', 'Invalid tool arguments: not valid JSON.')
+			: toolError('Invalid tool arguments: not valid JSON.');
 	}
 
 	const parsed = tool.schema.safeParse(parsedArgs);
@@ -722,7 +1410,14 @@ export async function executeToolCall(
 			roleIds: auth.roleIds,
 			durationMs: Date.now() - startedAt
 		});
-		return toolError(`Invalid tool arguments: ${formatZodIssues(parsed.error)}`);
+		const message = `Invalid tool arguments: ${formatZodIssues(parsed.error)}`;
+		return isWriteTool
+			? serializeWriteReceiptBounded({
+					status: 'error',
+					error: 'validation_error',
+					message
+				}).serialized
+			: toolError(message);
 	}
 
 	let result: ToolExecutionData;
@@ -730,6 +1425,21 @@ export async function executeToolCall(
 		result = await withTimeout(tool.execute(ctx, parsed.data), tool.timeoutMs);
 	} catch (err) {
 		if (err instanceof ToolTimeoutError) {
+			if (isWriteTool) {
+				ensureTurnState(ctx).ambiguousWriteOccurred = true;
+				auditToolCall(ctx, {
+					tool: toolName,
+					outcome: 'failed',
+					reason: 'write_status_unknown',
+					roleIds: auth.roleIds,
+					durationMs: Date.now() - startedAt
+				});
+				return writeToolError(
+					'write_status_unknown',
+					'Write status unknown. Check the Knowledge Base before retrying.',
+					'unknown'
+				);
+			}
 			auditToolCall(ctx, {
 				tool: toolName,
 				outcome: 'failed',
@@ -739,19 +1449,40 @@ export async function executeToolCall(
 			});
 			return toolError('The query took too long. Try a narrower search.');
 		}
-		if (err instanceof WikiUnavailableError) {
-			// The feature was disabled or the wiki path became unreadable between
-			// the availability check and the read — fail safely (plan §8).
+		if (err instanceof KnowledgeServiceError) {
+			if (isWriteTool) {
+				const mapped = mapKnowledgeWriteServiceError(err, ensureTurnState(ctx));
+				const { serialized } = serializeWriteReceiptBounded(
+					mapped.data as Record<string, unknown>
+				);
+				auditToolCall(ctx, {
+					tool: toolName,
+					outcome: mapped.outcome ?? 'failed',
+					reason: mapped.reason ?? err.code,
+					roleIds: auth.roleIds,
+					durationMs: Date.now() - startedAt,
+					resultChars: serialized.length
+				});
+				return serialized;
+			}
 			auditToolCall(ctx, {
 				tool: toolName,
-				outcome: 'failed',
-				reason: 'unavailable',
+				outcome: err.status === 403 ? 'denied' : 'failed',
+				reason: err.code,
 				roleIds: auth.roleIds,
 				durationMs: Date.now() - startedAt
 			});
-			return toolError('Wiki search is currently unavailable.');
+			return JSON.stringify({ error: err.code, message: err.message });
 		}
-		console.error(`[ai/tools] ${toolName} execution failed:`, err);
+
+		// Scrub raw details on write errors so draft content or DB internals never log.
+		if (isWriteTool) {
+			console.error('[ai/tools] write_knowledge execution failed:', {
+				name: err instanceof Error ? err.name : 'Error'
+			});
+		} else {
+			console.error(`[ai/tools] ${toolName} execution failed:`, err);
+		}
 		auditToolCall(ctx, {
 			tool: toolName,
 			outcome: 'failed',
@@ -759,19 +1490,38 @@ export async function executeToolCall(
 			roleIds: auth.roleIds,
 			durationMs: Date.now() - startedAt
 		});
-		return toolError('The tool failed to complete.');
+		return isWriteTool
+			? writeToolError('internal_error', 'The tool failed to complete.')
+			: toolError('The tool failed to complete.');
 	}
 
-	let serialized = JSON.stringify(result.data);
-	const truncated = serialized.length > tool.maxResultChars;
-	if (truncated) {
-		serialized = `${serialized.slice(0, tool.maxResultChars)}…[truncated]`;
+	// Collect live patient and denial identifiers BEFORE display truncation and
+	// before any subsequent tool dispatch in this turn.
+	if (toolName === 'search_patients' || toolName === 'search_denials') {
+		ctx.turnState?.identifierTracker.collectFromLiveToolResult(toolName, result.data);
+	}
+
+	let serialized: string;
+	let truncated = false;
+	let reason = result.reason;
+
+	if (tool.formatOutput) {
+		const formatted = tool.formatOutput(result, parsed.data);
+		serialized = formatted.serialized;
+		truncated = formatted.truncated;
+		if (formatted.reason) reason = formatted.reason;
+	} else {
+		serialized = JSON.stringify(result.data);
+		truncated = serialized.length > tool.maxResultChars;
+		if (truncated) {
+			serialized = `${serialized.slice(0, tool.maxResultChars)}…[truncated]`;
+		}
 	}
 
 	auditToolCall(ctx, {
 		tool: toolName,
-		outcome: 'success',
-		reason: truncated ? 'result_truncated' : undefined,
+		outcome: result.outcome ?? 'success',
+		reason: reason ?? (truncated ? 'result_truncated' : undefined),
 		roleIds: auth.roleIds,
 		durationMs: Date.now() - startedAt,
 		resultChars: serialized.length,

@@ -3,6 +3,11 @@
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { SvelteSet } from 'svelte/reactivity';
 	import type { ChatMessage } from '$lib/stores/chatStore.svelte';
+	import {
+		formatAiToolLabelSentence,
+		getAiToolLabel,
+		parseKnowledgeWriteReceiptForDisplay
+	} from '$lib/ai/toolRedaction';
 
 	interface Props {
 		messages: ChatMessage[];
@@ -11,22 +16,6 @@
 	let { messages }: Props = $props();
 
 	const expanded = new SvelteSet<string>();
-
-	// Friendly labels for the visible tool-call trace (plans/AI_TOOL_ARCHITECTURE_PLAN.md §13).
-	const TOOL_LABELS: Record<string, string> = {
-		search_patients: 'patient search',
-		search_denials: 'denial search',
-		search_wiki: 'wiki search'
-	};
-
-	function toolLabel(name: string | null | undefined): string {
-		if (!name) return 'tool';
-		return TOOL_LABELS[name] ?? name.replace(/_/g, ' ');
-	}
-
-	function capitalize(value: string): string {
-		return value.charAt(0).toUpperCase() + value.slice(1);
-	}
 
 	function toggle(id: string) {
 		if (expanded.has(id)) {
@@ -50,8 +39,6 @@
 			return acc;
 		}, [])
 	);
-
-	const totalRounds = $derived(Math.max(...groups.map((g) => g.round), 0) + 1);
 </script>
 
 <div class="my-1 space-y-1">
@@ -67,6 +54,10 @@
 		{/if}
 
 		{#each group.items as msg (msg.id)}
+			{@const writeReceipt =
+				msg.toolName === 'write_knowledge'
+					? parseKnowledgeWriteReceiptForDisplay(msg.content || msg.toolResult)
+					: null}
 			<div class="flex justify-start">
 				<div
 					class="max-w-[85%] rounded-base border border-surface-200 bg-surface-50 px-3 py-1.5 text-xs"
@@ -84,20 +75,54 @@
 						{#if msg.status === 'pending'}
 							<Loader2 class="h-3 w-3 shrink-0 animate-spin text-primary-500" />
 							<span class="text-surface-500">
-								Calling {toolLabel(msg.toolName)}...
+								Calling {getAiToolLabel(msg.toolName)}...
 							</span>
+						{:else if msg.toolName === 'write_knowledge' && writeReceipt}
+							{#if writeReceipt.status === 'committed'}
+								<span class="text-success-600">
+									{formatAiToolLabelSentence(msg.toolName)} committed
+								</span>
+							{:else if writeReceipt.status === 'unknown'}
+								<span class="text-warning-700">
+									Write status unknown
+								</span>
+							{:else if writeReceipt.status === 'cancelled'}
+								<span class="text-surface-500">
+									{formatAiToolLabelSentence(msg.toolName)} cancelled
+								</span>
+							{:else}
+								<span class="text-error-500">
+									{formatAiToolLabelSentence(msg.toolName)} failed
+								</span>
+							{/if}
 						{:else if msg.status === 'complete'}
 							<span class="text-success-600">
-								{capitalize(toolLabel(msg.toolName))} completed
+								{formatAiToolLabelSentence(msg.toolName)} completed
 							</span>
 						{:else if msg.status === 'error'}
 							<span class="text-error-500">
-								{capitalize(toolLabel(msg.toolName))} failed
+								{formatAiToolLabelSentence(msg.toolName)} failed
 							</span>
 						{:else}
-							<span>{capitalize(toolLabel(msg.toolName))} call</span>
+							<span>{formatAiToolLabelSentence(msg.toolName)} call</span>
 						{/if}
 					</button>
+
+					{#if writeReceipt?.status === 'committed' && writeReceipt.path}
+						<div class="mt-1 pl-4 text-[11px] text-surface-700">
+							<a href={writeReceipt.path} class="font-medium text-primary-700 underline">
+								{writeReceipt.title ?? writeReceipt.path}
+							</a>
+							{#if writeReceipt.revision_no}
+								<span class="ml-1 text-surface-500">(rev {writeReceipt.revision_no})</span>
+							{/if}
+						</div>
+					{:else if writeReceipt?.status === 'unknown'}
+						<p class="mt-1 pl-4 text-[11px] text-warning-700">
+							Write status unknown. Check the Knowledge Base before retrying.
+						</p>
+					{/if}
+
 					{#if expanded.has(msg.id) && msg.content}
 						<pre
 							class="mt-1.5 max-h-48 overflow-y-auto text-[11px] whitespace-pre-wrap text-surface-600">{msg.content}</pre>

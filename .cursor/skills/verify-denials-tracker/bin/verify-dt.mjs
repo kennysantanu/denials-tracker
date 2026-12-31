@@ -312,8 +312,7 @@ async function seedPersonas() {
 			[
 				{ name: 'ai_enabled', data_type: 'boolean', value: 'false' },
 				{ name: 'ai_base_url', data_type: 'string', value: '' },
-				{ name: 'ai_model_name', data_type: 'string', value: '' },
-				{ name: 'wiki_enabled', data_type: 'boolean', value: 'false' }
+				{ name: 'ai_model_name', data_type: 'string', value: '' }
 			],
 			{ onConflict: 'name' }
 		);

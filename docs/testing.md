@@ -5,8 +5,8 @@
 SvelteKit is the server and UI: page loads/actions and API handlers authorize requests,
 then access Supabase Auth, Postgres/PostgREST, and private Storage. Canonical permissions
 come from user_role_assignments and role_permissions; database RLS is a separate defense.
-Audit writes are asynchronous. Optional AI streaming/tools and the filesystem wiki have
-additional feature gates and permission checks.
+Audit writes are asynchronous. Optional AI streaming/tools and the Knowledge Base have
+additional permission checks.
 
 ## Fast development loop
 
@@ -55,7 +55,7 @@ fail closed instead of silently skipping backend-dependent tests.
 
 Playwright builds the application before starting preview. Its environment overrides
 every app runtime setting from the normal developer `.env` (including login limits,
-session/password expiry, cookie security, wiki path, and adapter); `SUPABASE_INTERNAL_URL` is cleared for native execution.
+session/password expiry, cookie security, and adapter); `SUPABASE_INTERNAL_URL` is cleared for native execution.
 Do not run another Vite build against the same checkout while the browser suite runs.
 
 Each suite seeds random, synthetic editor/reader/denied/admin identities and canonical
