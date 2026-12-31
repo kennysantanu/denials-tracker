@@ -135,10 +135,12 @@ const KNOWN_WRITE_ERROR_MESSAGES: Record<string, string> = {
 	internal_error: 'The Knowledge Base write failed to complete.'
 };
 
+const PASS_THROUGH_REGISTERED_TOOLS = new Set(['search_patients', 'search_denials']);
+
 /**
  * Redacts raw tool arguments for display, SSE, logs, and conversation persistence.
- * Raw `write_knowledge` bodies, titles, and tags are never exposed outside the
- * live model exchange.
+ * Raw `write_knowledge` bodies, titles, and tags — as well as arguments for any
+ * unknown or unregistered tool name — are never exposed outside the live model exchange.
  */
 export function sanitizeToolArgsForDisplay(toolName: string | null | undefined, rawArgs: unknown): {
 	argsObject: Record<string, unknown>;
@@ -178,14 +180,23 @@ export function sanitizeToolArgsForDisplay(toolName: string | null | undefined, 
 			}
 			return { argsObject: safe, argsText: JSON.stringify(safe) };
 		}
+		const redacted = { redacted: true };
+		return { argsObject: redacted, argsText: JSON.stringify(redacted) };
 	}
 
-	if (typeof rawArgs === 'string') {
+	if (toolName && PASS_THROUGH_REGISTERED_TOOLS.has(toolName)) {
+		if (typeof rawArgs === 'string') {
+			const parsed = tryParseObject(rawArgs) ?? {};
+			return { argsObject: parsed, argsText: rawArgs };
+		}
 		const parsed = tryParseObject(rawArgs) ?? {};
-		return { argsObject: parsed, argsText: rawArgs };
+		return { argsObject: parsed, argsText: JSON.stringify(parsed) };
 	}
-	const parsed = tryParseObject(rawArgs) ?? {};
-	return { argsObject: parsed, argsText: JSON.stringify(parsed) };
+
+	// Unknown or unregistered tool names (e.g. hallucinated update_knowledge) must never
+	// pass raw arguments through to SSE, logs, or conversation storage.
+	const redacted = { redacted: true };
+	return { argsObject: redacted, argsText: JSON.stringify(redacted) };
 }
 
 /**

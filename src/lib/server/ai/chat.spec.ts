@@ -263,14 +263,185 @@ describe('callChatStream tool-call ID normalization, redaction, and cancellation
 		expect(events.some((e) => e.type === 'done')).toBe(false);
 	});
 
-	it('normalizeToolCallId preserves unique non-empty IDs and replaces duplicates', () => {
+	it('always assigns fresh server UUIDs even when prior turn was a redacted KB call with no tool_call_id in history', async () => {
+		let round = 0;
+		mockGetOpenAIClient.mockResolvedValue({
+			model: 'local-test',
+			client: {
+				chat: {
+					completions: {
+						create: vi.fn(async () => {
+							round++;
+							if (round === 1) {
+								return streamChunks([
+									{
+										choices: [
+											{
+												delta: {
+													tool_calls: [
+														{
+															index: 0,
+															id: 'call_0',
+															function: {
+																name: 'write_knowledge',
+																arguments: JSON.stringify({
+																	operation: 'create',
+																	title: 'Payer SOP',
+																	body_markdown: 'Body text',
+																	tags: ['ops']
+																})
+															}
+														},
+														{
+															index: 1,
+															id: 'call_0',
+															function: {
+																name: 'search_patients',
+																arguments: '{"name":"Elena"}'
+															}
+														}
+													]
+												}
+											}
+										]
+									}
+								]);
+							}
+							return streamChunks([{ choices: [{ delta: { content: 'Done.' } }] }]);
+						})
+					}
+				}
+			}
+		});
+
+		mockExecuteToolCall.mockImplementation(async (_ctx: unknown, name: string) => {
+			if (name === 'write_knowledge') {
+				return JSON.stringify({
+					status: 'committed',
+					operation: 'create',
+					page_id: 'p-1',
+					revision_id: 'r-1',
+					revision_no: 1,
+					title: 'Payer SOP',
+					slug: 'payer-sop',
+					path: '/knowledge/payer-sop',
+					updated_at: '2026-12-30T10:00:00.000000Z'
+				});
+			}
+			return JSON.stringify({ patients: [], count: 0 });
+		});
+
+		// History after buildApiMessages redacted Turn 1's KB call into plain assistant text
+		// (so 'call_0' is absent from submitted messages).
+		const historyAfterRedactedKbCall: ChatCompletionMessageParam[] = [
+			{ role: 'user', content: 'Turn 1: read Aetna SOP' },
+			{
+				role: 'assistant',
+				content:
+					'[Knowledge Base page read: "Aetna Appeals" (/knowledge/aetna-appeals). Full page body was omitted from saved history; call search_knowledge with page_slug again before editing.]'
+			},
+			{ role: 'user', content: 'Turn 2: create Payer SOP and search patients' }
+		];
+
+		const sharedUsedIds = new Set<string>();
+		const events: StreamEvent[] = [];
+		for await (const ev of callChatStream(
+			{} as never,
+			historyAfterRedactedKbCall,
+			[
+				{ type: 'function', function: { name: 'write_knowledge', parameters: {} } },
+				{ type: 'function', function: { name: 'search_patients', parameters: {} } }
+			],
+			makeToolContext(),
+			{ usedToolCallIds: sharedUsedIds }
+		)) {
+			events.push(ev);
+		}
+
+		const starts = events.filter((e) => e.type === 'tool_call_start');
+		expect(starts).toHaveLength(2);
+		expect(starts[0].id).toMatch(UUID_RE);
+		expect(starts[1].id).toMatch(UUID_RE);
+		expect(starts[0].id).not.toBe('call_0');
+		expect(starts[1].id).not.toBe('call_0');
+		expect(starts[0].id).not.toBe(starts[1].id);
+		expect(sharedUsedIds.has(starts[0].id!)).toBe(true);
+		expect(sharedUsedIds.has(starts[1].id!)).toBe(true);
+	});
+
+	it('redacts raw arguments for unknown or hallucinated tool names in SSE and final tool log', async () => {
+		let round = 0;
+		mockGetOpenAIClient.mockResolvedValue({
+			model: 'local-test',
+			client: {
+				chat: {
+					completions: {
+						create: vi.fn(async () => {
+							round++;
+							if (round === 1) {
+								return streamChunks([
+									{
+										choices: [
+											{
+												delta: {
+													tool_calls: [
+														{
+															index: 0,
+															id: 'call_hallucinated',
+															function: {
+																name: 'update_knowledge',
+																arguments: JSON.stringify({
+																	title: 'Hallucinated Draft',
+																	body_markdown: 'SECRET_HALLUCINATED_DRAFT'
+																})
+															}
+														}
+													]
+												}
+											}
+										]
+									}
+								]);
+							}
+							return streamChunks([{ choices: [{ delta: { content: 'Handled.' } }] }]);
+						})
+					}
+				}
+			}
+		});
+
+		mockExecuteToolCall.mockResolvedValue(JSON.stringify({ error: 'Unknown tool.' }));
+
+		const events: StreamEvent[] = [];
+		for await (const ev of callChatStream(
+			{} as never,
+			[{ role: 'user', content: 'Update the page' }],
+			[],
+			makeToolContext()
+		)) {
+			events.push(ev);
+		}
+
+		const sseText = JSON.stringify(events);
+		expect(sseText).not.toContain('SECRET_HALLUCINATED_DRAFT');
+		expect(sseText).not.toContain('Hallucinated Draft');
+		const start = events.find((e) => e.type === 'tool_call_start');
+		expect(start?.args).toBe('{"redacted":true}');
+		const done = events.find((e) => e.type === 'done');
+		expect(done?.toolCalls?.[0]?.args).toEqual({ redacted: true });
+		expect(done?.toolCalls?.[0]?.argsText).toBe('{"redacted":true}');
+	});
+
+	it('normalizeToolCallId always assigns unique fresh server UUIDs and records them in usedIds', () => {
 		const used = new Set<string>(['call_0']);
-		expect(normalizeToolCallId('call_unique', used)).toBe('call_unique');
-		const dup = normalizeToolCallId('call_unique', used);
-		expect(dup).toMatch(UUID_RE);
-		const reused = normalizeToolCallId('call_0', used);
-		expect(reused).toMatch(UUID_RE);
-		const empty = normalizeToolCallId('', used);
-		expect(empty).toMatch(UUID_RE);
+		const id1 = normalizeToolCallId('call_unique', used);
+		const id2 = normalizeToolCallId('call_unique', used);
+		const id3 = normalizeToolCallId('call_0', used);
+		const id4 = normalizeToolCallId('', used);
+		for (const id of [id1, id2, id3, id4]) {
+			expect(id).toMatch(UUID_RE);
+			expect(used.has(id)).toBe(true);
+		}
+		expect(new Set([id1, id2, id3, id4]).size).toBe(4);
 	});
 });

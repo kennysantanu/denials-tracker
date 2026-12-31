@@ -246,7 +246,7 @@ export class TurnKnowledgeIdentifierTracker {
 		return this.names.size + this.dobs.size + this.patientIds.size + this.denialIds.size;
 	}
 
-	private markIncomplete(): void {
+	markIncomplete(): void {
 		this._incompleteInspection = true;
 	}
 
@@ -367,7 +367,13 @@ export class TurnKnowledgeIdentifierTracker {
 	 * Source 3: Earlier turns' `contextSnapshot` values sent in a separate bounded
 	 * request field that is used only for comparison and never reaches the model.
 	 */
-	collectFromContextSnapshots(snapshots: unknown): void {
+	collectFromContextSnapshots(
+		snapshots: unknown,
+		options?: { truncated?: boolean }
+	): void {
+		if (options?.truncated === true) {
+			this.markIncomplete();
+		}
 		if (snapshots === undefined || snapshots === null) return;
 		if (!Array.isArray(snapshots)) {
 			this.markIncomplete();
@@ -401,22 +407,34 @@ export class TurnKnowledgeIdentifierTracker {
 
 	/**
 	 * Extracts structured identifiers from a recognized `search_patients` or
-	 * `search_denials` result object. Ignores note bodies and unrelated fields.
+	 * `search_denials` result object. Marks inspection incomplete if a recognized
+	 * patient/denial tool returns an unrecognized payload shape.
 	 */
 	private collectStructuredToolData(
 		toolName: 'search_patients' | 'search_denials',
 		data: unknown
 	): void {
-		if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+		if (!data || typeof data !== 'object' || Array.isArray(data)) {
+			this.markIncomplete();
+			return;
+		}
 		const rec = data as Record<string, unknown>;
 
-		// Neutral error or not-found payloads carry no identifiers.
-		if (typeof rec.error === 'string') return;
+		// Neutral error payloads from search_patients / search_denials carry no identifiers.
+		// Reject KB receipt/exact-read shapes (`status` or `mode`) so mis-paired results fail safe.
+		if (typeof rec.error === 'string' && !('status' in rec) && !('mode' in rec)) return;
 
 		if (toolName === 'search_patients') {
-			if (!Array.isArray(rec.patients)) return;
+			if (!Array.isArray(rec.patients)) {
+				this.markIncomplete();
+				return;
+			}
 			for (const patient of rec.patients) {
 				if (!this.consumeRow()) break;
+				if (!patient || typeof patient !== 'object' || Array.isArray(patient)) {
+					this.markIncomplete();
+					continue;
+				}
 				this.collectPatientObject(patient);
 			}
 			return;
@@ -425,13 +443,27 @@ export class TurnKnowledgeIdentifierTracker {
 		// search_denials: detail shape
 		if (rec.available === false) return;
 		if (rec.available === true) {
-			if (rec.denial && typeof rec.denial === 'object') {
-				if (this.consumeRow()) {
-					this.collectDenialObject(rec.denial);
+			let recognizedDetail = false;
+			if (rec.denial !== undefined) {
+				if (rec.denial && typeof rec.denial === 'object' && !Array.isArray(rec.denial)) {
+					recognizedDetail = true;
+					if (this.consumeRow()) {
+						this.collectDenialObject(rec.denial);
+					}
+				} else {
+					this.markIncomplete();
 				}
 			}
-			if (rec.patient && typeof rec.patient === 'object') {
-				this.collectPatientObject(rec.patient);
+			if (rec.patient !== undefined && rec.patient !== null) {
+				if (typeof rec.patient === 'object' && !Array.isArray(rec.patient)) {
+					recognizedDetail = true;
+					this.collectPatientObject(rec.patient);
+				} else {
+					this.markIncomplete();
+				}
+			}
+			if (!recognizedDetail) {
+				this.markIncomplete();
 			}
 			return;
 		}
@@ -440,9 +472,17 @@ export class TurnKnowledgeIdentifierTracker {
 		if (Array.isArray(rec.denials)) {
 			for (const denial of rec.denials) {
 				if (!this.consumeRow()) break;
+				if (!denial || typeof denial !== 'object' || Array.isArray(denial)) {
+					this.markIncomplete();
+					continue;
+				}
 				this.collectDenialObject(denial);
 			}
+			return;
 		}
+
+		// Unrecognized shape for search_denials.
+		this.markIncomplete();
 	}
 
 	/**

@@ -193,4 +193,49 @@ describe('POST /api/v1/ai/threads/[id]/messages redaction', () => {
 			}
 		]);
 	});
+
+	it('redacts raw arguments for unknown or hallucinated tool names before persisting', async () => {
+		const unknownTool = makeEvent({
+			clientMessageId: 'msg-tool-unknown',
+			role: 'tool',
+			toolName: 'update_knowledge',
+			toolCallId: '33333333-2222-4333-8444-555555555555',
+			toolArgs: JSON.stringify({
+				title: 'Hallucinated Title',
+				body_markdown: 'SECRET_HALLUCINATED_BODY'
+			}),
+			content: '{"error":"Unknown tool."}',
+			toolResult: '{"error":"Unknown tool."}'
+		});
+
+		const toolRes = await POST(unknownTool.event);
+		expect(toolRes.status).toBe(200);
+		expect(JSON.stringify(unknownTool.insertedRows[0])).not.toContain('SECRET_HALLUCINATED_BODY');
+		expect(unknownTool.insertedRows[0].tool_args).toBe('{"redacted":true}');
+
+		const assistant = makeEvent({
+			clientMessageId: 'msg-asst-unknown',
+			role: 'assistant',
+			content: 'Done.',
+			toolCalls: [
+				{
+					id: '33333333-2222-4333-8444-555555555555',
+					name: 'update_knowledge',
+					args: JSON.stringify({ body_markdown: 'SECRET_HALLUCINATED_ASST_BODY' })
+				}
+			]
+		});
+		const asstRes = await POST(assistant.event);
+		expect(asstRes.status).toBe(200);
+		expect(JSON.stringify(assistant.insertedRows[0])).not.toContain(
+			'SECRET_HALLUCINATED_ASST_BODY'
+		);
+		expect(assistant.insertedRows[0].tool_calls).toEqual([
+			{
+				id: '33333333-2222-4333-8444-555555555555',
+				name: 'update_knowledge',
+				args: '{"redacted":true}'
+			}
+		]);
+	});
 });

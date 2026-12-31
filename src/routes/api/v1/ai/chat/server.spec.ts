@@ -74,6 +74,7 @@ async function postChatRequest(options: {
 	messages?: ChatCompletionMessageParam[];
 	context?: unknown;
 	contextSnapshots?: unknown;
+	contextSnapshotsTruncated?: boolean;
 	insertResult?: { error: { code?: string; message?: string } | null } | (() => Promise<never>);
 	signal?: AbortSignal;
 }) {
@@ -95,7 +96,8 @@ async function postChatRequest(options: {
 			context: options.context ?? {},
 			...(options.contextSnapshots !== undefined
 				? { contextSnapshots: options.contextSnapshots }
-				: {})
+				: {}),
+			...(options.contextSnapshotsTruncated ? { contextSnapshotsTruncated: true } : {})
 		})
 	});
 
@@ -408,5 +410,72 @@ describe('POST /api/v1/ai/chat Knowledge Base write finalization, replay, and tu
 				tags: []
 			})
 		).toMatchObject({ ok: false, code: 'turn_identifier_match' });
+	});
+
+	it('marks identifier inspection incomplete when contextSnapshotsTruncated is true and emits knowledgeWriteEnabled in context_meta', async () => {
+		let capturedToolContext: ToolContext | undefined;
+		mockGetVisibleToolDefinitions.mockResolvedValue([
+			{ type: 'function', function: { name: 'search_knowledge', parameters: {} } },
+			{ type: 'function', function: { name: 'write_knowledge', parameters: {} } }
+		]);
+		mockCallChatStream.mockImplementation(async function* (
+			_sb: unknown,
+			_msgs: ChatCompletionMessageParam[],
+			_tools: unknown,
+			ctx: ToolContext
+		) {
+			capturedToolContext = ctx;
+			yield { type: 'done', content: 'ok', toolCalls: [], durationMs: 10, model: 'test' };
+		});
+
+		const { response } = await postChatRequest({
+			messages: [{ role: 'user', content: 'Create a page' }],
+			context: { route: '/knowledge' },
+			contextSnapshots: [{ patientId: 42 }],
+			contextSnapshotsTruncated: true
+		});
+		const sse = await response.text();
+
+		expect(sse).toContain('"knowledgeWriteEnabled":true');
+		const tracker = capturedToolContext?.turnState?.identifierTracker;
+		expect(tracker?.incompleteInspection).toBe(true);
+		expect(
+			tracker?.checkDraft({
+				title: 'Clean Guide',
+				body_markdown: 'Operational text only.',
+				tags: []
+			})
+		).toMatchObject({ ok: false, code: 'phi_inspection_incomplete' });
+	});
+
+	it('shares a single usedToolCallIds Set across summary-retry attempts', async () => {
+		const capturedSets: Array<Set<string> | undefined> = [];
+		let attempt = 0;
+
+		mockCallChatStream.mockImplementation(async function* (
+			_sb: unknown,
+			_msgs: unknown,
+			_tools: unknown,
+			_ctx: ToolContext,
+			opts?: { usedToolCallIds?: Set<string> }
+		) {
+			attempt++;
+			capturedSets.push(opts?.usedToolCallIds);
+			if (attempt === 1) {
+				opts?.usedToolCallIds?.add('emitted-in-attempt-1');
+				throw new Error('maximum context length exceeded');
+			}
+			yield { type: 'done', content: 'Recovered.', toolCalls: [], durationMs: 15, model: 'test' };
+		});
+
+		const { response } = await postChatRequest({
+			messages: [{ role: 'user', content: 'Summarize thread' }]
+		});
+		await response.text();
+
+		expect(attempt).toBe(2);
+		expect(capturedSets[0]).toBeInstanceOf(Set);
+		expect(capturedSets[1]).toBe(capturedSets[0]);
+		expect(capturedSets[1]?.has('emitted-in-attempt-1')).toBe(true);
 	});
 });

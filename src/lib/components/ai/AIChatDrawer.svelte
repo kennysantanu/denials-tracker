@@ -24,7 +24,8 @@
 		clearError,
 		getPendingReplayConfirmation,
 		confirmPendingReplay,
-		cancelPendingReplay
+		cancelPendingReplay,
+		setKnowledgeWriteCapable
 	} from '$lib/stores/chatStore.svelte';
 	import { ConfirmDialog } from '$lib/components/ui';
 	import ChatHeader from './ChatHeader.svelte';
@@ -35,6 +36,14 @@
 	import ChatEmptyState from './ChatEmptyState.svelte';
 	import ChatDrawerBackdrop from './ChatDrawerBackdrop.svelte';
 	import type { ChatMessage as ChatMessageType } from '$lib/stores/chatStore.svelte';
+
+	let { canWriteKnowledge }: { canWriteKnowledge?: boolean } = $props();
+
+	$effect(() => {
+		if (canWriteKnowledge !== undefined) {
+			setKnowledgeWriteCapable(canWriteKnowledge);
+		}
+	});
 
 	// ── Local state ───────────────────────────────────────────────
 

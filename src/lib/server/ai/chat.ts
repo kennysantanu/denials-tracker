@@ -54,6 +54,8 @@ export interface CallChatStreamOptions {
 	abortSignal?: AbortSignal;
 	/** Tool-call IDs already present in submitted history (collected before summarization). */
 	existingToolCallIds?: Iterable<string>;
+	/** Shared mutable set of used tool-call IDs reused across summary-retry attempts. */
+	usedToolCallIds?: Set<string>;
 	/** Called immediately when write_knowledge is encountered, before validation or dispatch. */
 	onWriteAttempt?: () => void;
 }
@@ -82,12 +84,15 @@ export function collectSubmittedToolCallIds(
 }
 
 /**
- * Assigns a fresh server UUID unless the provider ID is non-empty/non-whitespace
- * and has not already appeared in submitted history or earlier in the current turn.
+ * Always assigns a fresh server UUID that has not appeared in `usedIds`,
+ * guaranteeing collision-proof tool-call identity across turns, rounds,
+ * redacted KB history, and summary-retry attempts.
  */
-export function normalizeToolCallId(rawId: string | undefined, usedIds: Set<string>): string {
-	const trimmed = typeof rawId === 'string' ? rawId.trim() : '';
-	const normalized = trimmed.length > 0 && !usedIds.has(trimmed) ? trimmed : randomUUID();
+export function normalizeToolCallId(_rawId: string | undefined, usedIds: Set<string>): string {
+	let normalized = randomUUID();
+	while (usedIds.has(normalized)) {
+		normalized = randomUUID();
+	}
 	usedIds.add(normalized);
 	return normalized;
 }
@@ -125,7 +130,10 @@ export async function* callChatStream(
 		reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort };
 	const toolLog: ToolCallLog[] = [];
 	const conversationMessages: ChatCompletionMessageParam[] = [...messages];
-	const usedToolCallIds = collectSubmittedToolCallIds(messages);
+	const usedToolCallIds = options.usedToolCallIds ?? new Set<string>();
+	for (const id of collectSubmittedToolCallIds(messages)) {
+		usedToolCallIds.add(id);
+	}
 	if (options.existingToolCallIds) {
 		for (const id of options.existingToolCallIds) {
 			const trimmed = id.trim();

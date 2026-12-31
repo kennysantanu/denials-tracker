@@ -25,6 +25,7 @@ export interface ChatMessage {
 	toolArgs?: unknown;
 	toolResult?: string;
 	contextSnapshot?: unknown;
+	writeCapable?: boolean;
 	status?: 'pending' | 'streaming' | 'complete' | 'error' | 'cancelled';
 	round?: number;
 	maxRounds?: number;
@@ -45,6 +46,7 @@ export interface ContextMeta {
 	longThreadSummaryUsed: boolean;
 	sourceMessageCount: number;
 	estimatedTokensSaved: number;
+	knowledgeWriteEnabled?: boolean;
 }
 
 interface StoreError {
@@ -83,6 +85,7 @@ export type ReplayResult =
 
 const UNKNOWN_WRITE_MESSAGE = 'Write status unknown. Check the Knowledge Base before retrying.';
 const MAX_PRIOR_CONTEXT_SNAPSHOTS = 50;
+const MAX_PRIOR_SNAPSHOT_ITEMS = 50;
 
 // ── State ────────────────────────────────────────────────────────
 
@@ -93,8 +96,10 @@ let status = $state<StoreStatus>('idle');
 let error = $state<StoreError | null>(null);
 let contextMeta = $state<ContextMeta | null>(null);
 let pendingReplayConfirmation = $state<PendingReplayConfirmation | null>(null);
+let knowledgeWriteCapable = $state<boolean | null>(null);
 
 let abortController = $state<AbortController | null>(null);
+let cancelledByUser = false;
 let _bc: BroadcastChannel | null = null;
 
 // ── BroadcastChannel (lazy init) ─────────────────────────────────
@@ -169,11 +174,16 @@ function plainContextSnapshot() {
 /**
  * Extracts bounded identifier-bearing fields from earlier turns' contextSnapshot
  * values so the server can guard write_knowledge even after navigating away from
- * a patient or denial page. Never sent to the model.
+ * a patient or denial page. Never sent to the model. Reports `truncated: true`
+ * whenever any client-side bound drops snapshots or items so the server fails safe.
  */
-function buildPriorContextSnapshots(threadMessages: ChatMessage[]): Array<Record<string, unknown>> {
+function buildPriorContextSnapshots(threadMessages: ChatMessage[]): {
+	snapshots: Array<Record<string, unknown>>;
+	truncated: boolean;
+} {
 	const snapshots: Array<Record<string, unknown>> = [];
 	const seen = new Set<string>();
+	let truncated = false;
 
 	for (const msg of threadMessages) {
 		const raw = msg.contextSnapshot;
@@ -198,8 +208,28 @@ function buildPriorContextSnapshots(threadMessages: ChatMessage[]): Array<Record
 					...(typeof p.date_of_birth === 'string' ? { date_of_birth: p.date_of_birth } : {})
 				};
 			}
+			if (Array.isArray(pd.patients)) {
+				if (pd.patients.length > MAX_PRIOR_SNAPSHOT_ITEMS) {
+					truncated = true;
+				}
+				compactPageData.patients = pd.patients.slice(0, MAX_PRIOR_SNAPSHOT_ITEMS).map((p) => {
+					if (!p || typeof p !== 'object' || Array.isArray(p)) return {};
+					const pr = p as Record<string, unknown>;
+					return {
+						...(pr.id != null ? { id: pr.id } : {}),
+						...(pr.patient_id != null ? { patient_id: pr.patient_id } : {}),
+						...(typeof pr.first_name === 'string' ? { first_name: pr.first_name } : {}),
+						...(typeof pr.last_name === 'string' ? { last_name: pr.last_name } : {}),
+						...(typeof pr.name === 'string' ? { name: pr.name } : {}),
+						...(typeof pr.date_of_birth === 'string' ? { date_of_birth: pr.date_of_birth } : {})
+					};
+				});
+			}
 			if (Array.isArray(pd.denials)) {
-				compactPageData.denials = pd.denials.slice(0, 50).map((d) => {
+				if (pd.denials.length > MAX_PRIOR_SNAPSHOT_ITEMS) {
+					truncated = true;
+				}
+				compactPageData.denials = pd.denials.slice(0, MAX_PRIOR_SNAPSHOT_ITEMS).map((d) => {
 					if (!d || typeof d !== 'object') return {};
 					const dr = d as Record<string, unknown>;
 					return {
@@ -231,7 +261,14 @@ function buildPriorContextSnapshots(threadMessages: ChatMessage[]): Array<Record
 		snapshots.push(compact);
 	}
 
-	return snapshots.slice(-MAX_PRIOR_CONTEXT_SNAPSHOTS);
+	if (snapshots.length > MAX_PRIOR_CONTEXT_SNAPSHOTS) {
+		truncated = true;
+	}
+
+	return {
+		snapshots: snapshots.slice(-MAX_PRIOR_CONTEXT_SNAPSHOTS),
+		truncated
+	};
 }
 
 function unknownWriteResultJson(): string {
@@ -256,22 +293,51 @@ function deriveToolMessageStatus(
 
 /**
  * Inspects an entire message slice that would be removed by `retryLast` or
- * `editAndResubmit` for committed or uncertain Knowledge Base writes.
+ * `editAndResubmit` for committed or uncertain Knowledge Base writes, including
+ * interrupted, stopped, errored, or reloaded incomplete write-capable turns
+ * with no visible write tool row.
  */
-export function inspectRangeForKnowledgeWrites(range: ChatMessage[]): WriteReplayInspection {
+export function inspectRangeForKnowledgeWrites(
+	range: ChatMessage[],
+	options?: { writeCapable?: boolean }
+): WriteReplayInspection {
 	const committedWrites: CommittedWriteSummary[] = [];
 	const uncertainWrites: UncertainWriteSummary[] = [];
 	const seenToolCallIds = new Set<string>();
+	const defaultWriteCapable = options?.writeCapable ?? true;
+
+	// Partition range into per-user turns so we can detect unfinished turns even
+	// when the stream dropped before any tool_call_start arrived.
+	const turns: ChatMessage[][] = [];
+	let currentTurn: ChatMessage[] | null = null;
+	for (const msg of range) {
+		if (msg.role === 'user') {
+			currentTurn = [msg];
+			turns.push(currentTurn);
+		} else if (currentTurn) {
+			currentTurn.push(msg);
+		}
+	}
+
+	const uncertainTurnSet = new Set<ChatMessage[]>();
+	const msgToTurn = new Map<ChatMessage, ChatMessage[]>();
+	for (const turn of turns) {
+		for (const msg of turn) {
+			msgToTurn.set(msg, turn);
+		}
+	}
 
 	for (const msg of range) {
 		if (msg.role === 'tool' && msg.toolName === 'write_knowledge') {
 			if (msg.toolCallId) seenToolCallIds.add(msg.toolCallId);
+			const turn = msgToTurn.get(msg);
 
 			if (msg.status === 'pending') {
 				uncertainWrites.push({
 					toolCallId: msg.toolCallId,
 					reason: 'Write was still in progress when interrupted.'
 				});
+				if (turn) uncertainTurnSet.add(turn);
 				continue;
 			}
 
@@ -281,6 +347,7 @@ export function inspectRangeForKnowledgeWrites(range: ChatMessage[]): WriteRepla
 					toolCallId: msg.toolCallId,
 					reason: 'Missing outcome for a Knowledge Base write.'
 				});
+				if (turn) uncertainTurnSet.add(turn);
 				continue;
 			}
 
@@ -290,6 +357,7 @@ export function inspectRangeForKnowledgeWrites(range: ChatMessage[]): WriteRepla
 					toolCallId: msg.toolCallId,
 					reason: receipt?.message ?? UNKNOWN_WRITE_MESSAGE
 				});
+				if (turn) uncertainTurnSet.add(turn);
 				continue;
 			}
 
@@ -312,15 +380,57 @@ export function inspectRangeForKnowledgeWrites(range: ChatMessage[]): WriteRepla
 	// from storage or lost before persistence).
 	for (const msg of range) {
 		if (msg.role === 'assistant' && Array.isArray(msg.toolCalls)) {
+			const turn = msgToTurn.get(msg);
 			for (const tc of msg.toolCalls) {
 				if (tc.name === 'write_knowledge' && (!tc.id || !seenToolCallIds.has(tc.id))) {
 					uncertainWrites.push({
 						toolCallId: tc.id || undefined,
 						reason: 'Missing saved receipt for a Knowledge Base write.'
 					});
+					if (turn) uncertainTurnSet.add(turn);
 				}
 			}
 		}
+	}
+
+	// Treat unfinished, stopped, errored, or reloaded incomplete turns as uncertain
+	// whenever Knowledge Base write capability may have been available for that turn.
+	for (const turn of turns) {
+		if (uncertainTurnSet.has(turn)) continue;
+
+		let turnMayWrite = defaultWriteCapable;
+		if (turn.some((m) => m.writeCapable === false)) {
+			turnMayWrite = false;
+		} else if (turn.some((m) => m.writeCapable === true)) {
+			turnMayWrite = true;
+		}
+		if (!turnMayWrite) continue;
+
+		const nonUserMsgs = turn.slice(1);
+		const lastAssistant = [...nonUserMsgs].reverse().find((m) => m.role === 'assistant');
+		const isUnfinished =
+			!lastAssistant ||
+			(lastAssistant.status !== undefined && lastAssistant.status !== 'complete');
+
+		if (!isUnfinished) continue;
+
+		// A turn whose last tool row is a confirmed pre-dispatch cancellation receipt
+		// already proved the write did not dispatch.
+		const lastTool = [...nonUserMsgs].reverse().find((m) => m.role === 'tool');
+		const lastToolReceipt =
+			lastTool?.toolName === 'write_knowledge'
+				? parseKnowledgeWriteReceiptForDisplay(lastTool.content || lastTool.toolResult)
+				: null;
+		if (
+			lastToolReceipt?.status === 'cancelled' &&
+			(!lastAssistant || lastAssistant.status === 'cancelled')
+		) {
+			continue;
+		}
+
+		uncertainWrites.push({
+			reason: 'An interrupted turn did not finish while Knowledge Base writes were available.'
+		});
 	}
 
 	return { committedWrites, uncertainWrites };
@@ -468,6 +578,10 @@ export function cancelPendingReplay(): void {
 	pendingReplayConfirmation = null;
 }
 
+export function setKnowledgeWriteCapable(capable: boolean | null): void {
+	knowledgeWriteCapable = capable;
+}
+
 export async function loadThreads() {
 	error = null;
 	try {
@@ -540,28 +654,98 @@ export async function send(text: string) {
 
 	const userMsgId = generateUUID();
 	const contextSnapshot = plainContextSnapshot();
+	let turnWriteCapable: boolean | undefined = knowledgeWriteCapable ?? undefined;
 	const userMsg: ChatMessage = {
 		id: userMsgId,
 		role: 'user',
 		content: text,
 		contextSnapshot,
+		writeCapable: turnWriteCapable,
 		createdAt: nowIso()
 	};
 
-	const priorContextSnapshots = buildPriorContextSnapshots(messages);
+	const priorSnapshots = buildPriorContextSnapshots(messages);
 
 	// Optimistic append
 	messages = [...messages, userMsg];
 	status = 'sending';
 
 	abortController = new AbortController();
+	cancelledByUser = false;
 
-	// requestAnimationFrame throttle (declared here for finally-block access)
+	// Streaming state hoisted so every terminal path (abort, error, EOF, failed tool save)
+	// preserves toolCalls, marks uncertain writes, and aborts the stream cleanly.
 	let pendingDelta = '';
 	let rafId: number | null = null;
 	let assistantMsgId: string | null = null;
+	let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 	const pendingWriteToolMsgIds = new Set<string>();
+	const turnToolMsgIds = new Map<string, string>();
+	const currentTurnToolCalls: Array<{ id: string; name: string; args: string }> = [];
 	let receivedDoneEvent = false;
+	let receivedErrorEvent = false;
+	let chatRequestDispatched = false;
+	let chatRequestRejectedPreStream = false;
+
+	function flushDelta() {
+		if (pendingDelta && assistantMsgId) {
+			const idx = messages.findIndex((m) => m.id === assistantMsgId);
+			if (idx !== -1) {
+				const updated = {
+					...messages[idx],
+					content: messages[idx].content + pendingDelta,
+					status: 'streaming' as const
+				};
+				messages = [...messages.slice(0, idx), updated, ...messages.slice(idx + 1)];
+			}
+			pendingDelta = '';
+		}
+		rafId = null;
+	}
+
+	function scheduleFlush() {
+		if (rafId === null && browser && typeof requestAnimationFrame === 'function') {
+			rafId = requestAnimationFrame(() => flushDelta());
+		} else if (!browser || typeof requestAnimationFrame !== 'function') {
+			flushDelta();
+		}
+	}
+
+	function abortStreamNow() {
+		if (abortController && !abortController.signal.aborted) {
+			abortController.abort();
+		}
+		if (reader) {
+			const activeReader = reader;
+			reader = null;
+			void activeReader.cancel().catch(() => {});
+		}
+	}
+
+	function finalizeInterruptedAssistant(nextStatus: 'cancelled' | 'error') {
+		flushDelta();
+		if (assistantMsgId) {
+			const aidx = messages.findIndex((m) => m.id === assistantMsgId);
+			if (aidx !== -1) {
+				const updated: ChatMessage = {
+					...messages[aidx],
+					toolCalls: currentTurnToolCalls.length > 0 ? [...currentTurnToolCalls] : undefined,
+					writeCapable: turnWriteCapable,
+					status: nextStatus
+				};
+				messages = [...messages.slice(0, aidx), updated, ...messages.slice(aidx + 1)];
+			}
+		} else if (!chatRequestDispatched || chatRequestRejectedPreStream) {
+			const uidx = messages.findIndex((m) => m.id === userMsgId);
+			if (uidx !== -1) {
+				messages = [
+					...messages.slice(0, uidx),
+					{ ...messages[uidx], writeCapable: false },
+					...messages.slice(uidx + 1)
+				];
+			}
+		}
+	}
 
 	async function markPendingWritesUnknown(markErrorBanner: boolean) {
 		if (pendingWriteToolMsgIds.size === 0) return;
@@ -623,6 +807,7 @@ export async function send(text: string) {
 		// ── Streaming call ──────────────────────────────────────
 
 		const apiMessages = buildApiMessages(messages);
+		chatRequestDispatched = true;
 
 		const res = await fetch('/api/v1/ai/chat?stream=true', {
 			method: 'POST',
@@ -634,11 +819,15 @@ export async function send(text: string) {
 					patientId: getChatContext().patientId,
 					pageData: getChatContext().pageData
 				},
-				...(priorContextSnapshots.length > 0 ? { contextSnapshots: priorContextSnapshots } : {})
+				...(priorSnapshots.snapshots.length > 0
+					? { contextSnapshots: priorSnapshots.snapshots }
+					: {}),
+				...(priorSnapshots.truncated ? { contextSnapshotsTruncated: true } : {})
 			})
 		});
 
 		if (!res.ok) {
+			chatRequestRejectedPreStream = true;
 			const errBody = await res.json().catch(() => null);
 			const msg = errBody?.error ?? `Request failed (${res.status})`;
 			const retryAfter =
@@ -655,6 +844,7 @@ export async function send(text: string) {
 			id: currentAssistantId,
 			role: 'assistant',
 			content: '',
+			writeCapable: turnWriteCapable,
 			createdAt: nowIso(),
 			status: 'pending'
 		};
@@ -671,38 +861,13 @@ export async function send(text: string) {
 		bcPost({ type: 'stream-started', threadId, messageId: currentAssistantId });
 
 		// Parse SSE stream
-		const reader = res.body!.getReader();
+		reader = res.body!.getReader();
 		const decoder = new TextDecoder();
 		let buffer = '';
 		let currentRound = 0;
 		let maxRounds = 5;
-		const currentTurnToolCalls: Array<{ id: string; name: string; args: string }> = [];
 
-		function flushDelta() {
-			if (pendingDelta) {
-				const idx = messages.findIndex((m) => m.id === currentAssistantId);
-				if (idx !== -1) {
-					const updated = {
-						...messages[idx],
-						content: messages[idx].content + pendingDelta,
-						status: 'streaming' as const
-					};
-					messages = [...messages.slice(0, idx), updated, ...messages.slice(idx + 1)];
-				}
-				pendingDelta = '';
-			}
-			rafId = null;
-		}
-
-		function scheduleFlush() {
-			if (rafId === null && browser && typeof requestAnimationFrame === 'function') {
-				rafId = requestAnimationFrame(() => flushDelta());
-			} else if (!browser || typeof requestAnimationFrame !== 'function') {
-				flushDelta();
-			}
-		}
-
-		while (true) {
+		readLoop: while (reader) {
 			const { done, value } = await reader.read();
 			if (done) break;
 
@@ -754,6 +919,7 @@ export async function send(text: string) {
 						const toolArgs = (payload.args as string) ?? '';
 						currentTurnToolCalls.push({ id: toolCallId, name: toolName, args: toolArgs });
 						const tcMsgId = generateUUID();
+						turnToolMsgIds.set(toolCallId, tcMsgId);
 						const tcMsg: ChatMessage = {
 							id: tcMsgId,
 							role: 'tool',
@@ -776,33 +942,22 @@ export async function send(text: string) {
 					}
 					case 'tool_call_result': {
 						flushDelta();
-						const toolCallId = payload.id as string;
+						const toolCallId = typeof payload.id === 'string' ? payload.id.trim() : '';
 						const resultStr = (payload.result as string) ?? '';
-						const completedTool = messages.find(
-							(m) => m.role === 'tool' && m.toolCallId === toolCallId
-						);
-						const nextToolStatus = deriveToolMessageStatus(completedTool?.toolName, resultStr);
+						const targetMsgId = turnToolMsgIds.get(toolCallId);
+						const completedTool = targetMsgId
+							? messages.find((m) => m.id === targetMsgId)
+							: undefined;
 						if (completedTool) {
+							const nextToolStatus = deriveToolMessageStatus(completedTool.toolName, resultStr);
 							pendingWriteToolMsgIds.delete(completedTool.id);
-						}
-						messages = messages.map((m) => {
-							if (m.role === 'tool' && m.toolCallId === toolCallId) {
-								return {
-									...m,
-									content: resultStr,
-									toolResult: resultStr,
-									status: nextToolStatus
-								};
-							}
-							return m;
-						});
-						if (completedTool) {
 							const persistedTool: ChatMessage = {
 								...completedTool,
 								content: resultStr,
 								toolResult: resultStr,
 								status: nextToolStatus
 							};
+							messages = messages.map((m) => (m.id === completedTool.id ? persistedTool : m));
 							await apiFetch(`/api/v1/ai/threads/${threadId}/messages`, {
 								method: 'POST',
 								headers: { 'Content-Type': 'application/json' },
@@ -822,7 +977,17 @@ export async function send(text: string) {
 						break;
 					}
 					case 'context_meta': {
-						contextMeta = payload.contextMeta as ContextMeta;
+						const meta = payload.contextMeta as ContextMeta;
+						contextMeta = meta;
+						if (typeof meta?.knowledgeWriteEnabled === 'boolean') {
+							turnWriteCapable = meta.knowledgeWriteEnabled;
+							knowledgeWriteCapable = meta.knowledgeWriteEnabled;
+							messages = messages.map((m) =>
+								m.id === userMsgId || m.id === currentAssistantId
+									? { ...m, writeCapable: turnWriteCapable }
+									: m
+							);
+						}
 						break;
 					}
 					case 'done': {
@@ -835,7 +1000,8 @@ export async function send(text: string) {
 							const updated: ChatMessage = {
 								...messages[idx],
 								content: finalContent,
-								toolCalls: currentTurnToolCalls,
+								toolCalls: [...currentTurnToolCalls],
+								writeCapable: turnWriteCapable,
 								status: 'complete' as const
 							};
 							messages = [...messages.slice(0, idx), updated, ...messages.slice(idx + 1)];
@@ -858,21 +1024,14 @@ export async function send(text: string) {
 						break;
 					}
 					case 'error': {
+						receivedErrorEvent = true;
 						flushDelta();
 						await markPendingWritesUnknown(false);
 						error = { message: (payload.message as string) ?? 'AI stream failed' };
 						status = 'error';
-						// Mark assistant message as error while preserving any confirmed tool receipts
-						const eidx = messages.findIndex((m) => m.id === currentAssistantId);
-						if (eidx !== -1) {
-							const errMsg: ChatMessage = {
-								...messages[eidx],
-								toolCalls: currentTurnToolCalls.length > 0 ? currentTurnToolCalls : undefined,
-								status: 'error' as const
-							};
-							messages = [...messages.slice(0, eidx), errMsg, ...messages.slice(eidx + 1)];
-						}
-						break;
+						finalizeInterruptedAssistant('error');
+						abortStreamNow();
+						break readLoop;
 					}
 					case 'round':
 						currentRound = (payload.round as number) ?? 0;
@@ -886,18 +1045,11 @@ export async function send(text: string) {
 		flushDelta();
 
 		// Handle stream EOF without done/error (e.g. abrupt server/network drop)
-		if (!receivedDoneEvent && status === 'streaming') {
+		if (!receivedDoneEvent && !receivedErrorEvent && status === 'streaming') {
+			abortStreamNow();
 			const hadPendingWrites = pendingWriteToolMsgIds.size > 0;
 			await markPendingWritesUnknown(hadPendingWrites);
-			const idx = messages.findIndex((m) => m.id === currentAssistantId);
-			if (idx !== -1) {
-				const updated: ChatMessage = {
-					...messages[idx],
-					toolCalls: currentTurnToolCalls.length > 0 ? currentTurnToolCalls : undefined,
-					status: 'error'
-				};
-				messages = [...messages.slice(0, idx), updated, ...messages.slice(idx + 1)];
-			}
+			finalizeInterruptedAssistant('error');
 			if (!error) {
 				error = {
 					message: hadPendingWrites
@@ -910,29 +1062,28 @@ export async function send(text: string) {
 
 		bcPost({ type: 'stream-ended', threadId, messageId: currentAssistantId });
 	} catch (err) {
-		if (
+		if (receivedErrorEvent) {
+			return;
+		}
+		abortStreamNow();
+		const isAbort =
 			(err instanceof DOMException && err.name === 'AbortError') ||
-			(err instanceof Error && err.name === 'AbortError')
-		) {
+			(err instanceof Error && err.name === 'AbortError');
+		if (isAbort || cancelledByUser) {
 			const hadPendingWrites = pendingWriteToolMsgIds.size > 0;
 			await markPendingWritesUnknown(hadPendingWrites);
-			if (assistantMsgId) {
-				const aidx = messages.findIndex((m) => m.id === assistantMsgId);
-				if (aidx !== -1) {
-					messages = [
-						...messages.slice(0, aidx),
-						{ ...messages[aidx], status: 'cancelled' as const },
-						...messages.slice(aidx + 1)
-					];
-				}
-			}
+			finalizeInterruptedAssistant('cancelled');
 			status = 'cancelled';
 			return;
 		}
 		const hadPendingWrites = pendingWriteToolMsgIds.size > 0;
 		await markPendingWritesUnknown(hadPendingWrites);
+		finalizeInterruptedAssistant('error');
 		if (err instanceof ApiError) {
-			error = { message: hadPendingWrites ? UNKNOWN_WRITE_MESSAGE : err.message, retryAfter: err.retryAfter };
+			error = {
+				message: hadPendingWrites ? UNKNOWN_WRITE_MESSAGE : err.message,
+				retryAfter: err.retryAfter
+			};
 		} else {
 			error = {
 				message: hadPendingWrites
@@ -948,12 +1099,19 @@ export async function send(text: string) {
 			cancelAnimationFrame(rafId);
 			rafId = null;
 		}
+		if (!receivedDoneEvent) {
+			abortStreamNow();
+		}
+		reader = null;
 		abortController = null;
+		cancelledByUser = false;
 	}
 }
 
 export function cancel() {
-	abortController?.abort();
+	if (!abortController) return;
+	cancelledByUser = true;
+	abortController.abort();
 	// Status is updated by the AbortError handler in send()
 }
 
@@ -966,7 +1124,9 @@ export async function retryLast(options?: { confirmed?: boolean }): Promise<Repl
 
 	const lastUserMsg = messages[lastUserIdx];
 	const removedRange = messages.slice(lastUserIdx);
-	const inspection = inspectRangeForKnowledgeWrites(removedRange);
+	const inspection = inspectRangeForKnowledgeWrites(removedRange, {
+		writeCapable: knowledgeWriteCapable ?? true
+	});
 
 	if (
 		(inspection.committedWrites.length > 0 || inspection.uncertainWrites.length > 0) &&
@@ -1004,7 +1164,9 @@ export async function editAndResubmit(
 	if (idx === -1) return { requiresConfirmation: false };
 
 	const removedRange = messages.slice(idx);
-	const inspection = inspectRangeForKnowledgeWrites(removedRange);
+	const inspection = inspectRangeForKnowledgeWrites(removedRange, {
+		writeCapable: knowledgeWriteCapable ?? true
+	});
 
 	if (
 		(inspection.committedWrites.length > 0 || inspection.uncertainWrites.length > 0) &&

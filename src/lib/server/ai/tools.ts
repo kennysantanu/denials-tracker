@@ -821,6 +821,18 @@ function mapKnowledgeWriteServiceError(
 		};
 	}
 
+	if (err.code === 'cancelled') {
+		return {
+			data: {
+				status: 'cancelled',
+				error: 'cancelled',
+				message: 'Write cancelled before dispatch.'
+			},
+			outcome: 'failed',
+			reason: 'cancelled'
+		};
+	}
+
 	if (err.code === 'forbidden') {
 		return {
 			data: {
@@ -950,7 +962,8 @@ async function executeWriteKnowledge(
 		source: 'ai' as const,
 		endpoint: 'ai.tool.write_knowledge',
 		operationId,
-		serviceClient: ctx.serviceClient
+		serviceClient: ctx.serviceClient,
+		abortSignal: ctx.abortSignal
 	};
 
 	try {
@@ -1213,14 +1226,16 @@ export const toolInteractionType: Record<string, string> = {
 
 class ToolTimeoutError extends Error {}
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-	// The underlying query is not cancelled when the timeout wins; the cap only
-	// bounds how long the tool loop waits.
+function withTimeout<T>(
+	promise: Promise<T>,
+	timeoutMs: number,
+	onTimeout?: () => void
+): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
-		const timer = setTimeout(
-			() => reject(new ToolTimeoutError(`timed out after ${timeoutMs}ms`)),
-			timeoutMs
-		);
+		const timer = setTimeout(() => {
+			onTimeout?.();
+			reject(new ToolTimeoutError(`timed out after ${timeoutMs}ms`));
+		}, timeoutMs);
 		promise.then(
 			(value) => {
 				clearTimeout(timer);
@@ -1420,9 +1435,23 @@ export async function executeToolCall(
 			: toolError(message);
 	}
 
+	const execAbortController = new AbortController();
+	const onParentAbort = () => execAbortController.abort();
+	if (ctx.abortSignal?.aborted) {
+		execAbortController.abort();
+	} else {
+		ctx.abortSignal?.addEventListener('abort', onParentAbort, { once: true });
+	}
+	const execCtx: ToolContext = {
+		...ctx,
+		abortSignal: execAbortController.signal
+	};
+
 	let result: ToolExecutionData;
 	try {
-		result = await withTimeout(tool.execute(ctx, parsed.data), tool.timeoutMs);
+		result = await withTimeout(tool.execute(execCtx, parsed.data), tool.timeoutMs, () => {
+			execAbortController.abort();
+		});
 	} catch (err) {
 		if (err instanceof ToolTimeoutError) {
 			if (isWriteTool) {
@@ -1493,6 +1522,8 @@ export async function executeToolCall(
 		return isWriteTool
 			? writeToolError('internal_error', 'The tool failed to complete.')
 			: toolError('The tool failed to complete.');
+	} finally {
+		ctx.abortSignal?.removeEventListener('abort', onParentAbort);
 	}
 
 	// Collect live patient and denial identifiers BEFORE display truncation and

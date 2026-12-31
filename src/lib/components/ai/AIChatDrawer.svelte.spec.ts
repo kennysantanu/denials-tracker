@@ -87,6 +87,7 @@ vi.mock('$lib/stores/chatStore.svelte', () => ({
 	getPendingReplayConfirmation: () => state._pendingReplay,
 	confirmPendingReplay: () => mockConfirmPendingReplay(),
 	cancelPendingReplay: () => mockCancelPendingReplay(),
+	setKnowledgeWriteCapable: vi.fn(),
 	loadThreads: vi.fn(),
 	loadThread: vi.fn(),
 	startNewThread: vi.fn(),

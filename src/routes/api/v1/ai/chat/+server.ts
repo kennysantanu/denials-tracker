@@ -46,6 +46,7 @@ interface ContextMeta {
 	longThreadSummaryUsed: boolean;
 	sourceMessageCount: number;
 	estimatedTokensSaved: number;
+	knowledgeWriteEnabled?: boolean;
 }
 
 type ContextMetaEvent = StreamEvent & { type: 'context_meta'; contextMeta: ContextMeta };
@@ -241,6 +242,7 @@ export const POST: RequestHandler = async (event) => {
 	const messages: ChatCompletionMessageParam[] = body.messages;
 	const contextData: unknown = body.context ?? {};
 	const contextSnapshots: unknown = body.contextSnapshots;
+	const contextSnapshotsTruncated = body.contextSnapshotsTruncated === true;
 	const contextRecord =
 		contextData !== null && typeof contextData === 'object' && !Array.isArray(contextData)
 			? (contextData as { patientId?: unknown; pageData?: unknown })
@@ -268,9 +270,11 @@ export const POST: RequestHandler = async (event) => {
 		pageData: contextPageData
 	});
 	identifierTracker.collectFromSubmittedMessages(messages);
-	identifierTracker.collectFromContextSnapshots(contextSnapshots);
+	identifierTracker.collectFromContextSnapshots(contextSnapshots, {
+		truncated: contextSnapshotsTruncated
+	});
 
-	const existingToolCallIds = collectSubmittedToolCallIds(messages);
+	const usedToolCallIds = collectSubmittedToolCallIds(messages);
 	const turnState = createKnowledgeTurnState(identifierTracker);
 	const turnAbortController = new AbortController();
 	const onRequestAbort = () => turnAbortController.abort();
@@ -296,6 +300,9 @@ export const POST: RequestHandler = async (event) => {
 	const allowedTools: ChatCompletionTool[] = await getVisibleToolDefinitions(
 		toolContext,
 		effective
+	);
+	const knowledgeWriteEnabled = allowedTools.some(
+		(tool) => tool.type === 'function' && tool.function.name === 'write_knowledge'
 	);
 
 	const promptResult = await getSystemPreference(locals.supabase, 'ai_chat_system_prompt');
@@ -341,14 +348,15 @@ export const POST: RequestHandler = async (event) => {
 			pageContextTruncated: pageContext.truncated,
 			longThreadSummaryUsed: longThread.used,
 			sourceMessageCount: longThread.sourceMessageCount,
-			estimatedTokensSaved: longThread.estimatedTokensSaved
+			estimatedTokensSaved: longThread.estimatedTokensSaved,
+			knowledgeWriteEnabled
 		};
 
 		return {
 			contextMeta,
 			stream: callChatStream(locals.supabase, fullMessages, allowedTools, toolContext, {
 				abortSignal: turnAbortController.signal,
-				existingToolCallIds,
+				usedToolCallIds,
 				onWriteAttempt: () => {
 					turnState.writeAttempted = true;
 				}

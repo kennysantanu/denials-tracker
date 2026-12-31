@@ -230,4 +230,85 @@ describe('buildApiMessages', () => {
 			}
 		]);
 	});
+
+	it('pairs tool rows per turn even when an earlier turn used the same toolCallId for a redacted KB call', () => {
+		const patientPayload = JSON.stringify({
+			patients: [{ patient_id: 99, name: 'Elena Vance', date_of_birth: '1984-07-09' }],
+			count: 1
+		});
+		const built = buildApiMessages([
+			msg({ role: 'user', content: 'Read Aetna SOP' }),
+			msg({
+				role: 'tool',
+				toolCallId: 'call_0',
+				toolName: 'search_knowledge',
+				content: JSON.stringify({
+					mode: 'exact_read',
+					redacted: true,
+					available: true,
+					page: { title: 'Aetna Appeals', slug: 'aetna-appeals', path: '/knowledge/aetna-appeals' }
+				}),
+				round: 0
+			}),
+			msg({
+				role: 'assistant',
+				content: 'Loaded Aetna Appeals.',
+				toolCalls: [{ id: 'call_0', name: 'search_knowledge', args: '{"page_slug":"aetna-appeals"}' }]
+			}),
+			msg({ role: 'user', content: 'Look up Elena Vance' }),
+			msg({
+				role: 'tool',
+				toolCallId: 'call_0',
+				toolName: 'search_patients',
+				content: patientPayload,
+				round: 0
+			}),
+			msg({
+				role: 'assistant',
+				content: 'Found Elena Vance.',
+				toolCalls: [{ id: 'call_0', name: 'search_patients', args: '{"name":"Elena"}' }]
+			})
+		]);
+
+		const toolMsg = built.find((m) => m.role === 'tool');
+		expect(toolMsg).toEqual({
+			role: 'tool',
+			tool_call_id: 'call_0',
+			content: patientPayload
+		});
+	});
+
+	it('preserves standalone persisted search_patients rows from a stopped/reloaded incomplete turn', () => {
+		const patientPayload = JSON.stringify({
+			patients: [{ patient_id: 77, name: 'Marcus Sterling', date_of_birth: '1980-03-04' }],
+			count: 1
+		});
+		const built = buildApiMessages([
+			msg({ role: 'user', content: 'Find Marcus Sterling' }),
+			msg({
+				role: 'tool',
+				toolCallId: 'pat-stop-1',
+				toolName: 'search_patients',
+				content: patientPayload
+			}),
+			msg({ role: 'user', content: 'Now write a Knowledge Base page' })
+		]);
+
+		expect(built).toEqual([
+			{ role: 'user', content: 'Find Marcus Sterling' },
+			{
+				role: 'assistant',
+				content: null,
+				tool_calls: [
+					{
+						id: 'pat-stop-1',
+						type: 'function',
+						function: { name: 'search_patients', arguments: '{}' }
+					}
+				]
+			},
+			{ role: 'tool', tool_call_id: 'pat-stop-1', content: patientPayload },
+			{ role: 'user', content: 'Now write a Knowledge Base page' }
+		]);
+	});
 });

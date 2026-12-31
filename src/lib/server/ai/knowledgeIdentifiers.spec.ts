@@ -376,4 +376,106 @@ describe('TurnKnowledgeIdentifierTracker', () => {
 		);
 		expect(tooManySnapshots.incompleteInspection).toBe(true);
 	});
+
+	it('marks inspection incomplete when a recognized patient/denial tool result has an unrecognized shape or snapshots were client-truncated', () => {
+		// Mis-paired KB write receipt under a search_patients call_id must fail safe.
+		const mispairedPatient = new TurnKnowledgeIdentifierTracker();
+		mispairedPatient.collectFromSubmittedMessages([
+			{
+				role: 'assistant',
+				content: null,
+				tool_calls: [
+					{ id: 'call_0', type: 'function', function: { name: 'search_patients', arguments: '{}' } }
+				]
+			},
+			{
+				role: 'tool',
+				tool_call_id: 'call_0',
+				content: JSON.stringify({
+					status: 'committed',
+					operation: 'create',
+					page_id: 'p-1',
+					path: '/knowledge/aetna-appeals'
+				})
+			}
+		]);
+		expect(mispairedPatient.incompleteInspection).toBe(true);
+		expect(
+			mispairedPatient.checkDraft({
+				title: 'Clean Guide',
+				body_markdown: 'Operational text.',
+				tags: []
+			})
+		).toMatchObject({ ok: false, code: 'phi_inspection_incomplete' });
+
+		// Mis-paired KB error receipt (has status + error) must also fail safe, not be treated as neutral tool error.
+		const mispairedKbErr = new TurnKnowledgeIdentifierTracker();
+		mispairedKbErr.collectFromSubmittedMessages([
+			{
+				role: 'assistant',
+				content: null,
+				tool_calls: [
+					{ id: 'call_1', type: 'function', function: { name: 'search_patients', arguments: '{}' } }
+				]
+			},
+			{
+				role: 'tool',
+				tool_call_id: 'call_1',
+				content: JSON.stringify({
+					status: 'error',
+					error: 'phi_lint_failed',
+					message: 'Blocked'
+				})
+			}
+		]);
+		expect(mispairedKbErr.incompleteInspection).toBe(true);
+
+		// Unrecognized search_denials shape fails safe.
+		const unrecognizedDenials = new TurnKnowledgeIdentifierTracker();
+		unrecognizedDenials.collectFromSubmittedMessages([
+			{
+				role: 'assistant',
+				content: null,
+				tool_calls: [
+					{ id: 'call_2', type: 'function', function: { name: 'search_denials', arguments: '{}' } }
+				]
+			},
+			{
+				role: 'tool',
+				tool_call_id: 'call_2',
+				content: JSON.stringify({ mode: 'exact_read', available: true, page: { title: 'SOP' } })
+			}
+		]);
+		expect(unrecognizedDenials.incompleteInspection).toBe(true);
+
+		// Legitimate neutral toolError on search_patients does NOT mark incomplete.
+		const neutralErr = new TurnKnowledgeIdentifierTracker();
+		neutralErr.collectFromSubmittedMessages([
+			{
+				role: 'assistant',
+				content: null,
+				tool_calls: [
+					{ id: 'call_3', type: 'function', function: { name: 'search_patients', arguments: '{}' } }
+				]
+			},
+			{
+				role: 'tool',
+				tool_call_id: 'call_3',
+				content: JSON.stringify({ error: 'Not authorized to use this tool.' })
+			}
+		]);
+		expect(neutralErr.incompleteInspection).toBe(false);
+
+		// Client-side contextSnapshots truncation flag marks inspection incomplete.
+		const truncatedSnapshots = new TurnKnowledgeIdentifierTracker();
+		truncatedSnapshots.collectFromContextSnapshots([{ patientId: 10 }], { truncated: true });
+		expect(truncatedSnapshots.incompleteInspection).toBe(true);
+		expect(
+			truncatedSnapshots.checkDraft({
+				title: 'Clean Guide',
+				body_markdown: 'Operational text.',
+				tags: []
+			})
+		).toMatchObject({ ok: false, code: 'phi_inspection_incomplete' });
+	});
 });

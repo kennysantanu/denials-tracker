@@ -35,18 +35,54 @@ function toAssistantToolCall(toolCall: {
 }
 
 export function buildApiMessages(messages: AiChatMessage[]): ChatCompletionMessageParam[] {
-	const byToolCallId = new Map<string, AiChatMessage>();
-	for (const message of messages) {
-		if (message.role === 'tool' && message.toolCallId && !byToolCallId.has(message.toolCallId)) {
-			byToolCallId.set(message.toolCallId, message);
-		}
-	}
-
 	const apiMessages: ChatCompletionMessageParam[] = [];
 	const emittedToolIds = new Set<string>();
 	const handledToolMessageIds = new Set<string>();
 
-	for (const message of messages) {
+	function findMatchingToolMessage(assistantIdx: number, toolCallId: string): AiChatMessage | null {
+		// Prefer an unhandled tool row belonging to the same turn (immediately preceding
+		// this assistant message back to the previous user/assistant boundary).
+		for (let j = assistantIdx - 1; j >= 0; j--) {
+			const candidate = messages[j];
+			if (candidate.role === 'user' || candidate.role === 'assistant') break;
+			if (
+				candidate.role === 'tool' &&
+				candidate.toolCallId === toolCallId &&
+				!handledToolMessageIds.has(candidate.id)
+			) {
+				return candidate;
+			}
+		}
+
+		// Fallback for non-standard ordering (e.g. assistant preceding tool):
+		// take the first unhandled tool row with this ID.
+		for (const candidate of messages) {
+			if (
+				candidate.role === 'tool' &&
+				candidate.toolCallId === toolCallId &&
+				!handledToolMessageIds.has(candidate.id)
+			) {
+				return candidate;
+			}
+		}
+
+		return null;
+	}
+
+	function hasAssistantParentInTurn(toolIdx: number, toolCallId: string | undefined): boolean {
+		if (!toolCallId) return false;
+		for (let j = toolIdx + 1; j < messages.length; j++) {
+			const next = messages[j];
+			if (next.role === 'user') break;
+			if (next.role === 'assistant') {
+				return (next.toolCalls ?? []).some((tc) => tc.id === toolCallId);
+			}
+		}
+		return false;
+	}
+
+	for (let i = 0; i < messages.length; i++) {
+		const message = messages[i];
 		if (message.role === 'user') {
 			apiMessages.push({ role: 'user', content: message.content });
 			continue;
@@ -62,7 +98,7 @@ export function buildApiMessages(messages: AiChatMessage[]): ChatCompletionMessa
 			const redactedOutcomes: string[] = [];
 
 			for (const tc of rawToolCalls) {
-				const toolMessage = byToolCallId.get(tc.id);
+				const toolMessage = findMatchingToolMessage(i, tc.id);
 				if (!toolMessage) continue;
 
 				if (isRedactedKnowledgeExchange(tc.name, tc.args, toolMessage.content)) {
@@ -127,24 +163,48 @@ export function buildApiMessages(messages: AiChatMessage[]): ChatCompletionMessa
 			continue;
 		}
 
-		// Preserve standalone persisted write_knowledge outcomes (e.g. from an
-		// interrupted turn without a completed assistant reply) as safe text.
-		if (
-			message.role === 'tool' &&
-			message.toolName === 'write_knowledge' &&
-			!handledToolMessageIds.has(message.id)
-		) {
-			const hasAssistantParent = messages.some(
-				(other) =>
-					other.role === 'assistant' &&
-					(other.toolCalls ?? []).some((tc) => tc.id === message.toolCallId)
-			);
-			if (!hasAssistantParent) {
+		// Preserve standalone persisted tool rows from an interrupted turn without
+		// a completed assistant reply in the same turn.
+		if (message.role === 'tool' && !handledToolMessageIds.has(message.id)) {
+			if (
+				message.toolName === 'write_knowledge' &&
+				!hasAssistantParentInTurn(i, message.toolCallId)
+			) {
 				handledToolMessageIds.add(message.id);
 				apiMessages.push({
 					role: 'assistant',
 					content: formatRedactedExchangeOutcome('write_knowledge', message.content)
 				});
+				continue;
+			}
+
+			// Preserve standalone completed search_patients / search_denials rows from
+			// stopped or reloaded incomplete turns so the server PHI guard still inspects them.
+			if (
+				(message.toolName === 'search_patients' || message.toolName === 'search_denials') &&
+				message.toolCallId &&
+				message.content &&
+				!hasAssistantParentInTurn(i, message.toolCallId)
+			) {
+				const mapped = toAssistantToolCall({
+					id: message.toolCallId,
+					name: message.toolName,
+					args: '{}'
+				});
+				if (mapped) {
+					handledToolMessageIds.add(message.id);
+					apiMessages.push({
+						role: 'assistant',
+						content: null,
+						tool_calls: [mapped]
+					});
+					apiMessages.push({
+						role: 'tool',
+						tool_call_id: mapped.id,
+						content: message.content
+					});
+					emittedToolIds.add(mapped.id);
+				}
 			}
 		}
 	}

@@ -1103,6 +1103,146 @@ describe('write_knowledge', () => {
 		expect(blockedRes).toMatchObject({ status: 'blocked', error: 'write_status_unknown' });
 		expect(okService.rpc).not.toHaveBeenCalled();
 	});
+
+	it('checks abortSignal in runKnowledgeMutation immediately before RPC when aborted during pre-RPC service lookup', async () => {
+		const abortController = new AbortController();
+		const turnState = createKnowledgeTurnState();
+		turnState.exactReads.set('aetna-appeals', {
+			pageId: PAGE_UUID,
+			canonicalSlug: 'aetna-appeals',
+			requestedSlugs: new Set(['aetna-appeals']),
+			updatedAt: '2026-12-30T10:00:00.000000Z'
+		});
+
+		const sb = createMockSupabase({
+			grantedPermissions: KB_WRITE_PERMISSIONS,
+			rpcHandlers: {
+				get_knowledge_page_by_slug: () => {
+					// Simulate Stop arriving AFTER executeWriteKnowledge's pre-dispatch check
+					// while replaceKnowledgePage is loading the existing page before RPC.
+					abortController.abort();
+					return {
+						data: {
+							id: PAGE_UUID,
+							title: 'Aetna Appeals',
+							title_key: 'aetna appeals',
+							slug: 'aetna-appeals',
+							body_markdown: '# Aetna Appeals\n\nOld text.',
+							tags: ['aetna'],
+							created_at: '2026-12-30T10:00:00.000000Z',
+							updated_at: '2026-12-30T10:00:00.000000Z',
+							created_by: 'u1',
+							updated_by: 'u1',
+							deleted_at: null,
+							deleted_by: null,
+							is_historical_slug: false,
+							sections: []
+						},
+						error: null,
+						status: 200
+					};
+				}
+			}
+		});
+		const serviceClient = makeServiceMock(() => ({ data: null, error: null, status: 200 }));
+
+		const res = JSON.parse(
+			await executeToolCall(
+				makeCtx(sb, {
+					turnState,
+					serviceClient,
+					abortSignal: abortController.signal
+				}),
+				'write_knowledge',
+				JSON.stringify({
+					operation: 'replace',
+					slug: 'aetna-appeals',
+					title: 'Aetna Appeals',
+					body_markdown: '# Aetna Appeals\n\nNew text.',
+					tags: ['aetna'],
+					expected_updated_at: '2026-12-30T10:00:00.000000Z'
+				})
+			)
+		);
+
+		expect(res).toMatchObject({ status: 'cancelled', error: 'cancelled' });
+		expect(serviceClient.rpc).not.toHaveBeenCalled();
+	});
+
+	it('aborts the mutation signal on tool timeout so a slow pre-RPC lookup cannot dispatch after timeout', async () => {
+		vi.useFakeTimers();
+		try {
+			const turnState = createKnowledgeTurnState();
+			turnState.exactReads.set('aetna-appeals', {
+				pageId: PAGE_UUID,
+				canonicalSlug: 'aetna-appeals',
+				requestedSlugs: new Set(['aetna-appeals']),
+				updatedAt: '2026-12-30T10:00:00.000000Z'
+			});
+
+			let resolveLookup!: () => void;
+			const lookupPromise = new Promise<void>((resolve) => {
+				resolveLookup = resolve;
+			});
+
+			const sb = createMockSupabase({
+				grantedPermissions: KB_WRITE_PERMISSIONS,
+				rpcHandlers: {
+					get_knowledge_page_by_slug: async () => {
+						await lookupPromise;
+						return {
+							data: {
+								id: PAGE_UUID,
+								title: 'Aetna Appeals',
+								title_key: 'aetna appeals',
+								slug: 'aetna-appeals',
+								body_markdown: '# Aetna Appeals\n\nOld text.',
+								tags: ['aetna'],
+								created_at: '2026-12-30T10:00:00.000000Z',
+								updated_at: '2026-12-30T10:00:00.000000Z',
+								created_by: 'u1',
+								updated_by: 'u1',
+								deleted_at: null,
+								deleted_by: null,
+								is_historical_slug: false,
+								sections: []
+							},
+							error: null,
+							status: 200
+						};
+					}
+				}
+			});
+			const serviceClient = makeServiceMock(() => ({ data: null, error: null, status: 200 }));
+
+			const callPromise = executeToolCall(
+				makeCtx(sb, { turnState, serviceClient }),
+				'write_knowledge',
+				JSON.stringify({
+					operation: 'replace',
+					slug: 'aetna-appeals',
+					title: 'Aetna Appeals',
+					body_markdown: '# Aetna Appeals\n\nNew text.',
+					tags: ['aetna'],
+					expected_updated_at: '2026-12-30T10:00:00.000000Z'
+				})
+			);
+
+			await vi.advanceTimersByTimeAsync(10_500);
+			const res = JSON.parse(await callPromise);
+			expect(res).toMatchObject({ status: 'unknown', error: 'write_status_unknown' });
+
+			// Now let the hanging pre-RPC lookup finish: runKnowledgeMutation sees the
+			// aborted timeout signal and refuses to invoke the RPC.
+			resolveLookup();
+			await Promise.resolve();
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(serviceClient.rpc).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe('executeToolCall: limits and failures', () => {

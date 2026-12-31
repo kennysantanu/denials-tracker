@@ -108,6 +108,54 @@ async function postChatStream(
 	return { status: res.status(), raw, events: parseSse(raw) };
 }
 
+async function countActorKnowledgeRevisions(
+	dbAdmin: SupabaseClient<Database>,
+	actorId: string
+): Promise<number> {
+	const { count, error } = await dbAdmin
+		.from('knowledge_revisions')
+		.select('id', { count: 'exact', head: true })
+		.eq('actor_ref', actorId);
+	if (error) throw error;
+	return count ?? 0;
+}
+
+async function countActorKnowledgeMutationAudits(
+	dbAdmin: SupabaseClient<Database>,
+	actorId: string
+): Promise<number> {
+	const { count, error } = await dbAdmin
+		.from('audit_log')
+		.select('id', { count: 'exact', head: true })
+		.eq('actor_ref', actorId)
+		.eq('resource_type', 'knowledge_page')
+		.in('action', ['create', 'update', 'delete', 'restore']);
+	if (error) throw error;
+	return count ?? 0;
+}
+
+async function countPageRevisionsAndAudits(
+	dbAdmin: SupabaseClient<Database>,
+	pageId: string
+): Promise<{ revisions: number; audits: number }> {
+	const [{ count: revCount, error: revErr }, { count: auditCount, error: auditErr }] =
+		await Promise.all([
+			dbAdmin
+				.from('knowledge_revisions')
+				.select('id', { count: 'exact', head: true })
+				.eq('page_id', pageId),
+			dbAdmin
+				.from('audit_log')
+				.select('id', { count: 'exact', head: true })
+				.eq('resource_type', 'knowledge_page')
+				.eq('resource_id', pageId)
+				.in('action', ['create', 'update', 'delete', 'restore'])
+		]);
+	if (revErr) throw revErr;
+	if (auditErr) throw auditErr;
+	return { revisions: revCount ?? 0, audits: auditCount ?? 0 };
+}
+
 function purgeKnowledgePagesByIds(pageIds: string[]) {
 	if (pageIds.length === 0) return;
 	const uuidList = pageIds.map((id) => `'${id}'::uuid`).join(', ');
@@ -480,6 +528,10 @@ test.describe('Knowledge Base AI tools, redaction, PHI guard, and replay', () =>
 				expect(turn1.status).toBe(200);
 				const turn1ToolResults = turn1.events.filter((e) => e.event === 'tool_call_result');
 				expect(turn1ToolResults).toHaveLength(3);
+				const turn1PatId = String(
+					turn1ToolResults.find((ev) => ev.data.name === 'search_patients')?.data.id ?? ''
+				);
+				expect(turn1PatId).toMatch(UUID_RE);
 
 				// Build a long history using the real buildApiMessages serializer so
 				// prepareLongThreadMessages summarizes and drops turn 1 tool results.
@@ -546,6 +598,9 @@ test.describe('Knowledge Base AI tools, redaction, PHI guard, and replay', () =>
 					{ kind: 'text', content: 'Write was blocked due to patient identifier.' }
 				);
 
+				const phi1RevsBefore = await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId);
+				const phi1AuditsBefore = await countActorKnowledgeMutationAudits(dbAdmin, aiWriter.userId);
+
 				const turn2Phi = await postChatStream(page.request, {
 					messages: serializedTurn2Messages,
 					context: { route: '/knowledge' }
@@ -553,7 +608,7 @@ test.describe('Knowledge Base AI tools, redaction, PHI guard, and replay', () =>
 				expect(turn2Phi.status).toBe(200);
 				// Confirm summarization dropped turn-1 tool messages from model input.
 				expect(
-					stub.requests[0].messages.some((m) => m.role === 'tool' && m.tool_call_id === 't1_pat')
+					stub.requests[0].messages.some((m) => m.role === 'tool' && m.tool_call_id === turn1PatId)
 				).toBe(false);
 				const phiResult = turn2Phi.events.find(
 					(e) => e.event === 'tool_call_result' && e.data.name === 'write_knowledge'
@@ -562,12 +617,16 @@ test.describe('Knowledge Base AI tools, redaction, PHI guard, and replay', () =>
 					status: 'error',
 					error: 'turn_identifier_match'
 				});
-				// Zero new pages or revisions created for that draft.
+				// Zero new pages, zero revisions, and zero mutation audits created for that draft.
 				const { data: phiPages } = await dbAdmin
 					.from('knowledge_pages')
 					.select('id')
 					.eq('title', `Checklist ${runTag}`);
 				expect(phiPages).toHaveLength(0);
+				expect(await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId)).toBe(phi1RevsBefore);
+				expect(await countActorKnowledgeMutationAudits(dbAdmin, aiWriter.userId)).toBe(
+					phi1AuditsBefore
+				);
 
 				// 4. Two-turn PHI rejection with NO tool call in turn 1 (via contextSnapshots).
 				stub.reset();
@@ -589,6 +648,9 @@ test.describe('Knowledge Base AI tools, redaction, PHI guard, and replay', () =>
 					},
 					{ kind: 'text', content: 'Blocked.' }
 				);
+
+				const phi2RevsBefore = await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId);
+				const phi2AuditsBefore = await countActorKnowledgeMutationAudits(dbAdmin, aiWriter.userId);
 
 				const snapPhi = await postChatStream(page.request, {
 					messages: [{ role: 'user', content: 'Save a general timeline page.' }],
@@ -617,6 +679,15 @@ test.describe('Knowledge Base AI tools, redaction, PHI guard, and replay', () =>
 					status: 'error',
 					error: 'turn_identifier_match'
 				});
+				const { data: snapPhiPages } = await dbAdmin
+					.from('knowledge_pages')
+					.select('id')
+					.eq('title', `Snapshot Guard ${runTag}`);
+				expect(snapPhiPages).toHaveLength(0);
+				expect(await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId)).toBe(phi2RevsBefore);
+				expect(await countActorKnowledgeMutationAudits(dbAdmin, aiWriter.userId)).toBe(
+					phi2AuditsBefore
+				);
 
 				// 5. Context-limit failure after commit MUST NOT replay with summarized context.
 				stub.reset();
@@ -712,7 +783,370 @@ test.describe('Knowledge Base AI tools, redaction, PHI guard, and replay', () =>
 					`);
 				}
 
-				// 7. Reauthorization: revoking knowledge.write blocks write_knowledge mid-session.
+				// 7. Stop BEFORE dispatch prevents any Knowledge Base write, revision, or mutation audit.
+				{
+					const stopBeforeRevs = await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId);
+					const stopBeforeAudits = await countActorKnowledgeMutationAudits(
+						dbAdmin,
+						aiWriter.userId
+					);
+					const stopBeforeTitle = `Stop Before Dispatch ${runTag}`;
+					let resolveHolding!: () => void;
+					const holdingPromise = new Promise<void>((resolve) => {
+						resolveHolding = resolve;
+					});
+
+					stub.reset();
+					stub.enqueue(
+						{
+							kind: 'hang_until_abort',
+							onHolding: () => resolveHolding()
+						},
+						{
+							kind: 'tool_calls',
+							calls: [
+								{
+									id: 'must_not_run',
+									name: 'write_knowledge',
+									arguments: {
+										operation: 'create',
+										title: stopBeforeTitle,
+										body_markdown: '# Never Committed\n\nShould not exist.',
+										tags: ['ops']
+									}
+								}
+							]
+						}
+					);
+
+					await page.locator('#ai-chat-dialog').getByRole('button', { name: 'New chat' }).click();
+					await chatInput.fill('Create the Stop Before Dispatch page.');
+					await chatInput.press('Enter');
+
+					await holdingPromise;
+					const stopBtn = page.getByRole('button', { name: 'Stop generating' });
+					await expect(stopBtn).toBeVisible();
+					await stopBtn.click();
+					await expect(stopBtn).not.toBeVisible({ timeout: 10_000 });
+
+					const { data: stopBeforePages } = await dbAdmin
+						.from('knowledge_pages')
+						.select('id')
+						.eq('title', stopBeforeTitle);
+					expect(stopBeforePages).toHaveLength(0);
+					expect(await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId)).toBe(
+						stopBeforeRevs
+					);
+					expect(await countActorKnowledgeMutationAudits(dbAdmin, aiWriter.userId)).toBe(
+						stopBeforeAudits
+					);
+				}
+
+				// 8. Stop AFTER dispatch preserves committed write; confirmed Retry sends preserved
+				//    outcome without duplicating revisions or mutation audits; confirmed edit-and-resubmit
+				//    runs as a new logical operation with exact revision and mutation audit counts.
+				{
+					const stopAfterRevs = await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId);
+					const stopAfterAudits = await countActorKnowledgeMutationAudits(
+						dbAdmin,
+						aiWriter.userId
+					);
+					const stopAfterTitle = `Stop After Dispatch ${runTag}`;
+					let resolveRound2Holding!: () => void;
+					const round2HoldingPromise = new Promise<void>((resolve) => {
+						resolveRound2Holding = resolve;
+					});
+
+					stub.reset();
+					stub.enqueue(
+						{
+							kind: 'tool_calls',
+							calls: [
+								{
+									id: 'stop_after_commit',
+									name: 'write_knowledge',
+									arguments: {
+										operation: 'create',
+										title: stopAfterTitle,
+										body_markdown: '# Stop After Dispatch\n\nInitial operational guidance.',
+										tags: ['ops', runTag]
+									}
+								}
+							]
+						},
+						{
+							kind: 'hang_until_abort',
+							onHolding: () => resolveRound2Holding()
+						}
+					);
+
+					await page.locator('#ai-chat-dialog').getByRole('button', { name: 'New chat' }).click();
+					await chatInput.fill('Create the Stop After Dispatch page.');
+					await chatInput.press('Enter');
+
+					await expect(page.getByText('Knowledge Base write committed')).toBeVisible({
+						timeout: 15_000
+					});
+					await round2HoldingPromise;
+					const stopBtn = page.getByRole('button', { name: 'Stop generating' });
+					await expect(stopBtn).toBeVisible();
+					await stopBtn.click();
+					await expect(stopBtn).not.toBeVisible({ timeout: 10_000 });
+
+					const { data: stopAfterPages } = await dbAdmin
+						.from('knowledge_pages')
+						.select('id, slug')
+						.eq('title', stopAfterTitle);
+					expect(stopAfterPages).toHaveLength(1);
+					const stopAfterPage = stopAfterPages![0];
+					createdPageIds.push(stopAfterPage.id);
+
+					const { data: stopAfterConvRows } = await dbAdmin
+						.from('conversations')
+						.select('content')
+						.eq('user_id', aiWriter.userId)
+						.eq('role', 'tool')
+						.eq('tool_name', 'write_knowledge');
+					const stopAfterReceipt = (stopAfterConvRows ?? [])
+						.map((row) => {
+							try {
+								return JSON.parse(row.content) as {
+									page_id?: string;
+									updated_at?: string;
+								};
+							} catch {
+								return null;
+							}
+						})
+						.find((item) => item?.page_id === stopAfterPage.id);
+					expect(stopAfterReceipt?.updated_at).toBeTruthy();
+					const stopAfterUpdatedAt = stopAfterReceipt!.updated_at!;
+
+					expect(await countPageRevisionsAndAudits(dbAdmin, stopAfterPage.id)).toEqual({
+						revisions: 1,
+						audits: 1
+					});
+					expect(await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId)).toBe(
+						stopAfterRevs + 1
+					);
+					expect(await countActorKnowledgeMutationAudits(dbAdmin, aiWriter.userId)).toBe(
+						stopAfterAudits + 1
+					);
+
+					// Click Retry on the stopped turn -> must open confirmation dialog BEFORE resending.
+					const retryBtn = page
+						.locator('#ai-chat-dialog')
+						.getByRole('button', { name: 'Retry' })
+						.last();
+					await retryBtn.click({ force: true });
+					await expect(page.getByText('Resend after Knowledge Base write?')).toBeVisible();
+					await expect(
+						page.getByText(new RegExp(`/knowledge/${stopAfterPage.slug}`))
+					).toBeVisible();
+					// Before confirmation: no new model request, no duplicate commit.
+					expect(stub.requests).toHaveLength(2);
+					expect(await countPageRevisionsAndAudits(dbAdmin, stopAfterPage.id)).toEqual({
+						revisions: 1,
+						audits: 1
+					});
+
+					// Confirm retry: preserved outcome reaches the model and counts stay at 1 revision / 1 audit.
+					stub.enqueue({
+						kind: 'text',
+						content: 'Already committed; no duplicate write performed.'
+					});
+					await page.getByRole('button', { name: 'Resend anyway' }).click();
+					await expect(
+						page.getByText('Already committed; no duplicate write performed.')
+					).toBeVisible({ timeout: 15_000 });
+
+					expect(stub.requests).toHaveLength(3);
+					expect(JSON.stringify(stub.requests[2].messages)).toContain(
+						`/knowledge/${stopAfterPage.slug}`
+					);
+					expect(JSON.stringify(stub.requests[2].messages)).toContain('Preserved outcome');
+					expect(await countPageRevisionsAndAudits(dbAdmin, stopAfterPage.id)).toEqual({
+						revisions: 1,
+						audits: 1
+					});
+					expect(await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId)).toBe(
+						stopAfterRevs + 1
+					);
+					expect(await countActorKnowledgeMutationAudits(dbAdmin, aiWriter.userId)).toBe(
+						stopAfterAudits + 1
+					);
+
+					// Confirmed edit-and-resubmit after commit starts a new logical operation with
+					// preserved outcome in context and produces exactly +1 revision and +1 mutation audit.
+					stub.reset();
+					stub.enqueue(
+						{
+							kind: 'tool_calls',
+							calls: [
+								{
+									id: 'edit_resubmit_read',
+									name: 'search_knowledge',
+									arguments: { page_slug: stopAfterPage.slug }
+								}
+							]
+						},
+						{
+							kind: 'tool_calls',
+							calls: [
+								{
+									id: 'edit_resubmit_replace',
+									name: 'write_knowledge',
+									arguments: {
+										operation: 'replace',
+										slug: stopAfterPage.slug,
+										title: stopAfterTitle,
+										body_markdown: '# Stop After Dispatch\n\nRevised after confirmed edit.',
+										tags: ['ops', runTag],
+										expected_updated_at: stopAfterUpdatedAt
+									}
+								}
+							]
+						},
+						{ kind: 'text', content: 'Applied edited guidance as revision 2.' }
+					);
+
+					const editedResubmit = await postChatStream(page.request, {
+						messages: [
+							{
+								role: 'assistant',
+								content: `[Preserved outcome: Knowledge Base write already committed — created "${stopAfterTitle}" (/knowledge/${stopAfterPage.slug}), revision 1, updated_at ${stopAfterUpdatedAt}.]`
+							},
+							{
+								role: 'user',
+								content: 'Update the Stop After Dispatch page with the revised operational guidance.'
+							}
+						],
+						context: { route: '/knowledge' }
+					});
+					expect(editedResubmit.status).toBe(200);
+					expect(JSON.stringify(stub.requests[0].messages)).toContain('Preserved outcome');
+					const editWriteResult = editedResubmit.events.find(
+						(e) => e.event === 'tool_call_result' && e.data.name === 'write_knowledge'
+					);
+					expect(JSON.parse(String(editWriteResult?.data.result))).toMatchObject({
+						status: 'committed',
+						operation: 'update',
+						page_id: stopAfterPage.id,
+						revision_no: 2
+					});
+					expect(await countPageRevisionsAndAudits(dbAdmin, stopAfterPage.id)).toEqual({
+						revisions: 2,
+						audits: 2
+					});
+					expect(await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId)).toBe(
+						stopAfterRevs + 2
+					);
+					expect(await countActorKnowledgeMutationAudits(dbAdmin, aiWriter.userId)).toBe(
+						stopAfterAudits + 2
+					);
+				}
+
+				// 9. Lost receipt: server commits write_knowledge, then SSE drops after tool_call_start
+				//    before tool_call_result reaches the browser. Client shows and persists unknown status
+				//    and requires confirmation before Retry while DB has the single committed revision/audit.
+				{
+					const lostRevsBefore = await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId);
+					const lostAuditsBefore = await countActorKnowledgeMutationAudits(
+						dbAdmin,
+						aiWriter.userId
+					);
+					const lostReceiptTitle = `Lost Receipt ${runTag}`;
+
+					stub.reset();
+					stub.enqueue(
+						{
+							kind: 'tool_calls',
+							calls: [
+								{
+									id: 'lost_receipt_write',
+									name: 'write_knowledge',
+									arguments: {
+										operation: 'create',
+										title: lostReceiptTitle,
+										body_markdown: '# Lost Receipt\n\nCommitted before stream dropped.',
+										tags: ['ops', runTag]
+									}
+								}
+							]
+						},
+						{ kind: 'text', content: 'Created Lost Receipt page.' }
+					);
+
+					await page.route('**/api/v1/ai/chat*', async (route) => {
+						const realResp = await route.fetch();
+						const fullSse = await realResp.text();
+						const blocks = fullSse.split('\n\n');
+						const startIdx = blocks.findIndex((block) =>
+							block.startsWith('event: tool_call_start')
+						);
+						const truncatedSse =
+							startIdx >= 0 ? `${blocks.slice(0, startIdx + 1).join('\n\n')}\n\n` : fullSse;
+						await route.fulfill({
+							status: 200,
+							headers: { 'content-type': 'text/event-stream' },
+							body: truncatedSse
+						});
+					});
+
+					try {
+						await page.locator('#ai-chat-dialog').getByRole('button', { name: 'New chat' }).click();
+						await chatInput.fill('Create the Lost Receipt page.');
+						await chatInput.press('Enter');
+
+						await expect(page.getByText('Write status unknown', { exact: true })).toBeVisible({
+							timeout: 15_000
+						});
+						await expect(
+							page
+								.locator('#ai-chat-dialog')
+								.getByText('Write status unknown. Check the Knowledge Base before retrying.')
+								.first()
+						).toBeVisible();
+					} finally {
+						await page.unroute('**/api/v1/ai/chat*');
+					}
+
+					const { data: lostPages } = await dbAdmin
+						.from('knowledge_pages')
+						.select('id')
+						.eq('title', lostReceiptTitle);
+					expect(lostPages).toHaveLength(1);
+					createdPageIds.push(lostPages![0].id);
+					expect(await countPageRevisionsAndAudits(dbAdmin, lostPages![0].id)).toEqual({
+						revisions: 1,
+						audits: 1
+					});
+					expect(await countActorKnowledgeRevisions(dbAdmin, aiWriter.userId)).toBe(
+						lostRevsBefore + 1
+					);
+					expect(await countActorKnowledgeMutationAudits(dbAdmin, aiWriter.userId)).toBe(
+						lostAuditsBefore + 1
+					);
+
+					// Clicking Retry in the error banner prompts confirmation about unknown status.
+					await page
+						.locator('#ai-chat-dialog [role="alert"]')
+						.getByRole('button', { name: 'Retry' })
+						.click();
+					await expect(page.getByText('Resend after Knowledge Base write?')).toBeVisible();
+					await expect(page.getByText(/unknown status/i)).toBeVisible();
+					await page.getByRole('button', { name: 'Cancel' }).click();
+					await expect(page.getByText('Resend after Knowledge Base write?')).not.toBeVisible();
+
+					// Reload and verify the unknown-status row persisted cleanly.
+					await page.reload();
+					await page.getByRole('button', { name: 'AI Chat', exact: true }).click();
+					await expect(page.getByText('Write status unknown', { exact: true })).toBeVisible({
+						timeout: 15_000
+					});
+				}
+
+				// 10. Reauthorization: revoking knowledge.write blocks write_knowledge mid-session.
 				await dbAdmin
 					.from('role_permissions')
 					.delete()
