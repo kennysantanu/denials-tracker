@@ -19,10 +19,15 @@ import {
 } from '$lib/server/db/knowledge';
 import {
 	canManageKnowledge,
+	canWriteKnowledge,
 	createKnowledgePage,
 	deleteKnowledgePage,
+	getKnowledgeAttribution,
 	getKnowledgePage,
+	getKnowledgeRecoveryPage,
 	getKnowledgeRevision,
+	getKnowledgeRevisionActors,
+	getKnowledgeRevisionMetadata,
 	listDeletedKnowledgePages,
 	listKnowledgeHistory,
 	listKnowledgePages,
@@ -53,8 +58,29 @@ function createMockSupabase(options: {
 	pageRows?: Record<string, unknown>[];
 	pageListError?: unknown;
 	pageListStatus?: number;
+	sectionRows?: Record<string, unknown>[];
+	sectionError?: unknown;
+	aliasRow?: Record<string, unknown> | null;
+	onQuery?: (table: string, method: string, args: unknown[]) => void;
 }) {
 	const permissions = options.permissions ?? [];
+	/** Chainable read that reports each call, for asserting projections and limits. */
+	const recordedChain = (table: string, result: unknown) => {
+		const chain: Record<string, unknown> = {};
+		for (const method of ['select', 'eq', 'in', 'order']) {
+			chain[method] = (...args: unknown[]) => {
+				options.onQuery?.(table, method, args);
+				return chain;
+			};
+		}
+		for (const method of ['limit', 'maybeSingle']) {
+			chain[method] = async (...args: unknown[]) => {
+				options.onQuery?.(table, method, args);
+				return result;
+			};
+		}
+		return chain;
+	};
 	const rpcMock = vi.fn(async (fn: string, args: Record<string, unknown>) => {
 		const handler = options.rpcHandlers?.[fn];
 		if (!handler) return { data: null, error: null, status: 200 };
@@ -132,6 +158,16 @@ function createMockSupabase(options: {
 			};
 			return { select: () => revChain };
 		}
+		if (table === 'knowledge_sections') {
+			return recordedChain(table, {
+				data: options.sectionError ? null : (options.sectionRows ?? []),
+				error: options.sectionError ?? null,
+				status: options.sectionError ? 500 : 200
+			});
+		}
+		if (table === 'knowledge_aliases') {
+			return recordedChain(table, { data: options.aliasRow ?? null, error: null, status: 200 });
+		}
 		return {
 			select: () => ({})
 		};
@@ -143,16 +179,9 @@ function createMockSupabase(options: {
 	} as unknown as KnowledgeDbClient & { rpc: typeof rpcMock; from: typeof fromMock };
 }
 
-function createMockEvent(options: {
-	userId?: string | null;
-	permissions?: string[];
-	rpcHandlers?: Record<string, (args: Record<string, unknown>) => unknown>;
-	revisionRow?: Record<string, unknown> | null;
-	revisionRows?: Record<string, unknown>[];
-	pageRows?: Record<string, unknown>[];
-	pageListError?: unknown;
-	pageListStatus?: number;
-}) {
+function createMockEvent(
+	options: { userId?: string | null } & Parameters<typeof createMockSupabase>[0]
+) {
 	const supabase = createMockSupabase(options);
 	const userId =
 		options.userId === undefined ? '11111111-1111-4111-8111-111111111111' : options.userId;
@@ -392,6 +421,193 @@ describe('knowledge service authorization, auditing, and mutations', () => {
 			{ expected_updated_at: '2026-12-30T15:00:00.000001Z' }
 		);
 		expect(deleted.operation).toBe('delete');
+	});
+
+	describe('staff list enrichment, attribution, and recovery pre-checks', () => {
+		const PAGE_ID = '33333333-3333-4333-8333-333333333333';
+		const REVISION_ID = '44444444-4444-4444-8444-444444444444';
+		const listRow = (id: string, title: string) => ({
+			id,
+			title,
+			slug: title.toLowerCase(),
+			tags: [],
+			created_at: '2026-12-30T15:00:00+00:00',
+			updated_at: '2026-12-30T15:00:00+00:00'
+		});
+
+		it('leaves the list shape unchanged unless enrichment is requested', async () => {
+			const queried: string[] = [];
+			const event = createMockEvent({
+				permissions: ['knowledge.read'],
+				pageRows: [listRow(PAGE_ID, 'Appeals')],
+				onQuery: (table) => queried.push(table)
+			});
+			const result = await listKnowledgePages({ event, source: 'api' });
+			expect(Object.keys(result).sort()).toEqual(['next_cursor', 'pages']);
+			expect(queried).toEqual([]);
+		});
+
+		it('adds bounded excerpts and Recent with a single list audit', async () => {
+			const queries: [string, string, unknown[]][] = [];
+			const event = createMockEvent({
+				permissions: ['knowledge.read'],
+				pageRows: [listRow(PAGE_ID, 'Appeals')],
+				sectionRows: [
+					{ page_id: PAGE_ID, ordinal: 0, knowledge_excerpt_source: '## Heading only' },
+					{ page_id: PAGE_ID, ordinal: 1, knowledge_excerpt_source: 'File within **180** days.' }
+				],
+				onQuery: (...call) => queries.push(call)
+			});
+
+			const result = await listKnowledgePages(
+				{ event, source: 'ui' },
+				{},
+				{ excerpts: true, recent: true }
+			);
+
+			expect(result.excerpts?.get(PAGE_ID)).toBe('File within 180 days.');
+			expect(result.recent).toHaveLength(1);
+			const columns = queries.find(([, method]) => method === 'select')?.[2][0];
+			expect(columns).toBe('page_id, ordinal, knowledge_excerpt_source');
+			expect(queries).toContainEqual(['knowledge_sections', 'in', ['page_id', [PAGE_ID]]]);
+			expect(queries).toContainEqual(['knowledge_sections', 'in', ['ordinal', [0, 1]]]);
+			expect(queries).toContainEqual(['knowledge_sections', 'limit', [60]]);
+			expect(logAudit).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(logAudit).mock.calls[0][1]).toBe('list');
+		});
+
+		it('omits Recent on filtered lists and keeps the list when excerpts fail', async () => {
+			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const event = createMockEvent({
+				permissions: ['knowledge.read'],
+				pageRows: [listRow(PAGE_ID, 'Appeals')],
+				sectionError: { code: '42883', message: 'missing function' }
+			});
+			const result = await listKnowledgePages(
+				{ event, source: 'ui' },
+				{ tag: 'aetna' },
+				{ excerpts: true, recent: true }
+			);
+			expect(result.recent).toBeUndefined();
+			expect(result.pages).toHaveLength(1);
+			expect(result.excerpts?.size).toBe(0);
+			expect(consoleError).toHaveBeenCalledTimes(1);
+			consoleError.mockRestore();
+		});
+
+		it('returns display labels without an audit and falls back when they are unavailable', async () => {
+			const page = { id: PAGE_ID, created_by: 'user-a', updated_by: 'user-b' };
+			const event = createMockEvent({
+				permissions: ['knowledge.read'],
+				rpcHandlers: {
+					get_knowledge_actor_usernames: () => ({
+						data: { author_username: 'ana', editor_username: null, revision_usernames: {} },
+						error: null,
+						status: 200
+					})
+				}
+			});
+			expect(await getKnowledgeAttribution({ event, source: 'ui' }, page)).toEqual({
+				author: 'ana',
+				editor: null,
+				editorDiffers: true
+			});
+
+			const failing = createMockEvent({
+				permissions: ['knowledge.read'],
+				rpcHandlers: {
+					get_knowledge_actor_usernames: () => ({
+						data: null,
+						error: { code: 'P0002', message: 'missing' },
+						status: 404
+					})
+				}
+			});
+			expect(
+				await getKnowledgeAttribution(
+					{ event: failing, source: 'ui' },
+					{ ...page, updated_by: 'user-a' }
+				)
+			).toEqual({ author: null, editor: null, editorDiffers: false });
+			expect(logAudit).not.toHaveBeenCalled();
+		});
+
+		it('requires both read and write to offer editing', async () => {
+			const can = (permissions: string[]) =>
+				canWriteKnowledge({ event: createMockEvent({ permissions }), source: 'ui' });
+			expect(await can(['knowledge.read', 'knowledge.write'])).toBe(true);
+			expect(await can(['knowledge.read'])).toBe(false);
+			expect(await can(['knowledge.write'])).toBe(false);
+		});
+
+		it('reads only recovery state, requires recovery access, and records no view audit', async () => {
+			const queries: [string, string, unknown[]][] = [];
+			const permissions = ['knowledge.manage', 'knowledge.read', 'admin.read'];
+			const event = createMockEvent({
+				permissions,
+				aliasRow: {
+					knowledge_pages: {
+						id: PAGE_ID,
+						title: 'Appeals',
+						slug: 'appeals',
+						updated_at: '2026-12-30T15:00:00.5+00:00',
+						deleted_at: null
+					}
+				},
+				revisionRow: {
+					id: REVISION_ID,
+					recorded_at: '2026-12-30T14:00:00+00:00',
+					is_deleted: false
+				},
+				rpcHandlers: {
+					get_knowledge_actor_usernames: () => ({
+						data: {
+							author_username: null,
+							editor_username: null,
+							revision_usernames: { [REVISION_ID]: 'ana' }
+						},
+						error: null,
+						status: 200
+					})
+				},
+				onQuery: (...call) => queries.push(call)
+			});
+			const reader = { event, source: 'ui' as const };
+
+			expect(await getKnowledgeRecoveryPage(reader, 'old-appeals')).toEqual({
+				id: PAGE_ID,
+				title: 'Appeals',
+				path: '/knowledge/appeals',
+				updated_at: '2026-12-30T15:00:00.500000Z',
+				deleted_at: null
+			});
+			const columns = queries.find(([, method]) => method === 'select')?.[2][0];
+			expect(columns).not.toContain('body_markdown');
+			expect(columns).not.toContain('_by');
+
+			expect(await getKnowledgeRevisionMetadata(reader, PAGE_ID, REVISION_ID)).toEqual({
+				id: REVISION_ID,
+				recorded_at: '2026-12-30T14:00:00.000000Z',
+				is_deleted: false
+			});
+			const actors = await getKnowledgeRevisionActors(reader, PAGE_ID, [REVISION_ID]);
+			expect(actors.get(REVISION_ID)).toBe('ana');
+			expect(logAudit).not.toHaveBeenCalled();
+
+			const editor = {
+				event: createMockEvent({ permissions: ['knowledge.read', 'knowledge.write'] }),
+				source: 'ui' as const
+			};
+			await expect(getKnowledgeRecoveryPage(editor, 'appeals')).rejects.toMatchObject({
+				status: 403
+			});
+			await expect(
+				getKnowledgeRevisionMetadata(editor, PAGE_ID, REVISION_ID)
+			).rejects.toMatchObject({ status: 403 });
+			await expect(
+				getKnowledgeRevisionActors(editor, PAGE_ID, [REVISION_ID])
+			).rejects.toMatchObject({ status: 403 });
+		});
 	});
 
 	it('refuses create and replace for a read-only user without dispatching any RPC', async () => {

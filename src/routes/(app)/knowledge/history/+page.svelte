@@ -21,7 +21,7 @@
 	<title>Deleted Pages — Knowledge Base | Denials Tracker</title>
 </svelte:head>
 
-<div class="mx-auto w-full max-w-5xl space-y-6">
+<div class="isolate mx-auto w-full max-w-5xl space-y-6">
 	<div class="space-y-2">
 		<a
 			href="/knowledge"
@@ -47,19 +47,13 @@
 			{#each data.pages as item (item.id)}
 				<li class="flex flex-wrap items-center justify-between gap-3 p-4 hover:bg-surface-50">
 					<div class="min-w-0 flex-1 space-y-1">
-						<a
-							href="{item.path}/history"
-							class="text-base font-semibold text-primary-700 hover:underline"
-						>
-							{item.title}
-						</a>
-						<p class="text-xs text-surface-500">
-							Deleted {formatTimestamp(item.deleted_at)} · Slug
-							<code class="font-mono">{item.slug}</code>
-						</p>
+						<h2 class="text-base font-semibold break-words">
+							<a href="{item.path}/history" class="text-primary-700 hover:underline">
+								{item.title}
+							</a>
+						</h2>
+						<p class="text-xs text-surface-500">Deleted {formatTimestamp(item.deleted_at)}</p>
 					</div>
-
-					<a href="{item.path}/history" class="btn preset-tonal btn-sm">Inspect &amp; restore</a>
 				</li>
 			{/each}
 		</ul>

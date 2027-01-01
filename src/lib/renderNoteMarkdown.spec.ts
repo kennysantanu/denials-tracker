@@ -309,6 +309,105 @@ describe('renderNoteMarkdown', () => {
 		expect(tableHtml).toContain('href="/knowledge/aetna-appeals"');
 	});
 
+	describe('create links for missing pages', () => {
+		const SECTION_ID = '11111111-1111-4111-8111-111111111111';
+		const render = (
+			markdown: string,
+			keys: string[] = extractKnowledgeLinkTitles(markdown),
+			linkMap: NoteKnowledgeLinkMap = {}
+		) =>
+			renderKnowledgeSections(
+				[{ id: SECTION_ID, ordinal: 0, heading: null, content_markdown: markdown }],
+				linkMap,
+				markdown,
+				{ createLinks: { checkedKeys: new Set(keys) } }
+			);
+		const createLink = (title: string, label = title) =>
+			`<a href="/knowledge/new?title=${encodeURIComponent(title)}" rel="noopener noreferrer" class="knowledge-link knowledge-link-missing">${label}</a>`;
+
+		it('links only checked, unresolved titles and only when requested', () => {
+			const markdown = 'See [[New Guide]] and [[Aetna Appeals]].';
+			const linkMap = { 'aetna appeals': { slug: 'aetna-appeals' } };
+			const html = render(markdown, undefined, linkMap);
+			expect(html).toContain(createLink('New Guide'));
+			expect(html).toContain('href="/knowledge/aetna-appeals"');
+			expect(html).toContain(`id="kb-${SECTION_ID}"`);
+			expect(html).not.toContain('data-kb-create');
+
+			expect(render(markdown, ['aetna appeals'], linkMap)).toContain('[[New Guide]]');
+			const plain = renderKnowledgeSections([
+				{ id: SECTION_ID, ordinal: 0, heading: null, content_markdown: markdown }
+			]);
+			expect(plain).not.toContain('/knowledge/new');
+			expect(renderNoteMarkdown(markdown, linkMap)).toContain('[[New Guide]]');
+			expect(renderKnowledgeMarkdown(markdown, linkMap)).toContain('[[New Guide]]');
+		});
+
+		it('rejects authored links that copy a generated URL, class, or marker', () => {
+			const url = '/knowledge/new?title=New%20Guide';
+			const html = render(
+				[
+					'Real [[New Guide]].',
+					'',
+					`<a href="${url}" class="knowledge-link knowledge-link-missing">raw</a>`,
+					'',
+					`<a href="${url}" data-kb-create="11111111-1111-4111-8111-111111111111">marked</a>`,
+					'',
+					`[markdown](${url})`
+				].join('\n')
+			);
+			expect(hrefs(html)).toEqual([url]);
+			expect(html).toContain(createLink('New Guide'));
+			expect(html.match(/knowledge-link-missing/g)).toHaveLength(1);
+			expect(html).not.toContain('data-kb-create');
+		});
+
+		it('does not let another section borrow a generated URL', () => {
+			const other = '22222222-2222-4222-8222-222222222222';
+			const html = renderKnowledgeSections(
+				[
+					{ id: SECTION_ID, ordinal: 0, heading: null, content_markdown: '[[New Guide]]' },
+					{
+						id: other,
+						ordinal: 1,
+						heading: null,
+						content_markdown: '<a href="/knowledge/new?title=New%20Guide">borrowed</a>'
+					}
+				],
+				{},
+				undefined,
+				{ createLinks: { checkedKeys: new Set(['new guide']) } }
+			);
+			expect(hrefs(html)).toHaveLength(1);
+			expect(html).toContain('>borrowed</a>');
+		});
+
+		it('encodes hostile titles and keeps nested, escaped, and code tokens literal', () => {
+			const hostile = `"><img src=x onerror=alert(1)>&x=1#y`;
+			const html = render(`[[${hostile}]]`);
+			expect(html).not.toMatch(/<img/i);
+			expect(hrefs(html)).toEqual([`/knowledge/new?title=${encodeURIComponent(hostile)}`]);
+
+			for (const markdown of [
+				'[outer [[New Guide]]](https://example.com)',
+				'<a href="https://example.com">[[New Guide]]</a>',
+				'\\[\\[New Guide]]',
+				'`[[New Guide]]`',
+				'```\n[[New Guide]]\n```'
+			]) {
+				expect(render(markdown, ['new guide'])).not.toContain('/knowledge/new');
+			}
+		});
+
+		it('leaves titles beyond the lookup limit literal and keeps citation links working', () => {
+			const markdown = `[[One]] [[Two]] [cite](/knowledge/guide#kb-${SECTION_ID})`;
+			const html = render(markdown, extractKnowledgeLinkTitles(markdown, 1));
+			expect(html).toContain(createLink('One'));
+			expect(html).toContain('[[Two]]');
+			expect(html).toContain(`href="/knowledge/guide#kb-${SECTION_ID}"`);
+		});
+	});
+
 	it('renders plain text with whitespace/escapes preserved and links only resolved [[Title]] tokens', () => {
 		const text = [
 			'Status: <pending>',
@@ -319,11 +418,7 @@ describe('renderNoteMarkdown', () => {
 		].join('\n');
 
 		const keys = extractPlainTextKnowledgeLinkTitles(text);
-		expect(keys).toEqual([
-			'prior authorization',
-			'missing page',
-			'<script>alert(1)</script>'
-		]);
+		expect(keys).toEqual(['prior authorization', 'missing page', '<script>alert(1)</script>']);
 
 		const html = renderPlainTextWithKnowledgeLinks(text, {
 			'prior authorization': { slug: 'prior-authorization' },
@@ -344,7 +439,9 @@ describe('renderNoteMarkdown', () => {
 		expect(html).not.toContain('<em>');
 		expect(html).not.toContain('<script');
 
-		const noLinksHtml = renderPlainTextWithKnowledgeLinks('Keep <pending> & [[Prior Authorization]]');
+		const noLinksHtml = renderPlainTextWithKnowledgeLinks(
+			'Keep <pending> & [[Prior Authorization]]'
+		);
 		expect(noLinksHtml).toBe('Keep &lt;pending&gt; &amp; [[Prior Authorization]]');
 	});
 });

@@ -2,6 +2,7 @@
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import KnowledgeEditor, {
 		type KnowledgeEditorFieldError,
+		type KnowledgeEditorLatest,
 		type KnowledgeEditorPreview
 	} from '$lib/components/knowledge/KnowledgeEditor.svelte';
 
@@ -19,9 +20,7 @@
 			} | null
 		)?.draft
 	);
-	let preview = $derived(
-		(form as { preview?: KnowledgeEditorPreview } | null)?.preview ?? null
-	);
+	let preview = $derived((form as { preview?: KnowledgeEditorPreview } | null)?.preview ?? null);
 	let formError = $derived(
 		typeof (form as { error?: unknown } | null)?.error === 'string'
 			? (form as { error: string }).error
@@ -51,6 +50,8 @@
 		(form as { ambiguousCommit?: boolean } | null)?.ambiguousCommit === true
 	);
 
+	let latest = $derived((form as { latest?: KnowledgeEditorLatest | null } | null)?.latest ?? null);
+
 	let initialTitle = $derived(draft?.title ?? data.page.title);
 	let initialBody = $derived(draft?.body_markdown ?? data.page.body_markdown);
 	let initialTags = $derived(draft?.tags ?? data.page.tags.join(', '));
@@ -61,7 +62,7 @@
 	<title>Edit {data.page.title} — Knowledge Base | Denials Tracker</title>
 </svelte:head>
 
-<div class="mx-auto w-full max-w-4xl space-y-5">
+<div class="isolate mx-auto w-full max-w-6xl space-y-5">
 	<div class="space-y-2">
 		<a
 			href={data.page.path}
@@ -76,20 +77,24 @@
 		</p>
 	</div>
 
-	<KnowledgeEditor
-		mode="edit"
-		{initialTitle}
-		{initialBody}
-		{initialTags}
-		{expectedUpdatedAt}
-		cancelHref={data.page.path}
-		reloadHref="{canonicalPath ?? data.page.path}/edit"
-		{formError}
-		{formCode}
-		{fieldErrors}
-		{currentUpdatedAt}
-		{canonicalPath}
-		{ambiguousCommit}
-		{preview}
-	/>
+	{#key data.page.id}
+		<KnowledgeEditor
+			mode="edit"
+			{initialTitle}
+			{initialBody}
+			{initialTags}
+			{expectedUpdatedAt}
+			saved={data.page}
+			cancelHref={data.page.path}
+			reloadHref="{canonicalPath ?? data.page.path}/edit"
+			{formError}
+			{formCode}
+			{fieldErrors}
+			{currentUpdatedAt}
+			{canonicalPath}
+			{ambiguousCommit}
+			{preview}
+			{latest}
+		/>
+	{/key}
 </div>

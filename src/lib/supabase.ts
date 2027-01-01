@@ -820,6 +820,7 @@ export type Database = {
 					heading: string | null;
 					heading_search_text: string;
 					id: string;
+					knowledge_excerpt_source: string | null;
 					ordinal: number;
 					page_id: string;
 					search_english: unknown;
@@ -1534,6 +1535,13 @@ export type Database = {
 					p_today: string;
 				};
 				Returns: Json | null;
+			};
+			get_knowledge_actor_usernames: {
+				Args: {
+					p_page_id: string;
+					p_revision_ids?: string[];
+				};
+				Returns: Json;
 			};
 			get_knowledge_page_by_slug: {
 				Args: {

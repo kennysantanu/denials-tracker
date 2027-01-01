@@ -203,6 +203,8 @@ test.describe('Knowledge Base staff UI, JSON API, and note links', () => {
 			const writerCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 			try {
 				const p = await writerCtx.newPage();
+				// Rejected drafts are abandoned below, which asks before leaving the editor
+				p.on('dialog', (dialog) => dialog.accept());
 				await signInAs(p, writer);
 
 				// Mobile nav shows Knowledge inside drawer
@@ -265,13 +267,25 @@ test.describe('Knowledge Base staff UI, JSON API, and note links', () => {
 			const mgrCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 			try {
 				const p = await mgrCtx.newPage();
+				p.on('dialog', (dialog) => dialog.accept());
 				await signInAs(p, manager);
 
 				const histRes = await p.goto(`/knowledge/${firstSlug}/history`);
 				expect(histRes?.status()).toBe(200);
 				expect(histRes?.headers()['cache-control']).toBe('no-store');
 
-				await p.getByRole('button', { name: 'Delete page' }).click();
+				// Deleting requires typing the page title in the confirmation dialog
+				const deleteButton = p.getByRole('button', { name: 'Delete page' });
+				await expect(async () => {
+					if (!(await deleteButton.isVisible())) {
+						await p.locator('summary', { hasText: 'Actions' }).click();
+					}
+					await expect(deleteButton).toBeVisible({ timeout: 500 });
+				}).toPass();
+				await deleteButton.click();
+				const deleteDialog = p.getByRole('dialog', { name: 'Delete page' });
+				await deleteDialog.locator('input[name="confirm_title"]').fill(originalTitle);
+				await deleteDialog.getByRole('button', { name: 'Delete this page' }).click();
 				await expect(p.getByTestId('kb-deleted-banner')).toBeVisible();
 
 				// Deleted owner still reserves title with generic message
